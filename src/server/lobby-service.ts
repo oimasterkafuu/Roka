@@ -214,14 +214,8 @@ class LobbyService {
     return randomBytes(16).toString('hex');
   }
 
-  normalizeMapToken(value: unknown, fallback?: string): string {
-    const token = String(value ?? '')
-      .trim()
-      .slice(0, MAP_TOKEN_MAX_LENGTH);
-    if (token.length > 0) {
-      return token;
-    }
-    return String(fallback ?? this.randomHexToken())
+  normalizeMapToken(value: unknown): string {
+    return String(value ?? '')
       .trim()
       .slice(0, MAP_TOKEN_MAX_LENGTH);
   }
@@ -678,13 +672,9 @@ class LobbyService {
     if (!conf) {
       throw new Error(`Missing lobby config for room: ${gid}`);
     }
-    const normalizedMapToken = this.normalizeMapToken(conf.map_token);
+    const hasCustomMapToken = conf.map_token_custom === true;
     const mapMode =
       conf.map_mode === 'huaxia' && !isHuaxiaSeasonActive(new Date()) ? 'random' : conf.map_mode;
-    if (normalizedMapToken !== conf.map_token) {
-      conf.map_token = normalizedMapToken;
-      this.lobbyConfig.set(gid, conf);
-    }
 
     if (this.getPlayingCount(players) < 2) {
       for (const player of players) {
@@ -716,8 +706,8 @@ class LobbyService {
       fog_mode: conf.fog_mode,
       ai_difficulty: conf.ai_difficulty,
       multi_line: conf.multi_line === true,
-      map_token: conf.map_token,
-      map_token_custom: conf.map_token_custom === true,
+      map_token: hasCustomMapToken ? conf.map_token : '',
+      map_token_custom: hasCustomMapToken,
       map_mode: mapMode,
       map_region: normalizeMapRegion(conf.map_region),
       map_size: conf.map_size === 'large' ? 'large' : 'normal',
@@ -873,6 +863,9 @@ class LobbyService {
     if (key === 'map_size') {
       return value === 'large' ? '大地图' : '标准';
     }
+    if (key === 'map_token' && value === '') {
+      return '开局随机生成';
+    }
     return String(value);
   }
 
@@ -949,8 +942,10 @@ class LobbyService {
     // 按引擎玩家编号保存身份，避免断线换绑或房间成员移除影响排行榜标记。
     const aiFlags = players.map((player) => !this.humanVerified.has(player.sid));
 
+    const mapToken = conf.map_token_custom === true ? conf.map_token : this.randomHexToken();
     const gameConf: GameConfig = {
       ...conf,
+      map_token: mapToken,
       speed: allAI ? 4 : conf.speed,
       map_mode: conf.map_mode === 'huaxia' && !isHuaxiaSeasonActive(new Date()) ? 'random' : conf.map_mode,
       ...this.getMapSizeConfigByPlayers(players, conf),
@@ -1037,12 +1032,8 @@ class LobbyService {
         if (lobby) {
           this.lobbyHostActivity.delete(lobby);
           const lobbyConf = this.lobbyConfig.get(lobby);
-          if (lobbyConf) {
-            // 自定义种子（issue #86）沿用到下一局，不重新随机；随机种子照旧每局重随机。
-            if (lobbyConf.map_token_custom !== true) {
-              lobbyConf.map_token = this.normalizeMapToken(this.randomHexToken());
-            }
-            this.lobbyConfig.set(lobby, lobbyConf);
+          if (lobbyConf && lobbyConf.map_token_custom !== true) {
+            lobbyConf.map_token = '';
           }
           const lobbyMembers = this.lobbyPlayers.get(lobby);
           if (lobbyMembers) {
@@ -1340,7 +1331,7 @@ class LobbyService {
    * 准备阶段（对局未开始）的房间人员变化后调用。剩余成员全部带 bot 标记
    * （含观战席——观战的人类仍算人类占用，不触发重置）且至少有一人时，
    * 把可编辑设置整体重置为新建房间的默认值（复用 defaultLobbyConfig，
-   * 与建房同一默认值来源，含重新随机地图种子）；bot 留在房内继续待命。
+   * 与建房同一默认值来源，含留空地图种子）；bot 留在房内继续待命。
    * 普通房间人走光后成员列表为空，不触发本逻辑（下次进房时 joinLobby
    * 本就会按新房间重建默认配置）；对局进行中由调用方保证不触发。
    */
@@ -1377,7 +1368,7 @@ class LobbyService {
       fog_mode: 'normal',
       ai_difficulty: 'normal',
       multi_line: false,
-      map_token: this.normalizeMapToken(this.randomHexToken()),
+      map_token: '',
       map_token_custom: false,
       map_mode: 'random',
       map_region: DEFAULT_MAP_REGION,

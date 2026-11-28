@@ -80,6 +80,7 @@ function finish(code, message) {
     return;
   }
   finished = true;
+  process.exitCode = code;
   cleanup();
   log(message);
   setTimeout(() => process.exit(code), 300).unref();
@@ -493,7 +494,10 @@ async function scenarioResetWhenOnlyBots(baseUrl, tokenA, tokenB) {
     () => {
       const update = lastRoomUpdate(a);
       return (
-        update && update.speed === 2 && update.map_mode === 'mega_random' && update.map_size === 'large'
+        update?.speed === 2 &&
+        update.map_mode === 'mega_random' &&
+        update.map_size === 'large' &&
+        update.map_token === MAP_RESET_TOKEN
       );
     },
     5000,
@@ -537,15 +541,16 @@ async function scenarioResetWhenOnlyBots(baseUrl, tokenA, tokenB) {
     reset.map_mode !== 'random' ||
     reset.map_size !== 'normal' ||
     reset.allow_team !== false ||
-    reset.fog_mode !== 'visible' ||
-    reset.map_token === MAP_RESET_TOKEN
+    reset.fog_mode !== 'visible'
   ) {
     throw new Error(`重置后的设置不是默认值：${JSON.stringify(reset)}`);
   }
+  assert.equal(reset.map_token, '', '只剩 Bot 时的默认种子留空');
+  assert.equal(reset.map_token_custom, false);
   if (reset.players[0]?.bot !== true) {
     throw new Error('重置后房间内应只剩 bot 成员');
   }
-  log('场景 4b 通过：只剩 bot 时设置重置为默认值（含重新随机种子）');
+  log('场景 4b 通过：只剩 bot 时设置重置为默认值（种子留空）');
   bot.socket.disconnect();
 }
 
@@ -607,6 +612,112 @@ async function scenarioNoResetDuringGame(baseUrl, tokenA) {
   bot.socket.disconnect();
 }
 
+async function scenarioRoomSeed(baseUrl, tokenA, tokenB) {
+  const { GameEngine } = await import('../dist/game-engine.js');
+  const { decodeRpl } = await import('../dist/rpl.js');
+  const room = 'guardseed';
+  const connect = (cookie, name) => createRoomClient(baseUrl, { cookie, room, autoReady: false, name });
+  const assertSeed = (update, token, label) => {
+    assert.equal(update.map_token, token, label);
+    assert.equal(update.map_token_custom, token !== '', label);
+  };
+  const host = connect(tokenA, 'seed-host');
+  await waitFor(() => lastRoomUpdate(host)?.players.length === 1, 5000, '新建种子测试房间');
+  assertSeed(lastRoomUpdate(host), '', '新建随机房间');
+
+  async function joinGuest() {
+    const guest = connect(tokenB, 'seed-guest');
+    await waitFor(
+      () => [host, guest].every((client) => lastRoomUpdate(client)?.players.length === 2),
+      5000,
+      '普通成员进房',
+    );
+    assertSeed(lastRoomUpdate(host), '', '成员加入后的房主广播');
+    assertSeed(lastRoomUpdate(guest), '', '成员加入后的成员广播');
+    return guest;
+  }
+
+  const departingGuest = await joinGuest();
+  departingGuest.socket.disconnect();
+  await waitFor(() => lastRoomUpdate(host)?.players.length === 1, 5000, '普通成员离房');
+  assertSeed(lastRoomUpdate(host), '', '成员离开后的房主广播');
+  const guest = await joinGuest();
+  const clients = [host, guest];
+
+  host.socket.emit('change_game_conf', { fog_mode: 'visible', speed: 4 });
+  await waitFor(
+    () => clients.every((client) => lastRoomUpdate(client)?.fog_mode === 'visible'),
+    5000,
+    '房间设置修改',
+  );
+  for (const client of clients) assertSeed(lastRoomUpdate(client), '', '无关设置修改不生成种子');
+
+  async function playAndCheckReplay(seed) {
+    const updateOffsets = clients.map((client) => client.roomUpdates.length);
+    let live;
+    let replayId;
+    const onUpdate = (update) => {
+      if (update.turn === 0 && !update.game_end) live = update;
+      if (update.replay) replayId = update.replay;
+    };
+    host.socket.on('update', onUpdate);
+    try {
+      for (const client of clients) client.socket.emit('change_ready', { ready: true });
+      await waitFor(() => live, 10_000, '实时初始棋盘');
+      guest.socket.emit('surrender');
+      await waitFor(
+        () => replayId && clients.every((client) => lastRoomUpdate(client)?.in_game === false),
+        10_000,
+        '终局回放和回房广播',
+      );
+      for (const [index, client] of clients.entries()) {
+        const updates = client.roomUpdates.slice(updateOffsets[index]);
+        assert.ok(
+          updates.some((update) => update.in_game),
+          '收到正式开局的房间状态',
+        );
+        for (const update of updates) assertSeed(update, seed, '对局开始和结束后的房间种子状态');
+      }
+
+      const response = await fetch(`${baseUrl}/api/downloadreplay/${encodeURIComponent(replayId)}`);
+      assert.equal(response.status, 200);
+      const archive = await decodeRpl(Buffer.from(await response.arrayBuffer()));
+      assert.equal(archive.version, 'RKL1');
+      if (seed) assert.equal(archive.meta.map_token, seed);
+      else assert.match(archive.meta.map_token, /^[0-9a-f]{32}$/, '正式开局生成随机种子');
+      const { initial } = await GameEngine.buildReplayFromActions(archive);
+      assert.equal(live.is_diff, false);
+      for (const key of ['grid_type', 'army_cnt', 'isolated']) {
+        assert.deepEqual(Array.from(initial[key]), live[key], `回放种子还原实时初始 ${key}`);
+      }
+    } finally {
+      host.socket.off('update', onUpdate);
+    }
+  }
+
+  await playAndCheckReplay('');
+
+  const customSeed = 'guard-seed-0123456789-abcdefghij';
+  host.socket.emit('change_game_conf', { map_token: `  ${customSeed}-ignored  ` });
+  await waitFor(
+    () => clients.every((client) => lastRoomUpdate(client)?.map_token_custom === true),
+    5000,
+    '自定义种子广播',
+  );
+  for (const client of clients) assertSeed(lastRoomUpdate(client), customSeed, '规范化自定义种子');
+  await playAndCheckReplay(customSeed);
+
+  host.socket.emit('change_game_conf', { map_token: '   ' });
+  await waitFor(
+    () => clients.every((client) => lastRoomUpdate(client)?.map_token_custom === false),
+    5000,
+    '清空自定义种子',
+  );
+  for (const client of clients) assertSeed(lastRoomUpdate(client), '', '清空后恢复随机且不提前生成');
+  for (const client of clients) client.socket.disconnect();
+  log('种子回归通过：准备阶段留空、自定义种子归一化并保留、随机和自定义开局均可从 RKL1 重建');
+}
+
 async function main() {
   ensureBuild();
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'roka-test-lobby-guards-'));
@@ -636,6 +747,7 @@ async function main() {
   await scenarioMapSize(baseUrl, tokenA, tokenB);
   await scenarioResetWhenOnlyBots(baseUrl, tokenA, tokenB);
   await scenarioNoResetDuringGame(baseUrl, tokenA);
+  await scenarioRoomSeed(baseUrl, tokenA, tokenB);
 
   finish(0, '全部回归场景通过');
 }
