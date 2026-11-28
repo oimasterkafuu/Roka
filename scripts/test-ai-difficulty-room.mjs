@@ -122,6 +122,9 @@ test(
         );
       const tryChange = (difficulty) =>
         page.evaluate((value) => socket.emit('change_game_conf', { ai_difficulty: value }), difficulty);
+      const simpleHint = page
+        .locator('#ai-difficulty-section')
+        .getByText('简单模式仅影响官方 Bot：主城产兵减半。', { exact: true });
       assert.equal(await page.locator(difficultyTabs).isVisible(), false);
       const { socket: thirdParty, roomUpdate } = await connect('third-party-token');
       assert.equal(roomUpdate.players.find((player) => player.uid === 'third_party').bot, true);
@@ -146,6 +149,7 @@ test(
           allowMultiLine: false,
         });
         await page.locator(difficultyTabs).waitFor({ state: 'visible' });
+        await simpleHint.waitFor({ state: 'visible' });
         await assertTab('正常');
         const watcher = index === 0 ? await connect(tokens.watcher) : null;
         if (watcher) {
