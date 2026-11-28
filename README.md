@@ -117,6 +117,7 @@ pnpm run test:replay-controls
 pnpm run test:replay-mobile
 pnpm run test:guest-access
 pnpm run test:build-pages
+pnpm run test:game-leaderboard
 pnpm run test:mega-random
 ```
 
@@ -125,6 +126,10 @@ pnpm run test:mega-random
 构建后运行 `pnpm run test:tutorial-huaxia-option`，在真实 Chromium 中验证文字教程华夏下拉选项、活动边界回退和地图渲染。
 
 部分浏览器测试需要 Playwright 和 Chromium，可通过 `ROKA_PLAYWRIGHT_MODULE` 与 `CHROMIUM_PATH` 指定已有安装。
+
+## 对局排行榜
+
+实时对局（含迷雾观战）的「玩家」列显示真实用户名，并保留已有的 AI 标记。仅当至少两名玩家同队时显示「队伍」列；非组队局只显示玩家、兵力和领土三列。回放榜单和观战视角标签保持原样。
 
 ## 回放查询与缓存
 

@@ -295,13 +295,12 @@ function update(data, options) {
       return entry.uid;
     }),
   );
-  var th = '<tr><td>队伍</td><td>玩家</td><td>兵力</td><td>领土</td></tr>';
-  // 迷雾局的实时观战：组队局名称列显示队伍名（与视角 tabs 同一套规则，见 core-globals.js）。
-  // 回放为全知复盘，名称遮罩只作用于实时观战，回放一律显示真实用户名。
-  var fogTeamGameView = !is_replay && fogObserverView() && fogTeamGame(lb);
+  var teamGame = fogTeamGame(lb);
+  var showTeams = is_replay || teamGame;
+  var th = '<tr>' + (showTeams ? '<td>队伍</td>' : '') + '<td>玩家</td><td>兵力</td><td>领土</td></tr>';
   // 组队局回放：团队合并展示——每队一个整体条目显示团队总兵力并
   // 按总兵力排序，队内成员按兵力排序紧随其后（成员行显示真实用户名）。
-  var mergeTeams = is_replay && !fogTeamGameView && fogTeamGame(lb);
+  var mergeTeams = is_replay && teamGame;
   // 本帧实际显示数值的最大位数（issue #93 列宽锁定）：组队合并局按团队合计
   // 统计（成员行数值不超过本队合计），非合并局按个人条目统计。
   var frameArmyDigits = 1,
@@ -372,19 +371,16 @@ function update(data, options) {
   } else {
     for (var i = 0; i < lb.length; i++) {
       // 名字列：统一用户名组件（rating 颜色 + 点击跳主页）；td 保留 .cN 作局内配色色块。
-      // 迷雾组队局的实时观战显示队名（非用户名），保持纯文本；回放一律显示真实用户名。
       // 未经真人客户端认证的连接显示「[AI] 」前缀（仅实时对局帧携带该标记）。
-      var nameCell = fogTeamGameView
-        ? htmlescape(fogDisplayName(lb[i].uid, lb[i].team, fogTeamGameView))
-        : (lb[i].ai ? '[AI] ' : '') + usernameLinkHtml(lb[i].uid);
+      var nameCell = (lb[i].ai ? '[AI] ' : '') + usernameLinkHtml(lb[i].uid);
       frameArmyDigits = Math.max(frameArmyDigits, String(lb[i].army).length);
       frameLandDigits = Math.max(frameLandDigits, String(lb[i].land).length);
       th +=
         '<tr class="' +
         lb[i].class_ +
-        '"><td>' +
-        lb[i].team +
-        '</td><td class="leaderboard-name c' +
+        '">' +
+        (showTeams ? '<td>' + lb[i].team + '</td>' : '') +
+        '<td class="leaderboard-name c' +
         lb[i].id +
         '">' +
         nameCell +
