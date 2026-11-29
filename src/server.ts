@@ -45,7 +45,7 @@ import { GithubService, GithubServiceError } from './server/github-service';
 import { StargazerService } from './server/stargazer-service';
 import { EditableLobbyKey, FIXED_SWAMP_RATIO, LobbyService } from './server/lobby-service';
 import { PresenceService } from './server/presence-service';
-import { ServerBotManager } from './server/server-bot-manager';
+import { isSimpleDeltaRating, ServerBotManager, SIMPLE_CONFIG_ERROR } from './server/server-bot-manager';
 import { WebhookUpdater } from './server/webhook-updater';
 import { StaticAssetDelivery } from './server/static-assets';
 import { resolveClientIp, resolveRateLimitKey } from './server/client-ip';
@@ -1221,7 +1221,7 @@ const boot = async (listen = true): Promise<void> => {
     return reply.send({ items: serverBotManager.listTemplates() });
   });
 
-  // 启动：{ username, room, template, allowTeam, allowFog, allowMultiLine }。Bot 在服务器
+  // 启动：房间、用户名、模板及 Bot 配置。Bot 在服务器
   // 进程内以该用户身份连接本服务器，按所选模板加入房间并自动准备。
   app.post(
     '/api/admin/bots/start',
@@ -1238,13 +1238,29 @@ const boot = async (listen = true): Promise<void> => {
         allowTeam?: unknown;
         allowFog?: unknown;
         allowMultiLine?: unknown;
+        allowSimple?: unknown;
+        simpleDeltaRating?: unknown;
       };
       const username = String(body?.username ?? '').trim();
       const room = String(body?.room ?? '').trim();
       const template = String(body?.template ?? '').trim();
-      const allowTeam = body?.allowTeam === true;
-      const allowFog = body?.allowFog === true;
-      const allowMultiLine = body?.allowMultiLine === true;
+      const {
+        allowTeam = false,
+        allowFog = false,
+        allowMultiLine = false,
+        allowSimple,
+        simpleDeltaRating,
+      } = body ?? {};
+      if (
+        typeof allowTeam !== 'boolean' ||
+        typeof allowFog !== 'boolean' ||
+        typeof allowMultiLine !== 'boolean'
+      ) {
+        return reply.code(400).send({ error: 'allowTeam、allowFog、allowMultiLine 必须是布尔值。' });
+      }
+      if (typeof allowSimple !== 'boolean' || !isSimpleDeltaRating(simpleDeltaRating)) {
+        return reply.code(400).send({ error: SIMPLE_CONFIG_ERROR });
+      }
       if (!USERNAME_REGEX.test(username) || !userStore.getPublicProfile(username)) {
         return reply.code(404).send({ error: '用户不存在。' });
       }
@@ -1259,7 +1275,13 @@ const boot = async (listen = true): Promise<void> => {
         return reply.code(400).send({ error: '模板不存在或不可托管。' });
       }
       try {
-        const bot = serverBotManager.start(username, room, template, allowTeam, allowFog, allowMultiLine);
+        const bot = serverBotManager.start(username, room, template, {
+          allowTeam,
+          allowFog,
+          allowMultiLine,
+          allowSimple,
+          simpleDeltaRating,
+        });
         return reply.send({ ok: true, bot });
       } catch (error) {
         return reply.code(409).send({ error: error instanceof Error ? error.message : '启动失败。' });
@@ -1267,7 +1289,7 @@ const boot = async (listen = true): Promise<void> => {
     },
   );
 
-  // 运行中配置：三项许可均要求严格布尔值；写盘成功后才提交内存与房间变更。
+  // 运行中配置：写盘成功后才提交内存与房间变更。
   app.post(
     '/api/admin/bots/config',
     { preHandler: adminActionRateLimitPreHandler },
@@ -1281,11 +1303,15 @@ const boot = async (listen = true): Promise<void> => {
         allowTeam?: unknown;
         allowFog?: unknown;
         allowMultiLine?: unknown;
+        allowSimple?: unknown;
+        simpleDeltaRating?: unknown;
       };
       const id = String(body?.id ?? '').trim();
       const allowTeam = body?.allowTeam;
       const allowFog = body?.allowFog;
       const allowMultiLine = body?.allowMultiLine;
+      const allowSimple = body?.allowSimple;
+      const simpleDeltaRating = body?.simpleDeltaRating;
       if (
         !id ||
         typeof allowTeam !== 'boolean' ||
@@ -1294,8 +1320,12 @@ const boot = async (listen = true): Promise<void> => {
       ) {
         return reply.code(400).send({ error: 'id 必填，allowTeam、allowFog、allowMultiLine 必须是布尔值。' });
       }
+      if (typeof allowSimple !== 'boolean' || !isSimpleDeltaRating(simpleDeltaRating)) {
+        return reply.code(400).send({ error: SIMPLE_CONFIG_ERROR });
+      }
+      const config = { allowTeam, allowFog, allowMultiLine, allowSimple, simpleDeltaRating };
       try {
-        const bot = serverBotManager.updateConfig(id, { allowTeam, allowFog, allowMultiLine });
+        const bot = serverBotManager.updateConfig(id, config);
         if (!bot) {
           return reply.code(404).send({ error: 'Bot 不存在或已停止。' });
         }
@@ -1306,11 +1336,8 @@ const boot = async (listen = true): Promise<void> => {
           botSocket.data.serverBotAllowFog = allowFog;
           botSocket.data.serverBotAllowMultiLine = allowMultiLine;
         }
-        lobbyService.updateServerBotConfig(io, bot.room, bot.username, {
-          allowTeam,
-          allowFog,
-          allowMultiLine,
-        });
+        const room = (socketId && lobbyService.lobbyOfSid.get(socketId)) || bot.room;
+        lobbyService.updateServerBotConfig(io, room, bot.username, config);
         return reply.send({ ok: true, bot });
       } catch (error) {
         request.log.error(error, 'failed to update server bot config');
@@ -2010,6 +2037,7 @@ const boot = async (listen = true): Promise<void> => {
         socket.data.serverBotAllowTeam = serverBot.allowTeam;
         socket.data.serverBotAllowFog = serverBot.allowFog;
         socket.data.serverBotAllowMultiLine = serverBot.allowMultiLine;
+        socket.data.serverBotPermissions = serverBot;
         next();
         return;
       }
@@ -2268,6 +2296,8 @@ const boot = async (listen = true): Promise<void> => {
           serverBotAllowTeam: socket.data.serverBotAllowTeam === true,
           serverBotAllowFog: socket.data.serverBotAllowFog === true,
           serverBotAllowMultiLine: socket.data.serverBotAllowMultiLine === true,
+          serverBotAllowSimple: socket.data.serverBotPermissions?.allowSimple === true,
+          serverBotSimpleDeltaRating: socket.data.serverBotPermissions?.simpleDeltaRating,
           bot: socket.data.isBot === true,
         });
         // 非官方 AI 当日在官方 Bot 房间的累计停留已达上限：拒绝进房——
@@ -2422,17 +2452,40 @@ const boot = async (listen = true): Promise<void> => {
           return;
         }
 
-        const roomVal = lobbyService.getLobbyVal(gid);
-        const isHost = players[0]?.sid === socket.id || players[0]?.uid === username;
-        if (!isHost) {
+        const requester = players.find((player) => player.sid === socket.id);
+        if (!requester) {
+          return;
+        }
+        const isHost = requester === players[0];
+        const requested = data && typeof data === 'object' ? data : {};
+        if (!isHost && requested.ai_difficulty !== 'simple') {
           lobbyService.emitRoomUpdate(io, gid);
           return;
         }
 
-        const payload = data && typeof data === 'object' ? data : {};
+        const roomVal = lobbyService.getLobbyVal(gid);
+        const payload = isHost ? requested : { ai_difficulty: requested.ai_difficulty };
         const nextConf: LobbyConfig = { ...oldConf };
         const changed: EditableLobbyKey[] = [];
         const hasOwn = (key: string): boolean => Object.prototype.hasOwnProperty.call(payload, key);
+
+        if (hasOwn('ai_difficulty')) {
+          const difficulty = payload.ai_difficulty;
+          if (!isAiDifficulty(difficulty)) {
+            lobbyService.emitRoomUpdate(io, gid);
+            return;
+          }
+          const error = lobbyService.validateAiDifficultyChange(players, requester, difficulty);
+          if (error) {
+            lobbyService.sendLobbySystemMessage(io, roomVal, error);
+            lobbyService.emitRoomUpdate(io, gid);
+            return;
+          }
+          if (difficulty !== oldConf.ai_difficulty) {
+            nextConf.ai_difficulty = difficulty;
+            changed.push('ai_difficulty');
+          }
+        }
 
         if (hasOwn('speed')) {
           const speed = lobbyService.parseFloatRange(payload.speed, 0.5, 4);
@@ -2476,16 +2529,6 @@ const boot = async (listen = true): Promise<void> => {
               nextConf.fog_mode = mode;
               changed.push('fog_mode');
             }
-          }
-        }
-
-        if (hasOwn('ai_difficulty')) {
-          const difficulty = payload.ai_difficulty;
-          if (!isAiDifficulty(difficulty) || !players.some((player) => player.serverBot === true)) {
-            lobbyService.emitRoomUpdate(io, gid);
-          } else if (difficulty !== oldConf.ai_difficulty) {
-            nextConf.ai_difficulty = difficulty;
-            changed.push('ai_difficulty');
           }
         }
 
@@ -2604,7 +2647,7 @@ const boot = async (listen = true): Promise<void> => {
           lobbyService.sendLobbySystemMessage(
             io,
             roomVal,
-            `${players[0].uid} 将${lobbyService.formatConfLabel(key)}改为 ${lobbyService.formatConfValue(key, nextConf[key])}。`,
+            `${requester.uid} 将${lobbyService.formatConfLabel(key)}改为 ${lobbyService.formatConfValue(key, nextConf[key])}。`,
           );
         }
         lobbyService.emitHomeRooms(io);

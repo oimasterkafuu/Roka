@@ -27,12 +27,13 @@ import { io as ioClient, Socket as ClientSocket } from 'socket.io-client';
  * 模块加载即连接服务器，不作为可托管选项。模板按目录名缓存加载。
  *
  * 重启自动恢复（issue #28）：start/config/stop 时把运行中 bot 的
- * {username, room, template, allowTeam, allowFog, allowMultiLine} 列表同步写入
+ * 房间、模板和完整配置列表同步写入
  * stateFilePath（JSON，临时文件 + rename 原子替换）；服务器重启后由 restore()
  * 读回，逐条重做与手动启动相同的校验（用户存在且未封禁、房间号长度 1~15、
  * 模板可加载），全部通过才以原配置自动启动；失效记录只记警告并随成功启动的
  * 写盘清除，不影响服务器启动。缺少 template/allowTeam/allowFog/allowMultiLine
  * 的旧记录按 simple-strategy-bot + 不允许组队/迷雾/多线恢复，维持旧行为。
+ * 缺少简单模式配置的记录以关闭、扣减 0 恢复。
  */
 
 interface StrategyOptions {
@@ -54,6 +55,8 @@ interface ServerBotPermissions {
   allowTeam: boolean;
   allowFog: boolean;
   allowMultiLine: boolean;
+  allowSimple: boolean;
+  simpleDeltaRating: number;
 }
 
 interface ServerBotInfo extends ServerBotPermissions {
@@ -83,7 +86,7 @@ interface RunningServerBot extends ServerBotInfo {
 interface ServerBotManagerOptions {
   /** 服务器实际监听端口（start 时读取，API 调用必然发生在 listen 之后）。 */
   getPort: () => number;
-  /** 自动恢复状态文件（JSON）：运行中 bot 的 {username, room, template, allowTeam, allowFog, allowMultiLine} 列表。 */
+  /** 自动恢复状态文件（JSON）。 */
   stateFilePath: string;
 }
 
@@ -95,6 +98,8 @@ interface SavedServerBot {
   allowTeam?: boolean;
   allowFog?: boolean;
   allowMultiLine?: boolean;
+  allowSimple?: boolean;
+  simpleDeltaRating?: number;
 }
 
 /** 内存临时令牌表项：token → bot 身份、组队/迷雾/多线许可，供 server.ts 查询。 */
@@ -104,6 +109,27 @@ interface TokenEntry extends ServerBotPermissions {
 
 const BOT_TEMPLATE_DIR = path.join('bot-template');
 const DEFAULT_TEMPLATE = 'simple-strategy-bot';
+const MAX_SIMPLE_DELTA_RATING = 4000;
+const SIMPLE_CONFIG_ERROR = `allowSimple 必须是布尔值，simpleDeltaRating 必须是 0～${MAX_SIMPLE_DELTA_RATING} 的整数。`;
+
+function isSimpleDeltaRating(value: unknown): value is number {
+  return (
+    typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= MAX_SIMPLE_DELTA_RATING
+  );
+}
+
+function validatePermissions(config: ServerBotPermissions): void {
+  if (
+    typeof config.allowTeam !== 'boolean' ||
+    typeof config.allowFog !== 'boolean' ||
+    typeof config.allowMultiLine !== 'boolean'
+  ) {
+    throw new Error('allowTeam、allowFog、allowMultiLine 必须是布尔值。');
+  }
+  if (typeof config.allowSimple !== 'boolean' || !isSimpleDeltaRating(config.simpleDeltaRating)) {
+    throw new Error(SIMPLE_CONFIG_ERROR);
+  }
+}
 
 class ServerBotManager {
   private readonly bots = new Map<string, RunningServerBot>();
@@ -133,6 +159,8 @@ class ServerBotManager {
       allowTeam: bot.allowTeam,
       allowFog: bot.allowFog,
       allowMultiLine: bot.allowMultiLine,
+      allowSimple: bot.allowSimple,
+      simpleDeltaRating: bot.simpleDeltaRating,
       startedAt: bot.startedAt,
       connected: bot.socket.connected,
     }));
@@ -183,14 +211,8 @@ class ServerBotManager {
     return templates;
   }
 
-  start(
-    username: string,
-    room: string,
-    templateId: string,
-    allowTeam: boolean,
-    allowFog: boolean,
-    allowMultiLine: boolean,
-  ): ServerBotInfo {
+  start(username: string, room: string, templateId: string, config: ServerBotPermissions): ServerBotInfo {
+    validatePermissions(config);
     for (const bot of this.bots.values()) {
       if (bot.username === username) {
         throw new Error(`用户 ${username} 已有运行中的策略 Bot。`);
@@ -208,6 +230,7 @@ class ServerBotManager {
       transports: ['websocket', 'polling'],
       auth: { token },
       reconnection: true,
+      autoConnect: false,
     });
 
     const handle = strategy.attachStrategy(socket, {
@@ -222,9 +245,7 @@ class ServerBotManager {
       username,
       room,
       template: templateId,
-      allowTeam,
-      allowFog,
-      allowMultiLine,
+      ...config,
       startedAt: Date.now(),
       connected: false,
       token,
@@ -232,10 +253,18 @@ class ServerBotManager {
       handle,
     };
     this.bots.set(id, bot);
-    this.tokens.set(token, { username, allowTeam, allowFog, allowMultiLine });
-    this.persistState();
+    try {
+      this.writeState(this.createStateSnapshot());
+    } catch (error) {
+      this.bots.delete(id);
+      handle.stop();
+      socket.disconnect();
+      throw error;
+    }
+    this.tokens.set(token, { ...config, username });
+    socket.connect();
     console.log(
-      `[server-bot] ${username}: started in room ${room} (template=${templateId}, allowTeam=${allowTeam}, allowFog=${allowFog}, allowMultiLine=${allowMultiLine}, id=${id})`,
+      `[server-bot] ${username}: started in room ${room} (template=${templateId}, allowTeam=${config.allowTeam}, allowFog=${config.allowFog}, allowMultiLine=${config.allowMultiLine}, allowSimple=${config.allowSimple}, simpleDeltaRating=${config.simpleDeltaRating}, id=${id})`,
     );
     return this.list().find((item) => item.id === id) as ServerBotInfo;
   }
@@ -245,13 +274,7 @@ class ServerBotManager {
     if (!bot) {
       return null;
     }
-    if (
-      typeof config.allowTeam !== 'boolean' ||
-      typeof config.allowFog !== 'boolean' ||
-      typeof config.allowMultiLine !== 'boolean'
-    ) {
-      throw new Error('allowTeam、allowFog、allowMultiLine 必须是布尔值。');
-    }
+    validatePermissions(config);
     const tokenEntry = this.tokens.get(bot.token);
     if (!tokenEntry) {
       throw new Error(`Bot ${bot.username} 的内存令牌已失效，无法更新配置。`);
@@ -262,7 +285,7 @@ class ServerBotManager {
     Object.assign(bot, config);
     Object.assign(tokenEntry, config);
     console.log(
-      `[server-bot] ${bot.username}: config updated (allowTeam=${config.allowTeam}, allowFog=${config.allowFog}, allowMultiLine=${config.allowMultiLine}, id=${id})`,
+      `[server-bot] ${bot.username}: config updated (allowTeam=${config.allowTeam}, allowFog=${config.allowFog}, allowMultiLine=${config.allowMultiLine}, allowSimple=${config.allowSimple}, simpleDeltaRating=${config.simpleDeltaRating}, id=${id})`,
     );
     return this.list().find((item) => item.id === id) as ServerBotInfo;
   }
@@ -306,8 +329,14 @@ class ServerBotManager {
         const allowTeam = saved.allowTeam === true;
         const allowFog = saved.allowFog === true;
         const allowMultiLine = saved.allowMultiLine === true;
-        this.loadStrategy(template);
-        this.start(saved.username, saved.room, template, allowTeam, allowFog, allowMultiLine);
+        const hasSimpleConfig = saved.allowSimple !== undefined && saved.simpleDeltaRating !== undefined;
+        this.start(saved.username, saved.room, template, {
+          allowTeam,
+          allowFog,
+          allowMultiLine,
+          allowSimple: hasSimpleConfig ? saved.allowSimple : false,
+          simpleDeltaRating: hasSimpleConfig ? saved.simpleDeltaRating : 0,
+        });
         console.log(
           `[server-bot] ${saved.username}: 已按重启前配置自动恢复（房间 ${saved.room}，模板 ${template}，组队 ${allowTeam ? '允许' : '不允许'}，迷雾 ${allowFog ? '允许' : '不允许'}，多线 ${allowMultiLine ? '允许' : '不允许'}）`,
         );
@@ -346,15 +375,20 @@ class ServerBotManager {
   }
 
   private createStateSnapshot(updatedId?: string, updatedConfig?: ServerBotPermissions): SavedServerBot[] {
-    return [...this.bots.values()].map((bot) => ({
-      username: bot.username,
-      room: bot.room,
-      template: bot.template,
-      allowTeam: bot.id === updatedId && updatedConfig ? updatedConfig.allowTeam : bot.allowTeam,
-      allowFog: bot.id === updatedId && updatedConfig ? updatedConfig.allowFog : bot.allowFog,
-      allowMultiLine:
-        bot.id === updatedId && updatedConfig ? updatedConfig.allowMultiLine : bot.allowMultiLine,
-    }));
+    return [...this.bots.values()].map((bot) => {
+      const { allowTeam, allowFog, allowMultiLine, allowSimple, simpleDeltaRating } =
+        bot.id === updatedId && updatedConfig ? updatedConfig : bot;
+      return {
+        username: bot.username,
+        room: bot.room,
+        template: bot.template,
+        allowTeam,
+        allowFog,
+        allowMultiLine,
+        allowSimple,
+        simpleDeltaRating,
+      };
+    });
   }
 
   private writeState(snapshot: SavedServerBot[]): void {
@@ -416,5 +450,5 @@ class ServerBotManager {
   }
 }
 
-export { ServerBotManager };
-export type { BotTemplateInfo, ServerBotInfo };
+export { ServerBotManager, isSimpleDeltaRating, SIMPLE_CONFIG_ERROR };
+export type { BotTemplateInfo, ServerBotInfo, ServerBotPermissions };

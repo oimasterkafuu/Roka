@@ -15,6 +15,7 @@ import { UserStore } from '../dist/auth-store.js';
 const room = 'simple-ai-test';
 const secret = 'ai-difficulty-test-secret';
 const difficultyTabs = '#tabs-ai-difficulty';
+const simpleDeltaRating = 200;
 const activeTab = `${difficultyTabs} .inverted`;
 const metadata = (data) => [data.ai_difficulty, data.server_bot_seats];
 
@@ -47,11 +48,21 @@ test(
       const store = new UserStore(dir);
       await store.ensureReady();
       const tokens = {};
-      for (const name of ['host', 'watcher', 'hosted_bot']) {
+      for (const name of ['host', 'watcher', 'hosted_bot', 'low_rating']) {
         await store.register(name, 'local-test-pass');
         const sid = await store.rotateSession(name);
         tokens[name] = jwt.sign({ sub: name, sid }, secret, { expiresIn: '1h' });
       }
+      await store.applyRatingUpdates([
+        { username: 'host', delta: 0 },
+        { username: 'hosted_bot', delta: 0 },
+        { username: 'watcher', delta: -simpleDeltaRating / 2 },
+        { username: 'low_rating', delta: -simpleDeltaRating - 1 },
+      ]);
+      const aiRating = store.getDisplayRating('hosted_bot').rating;
+      assert.equal(store.getDisplayRating('host').rating, aiRating);
+      assert.equal(store.getDisplayRating('watcher').rating, aiRating - simpleDeltaRating / 2);
+      assert.equal(store.getDisplayRating('low_rating').rating, aiRating - simpleDeltaRating - 1);
       const probe = createServer();
       probe.listen(0, '127.0.0.1');
       await once(probe, 'listening');
@@ -140,22 +151,63 @@ test(
         ['anti-human-bot', 'apex-bot', 'relay-bot', 'simple-strategy-bot'],
       );
       for (const [index, template] of items.entries()) {
+        const config = {
+          allowTeam: false,
+          allowFog: false,
+          allowMultiLine: false,
+          allowSimple: index !== 0,
+          simpleDeltaRating,
+        };
         const { bot } = await request('/api/admin/bots/start', {
           username: 'hosted_bot',
           room,
           template: template.id,
-          allowTeam: false,
-          allowFog: false,
-          allowMultiLine: false,
+          ...config,
         });
         await page.locator(difficultyTabs).waitFor({ state: 'visible' });
         await simpleHint.waitFor({ state: 'visible' });
         await assertTab('正常');
         const watcher = index === 0 ? await connect(tokens.watcher) : null;
+        let low;
         if (watcher) {
+          const unsupported = packet(watcher.socket, 'room_update');
+          await tryChange('simple');
+          assert.equal((await unsupported).ai_difficulty, 'normal');
+          const updated = packet(watcher.socket, 'room_update');
+          config.allowSimple = true;
+          await request('/api/admin/bots/config', { id: bot.id, ...config });
+          await updated;
+          low = await connect(tokens.low_rating);
           const denied = packet(watcher.socket, 'room_update');
-          watcher.socket.emit('change_game_conf', { ai_difficulty: 'simple' });
-          assert.equal((await denied).ai_difficulty, 'normal');
+          watcher.socket.emit('change_game_conf', { ai_difficulty: 'simple', speed: 2 });
+          const state = await denied;
+          assert.equal(state.ai_difficulty, 'normal');
+          assert.equal(state.speed, 1);
+
+          const allowed = packet(low.socket, 'room_update', (data) => data.ai_difficulty === 'simple');
+          low.socket.emit('change_game_conf', { ai_difficulty: 'simple', speed: 2 });
+          assert.equal((await allowed).speed, 1);
+          const stillSimple = packet(low.socket, 'room_update');
+          low.socket.emit('change_game_conf', { ai_difficulty: 'normal' });
+          assert.equal((await stillSimple).ai_difficulty, 'simple');
+          await assertTab('简单');
+          await page.locator(difficultyTabs).getByText('正常', { exact: true }).click();
+          await assertTab('正常');
+
+          const spectating = packet(low.socket, 'room_update', (data) =>
+            data.players.some((player) => player.uid === 'low_rating' && player.team === 0),
+          );
+          low.socket.emit('change_team', { team: 0 });
+          await spectating;
+          const deniedHost = packet(watcher.socket, 'room_update');
+          await tryChange('simple');
+          assert.equal((await deniedHost).ai_difficulty, 'normal');
+
+          const participating = packet(low.socket, 'room_update', (data) =>
+            data.players.some((player) => player.uid === 'low_rating' && player.team !== 0),
+          );
+          low.socket.emit('change_team', { team: 1 });
+          await participating;
         }
         const changed =
           watcher && packet(watcher.socket, 'room_update', (data) => data.ai_difficulty === 'simple');
@@ -184,6 +236,7 @@ test(
           await page.locator(difficultyTabs).getByText('简单', { exact: true }).click();
           await simpleAgain;
           watcher.socket.disconnect();
+          low.socket.disconnect();
         }
         await assertTab('简单');
         const speed = page.waitForFunction(() => getTabVal('game-speed') === '4x');
@@ -236,12 +289,32 @@ test(
             hostSid,
           );
           assert.deepEqual(metadata(await page.evaluate(() => window.difficultyInit)), ['simple', [2]]);
+          await request('/api/admin/bots/config', {
+            id: bot.id,
+            ...config,
+            allowSimple: false,
+            simpleDeltaRating: 0,
+          });
+          await page.waitForFunction(() => getTabVal('ai-difficulty') === '正常');
         }
         await page.waitForFunction(() => [...window.difficultyFrames.keys()].some((turn) => turn > 20));
+        await page.evaluate(() => {
+          window.difficultySettled = false;
+          socket.once('home_leaderboard', () => (window.difficultySettled = true));
+        });
         await page.evaluate(() => socket.emit('surrender'));
         await page.waitForFunction(() =>
           [...window.difficultyFrames.values()].some((frame) => frame.game_end),
         );
+        await page.waitForFunction(() => window.difficultySettled);
+        if (index === 0) {
+          const settled = new UserStore(dir);
+          await settled.ensureReady();
+          const hostRating = 1200;
+          const botEffective = 1200 - simpleDeltaRating;
+          const expected = 1 / (1 + 10 ** ((botEffective - hostRating) / 400));
+          assert.equal(settled.getRating('host').rating, Math.round((hostRating - 128 * expected) * 10) / 10);
+        }
         await page.locator('#status-alert').getByRole('button', { name: '返回房间', exact: true }).click();
         if (index === items.length - 1) {
           const { socket: observer } = await connect('third-party-token');

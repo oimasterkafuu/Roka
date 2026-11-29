@@ -839,6 +839,7 @@ function renderBots() {
       ['allowTeam', '组队'],
       ['allowFog', '迷雾远征'],
       ['allowMultiLine', '多线争锋'],
+      ['allowSimple', '简单模式'],
     ].forEach(function (item) {
       var key = item[0];
       inputs[key] = $('<input type="checkbox" />')
@@ -846,6 +847,10 @@ function renderBots() {
         .attr('aria-label', bot.username + ' 允许' + item[1]);
       $('<td></td>').attr('data-label', item[1]).append(inputs[key]).appendTo($tr);
     });
+    inputs.simpleDeltaRating = $('<input type="number" min="0" max="4000" step="1" required />')
+      .val(bot.simpleDeltaRating)
+      .attr('aria-label', bot.username + ' 简单模式 Rating 扣减');
+    $('<td data-label="简单模式 Rating 扣减"></td>').append(inputs.simpleDeltaRating).appendTo($tr);
     $('<td data-label="启动时间"></td>').text(fullTime(bot.startedAt)).appendTo($tr);
     $('<td data-label="连接状态"></td>')
       .append(
@@ -871,6 +876,8 @@ function renderBots() {
 }
 
 async function updateBot(bot, inputs, $row) {
+  var deltaInput = inputs.simpleDeltaRating[0];
+  if (!deltaInput.reportValidity()) return;
   $row.find('input, button').prop('disabled', true);
   try {
     await apiPost('/api/admin/bots/config', {
@@ -878,6 +885,8 @@ async function updateBot(bot, inputs, $row) {
       allowTeam: inputs.allowTeam.prop('checked'),
       allowFog: inputs.allowFog.prop('checked'),
       allowMultiLine: inputs.allowMultiLine.prop('checked'),
+      allowSimple: inputs.allowSimple.prop('checked'),
+      simpleDeltaRating: deltaInput.valueAsNumber,
     });
     showBotError('');
     loadBots();
@@ -912,6 +921,8 @@ async function startBot() {
     showBotError('请选择 Bot 模板。');
     return;
   }
+  var deltaInput = $('#bot-simple-delta-rating')[0];
+  if (!deltaInput.reportValidity()) return;
   try {
     await apiPost('/api/admin/bots/start', {
       username: username,
@@ -920,6 +931,8 @@ async function startBot() {
       allowTeam: $('#bot-allow-team').prop('checked'),
       allowFog: $('#bot-allow-fog').prop('checked'),
       allowMultiLine: $('#bot-allow-multi-line').prop('checked'),
+      allowSimple: $('#bot-allow-simple').prop('checked'),
+      simpleDeltaRating: deltaInput.valueAsNumber,
     });
     showBotError('');
     $('#bot-room').val('');

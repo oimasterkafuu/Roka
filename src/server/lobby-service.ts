@@ -14,6 +14,7 @@ import { isHuaxiaSeasonActive } from '../map/huaxia-season';
 import { resolveMapSizeRatioByPlayersAndRegion } from '../map/map-size';
 import { DEFAULT_MAP_REGION, getHuaxiaRegion, normalizeMapRegion } from '../map/huaxia-regions';
 import { ReplayStore } from '../replay-store';
+import { isSimpleDeltaRating, type ServerBotPermissions } from './server-bot-manager';
 import {
   AiDifficulty,
   ChatScope,
@@ -48,7 +49,6 @@ const FIXED_SWAMP_RATIO = 0.5;
 export { FIXED_SWAMP_RATIO };
 const MAP_TOKEN_MAX_LENGTH = 32;
 const RATING_K = 128;
-export const SIMPLE_AI_RATING_PENALTY = 400;
 export const REFERRAL_MIN_TURNS = 60;
 export const REFERRAL_MIN_DURATION_MS = 60_000;
 /** 房间准备阶段的心跳超时：超过 600 秒无心跳的成员被自动移出房间。 */
@@ -314,6 +314,8 @@ class LobbyService {
       serverBotAllowTeam?: boolean;
       serverBotAllowFog?: boolean;
       serverBotAllowMultiLine?: boolean;
+      serverBotAllowSimple?: boolean;
+      serverBotSimpleDeltaRating?: number;
       bot?: boolean;
     },
   ): { blocked?: string } {
@@ -379,6 +381,8 @@ class LobbyService {
       player.serverBotAllowTeam = options.serverBotAllowTeam === true;
       player.serverBotAllowFog = options.serverBotAllowFog === true;
       player.serverBotAllowMultiLine = options.serverBotAllowMultiLine === true;
+      player.serverBotAllowSimple = options.serverBotAllowSimple === true;
+      player.serverBotSimpleDeltaRating = options.serverBotSimpleDeltaRating;
       if (options.serverBotAllowTeam !== true && conf.allow_team) {
         // 不允许组队的托管 bot：进房强制关闭组队并规整队伍。
         conf.allow_team = false;
@@ -387,6 +391,9 @@ class LobbyService {
       // 服务端托管 bot 永远排在普通成员之后：房主（players[0]）保留给
       // 人类用户或第三方 bot。bot 单独在房时暂居首位，任何普通成员进房即接任。
       players.push(player);
+      if (conf.ai_difficulty === 'simple' && !this.getSimpleBotSettings(players)) {
+        conf.ai_difficulty = 'normal';
+      }
       return {};
     }
     // 房主优先级三档（首次补验真人时也由 reorderLobbyForVerification 稳定重排）：
@@ -415,21 +422,17 @@ class LobbyService {
     return {};
   }
 
-  updateServerBotConfig(
-    io: SocketIOServer,
-    gid: string,
-    uid: string,
-    config: { allowTeam: boolean; allowFog: boolean; allowMultiLine: boolean },
-  ): void {
-    const player = this.lobbyPlayers
-      .get(gid)
-      ?.find((member) => member.uid === uid && member.serverBot === true);
-    if (!player) {
+  updateServerBotConfig(io: SocketIOServer, gid: string, uid: string, config: ServerBotPermissions): void {
+    const players = this.lobbyPlayers.get(gid);
+    const player = players?.find((member) => member.uid === uid && member.serverBot === true);
+    if (!players || !player) {
       return;
     }
     player.serverBotAllowTeam = config.allowTeam;
     player.serverBotAllowFog = config.allowFog;
     player.serverBotAllowMultiLine = config.allowMultiLine;
+    player.serverBotAllowSimple = config.allowSimple;
+    player.serverBotSimpleDeltaRating = config.simpleDeltaRating;
 
     const conf = this.lobbyConfig.get(gid);
     if (!conf) {
@@ -452,6 +455,10 @@ class LobbyService {
     if (!config.allowMultiLine && conf.multi_line) {
       conf.multi_line = false;
       disabled.push('多线争锋');
+    }
+    if (conf.ai_difficulty === 'simple' && !this.getSimpleBotSettings(players)) {
+      conf.ai_difficulty = 'normal';
+      disabled.push('简单模式');
     }
     if (disabled.length > 0) {
       this.sendLobbySystemMessage(
@@ -477,6 +484,10 @@ class LobbyService {
       return '';
     }
     const [removed] = players.splice(index, 1);
+    const conf = this.lobbyConfig.get(gid);
+    if (removed.serverBot && conf?.ai_difficulty === 'simple' && !this.getSimpleBotSettings(players)) {
+      conf.ai_difficulty = 'normal';
+    }
     this.syncLobbyHostActivity(gid);
     return removed.uid;
   }
@@ -885,6 +896,55 @@ class LobbyService {
     io.emit('home_rooms');
   }
 
+  private getSimpleBotSettings(players: LobbyPlayer[]): { aiRating: number; delta: number } | undefined {
+    let settings: { aiRating: number; delta: number } | undefined;
+    for (const player of players) {
+      if (player.serverBot !== true) continue;
+      const delta = player.serverBotSimpleDeltaRating;
+      if (player.serverBotAllowSimple !== true || !isSimpleDeltaRating(delta)) return;
+      const aiRating = this.userStore.getDisplayRating(player.uid).rating;
+      if (settings && (settings.aiRating !== aiRating || settings.delta !== delta)) return;
+      settings = { aiRating, delta };
+    }
+    return settings;
+  }
+
+  validateAiDifficultyChange(
+    players: LobbyPlayer[],
+    requester: LobbyPlayer,
+    difficulty: AiDifficulty,
+  ): string | undefined {
+    if (difficulty === 'normal') return;
+    const settings = this.getSimpleBotSettings(players);
+    if (!settings) return '当前房间的官方策略 Bot 不支持简单模式，无法开启。';
+    const { aiRating, delta } = settings;
+    const requesterKey = requester.uid.toLowerCase();
+    const botAccounts = new Set(
+      players.filter((player) => player.serverBot === true).map((player) => player.uid.toLowerCase()),
+    );
+    if (!botAccounts.has(requesterKey)) {
+      const requesterRating = this.userStore.getDisplayRating(requester.uid).rating;
+      const threshold = aiRating - delta / 2;
+      if (requesterRating < threshold) return;
+      if (
+        requesterRating >= threshold &&
+        requester === players[0] &&
+        players.some((player) => {
+          const key = player.uid.toLowerCase();
+          return (
+            player.team !== 0 &&
+            key !== requesterKey &&
+            !botAccounts.has(key) &&
+            this.userStore.getDisplayRating(player.uid).rating < aiRating - delta
+          );
+        })
+      ) {
+        return;
+      }
+    }
+    return '你的 Rating 不符合开启简单模式的条件。';
+  }
+
   async startGame(io: SocketIOServer, lobbyId: string): Promise<void> {
     // 部署更新排队期间禁止开新局（含宽限期内）。
     if (this.updateQueued) {
@@ -898,6 +958,12 @@ class LobbyService {
     const gameId = this.getLobbyVal(lobbyId);
     if (this.gameInstances.has(gameId)) {
       return;
+    }
+    const simpleDeltaRating =
+      conf.ai_difficulty === 'simple' ? this.getSimpleBotSettings(players)?.delta : undefined;
+    if (conf.ai_difficulty === 'simple' && simpleDeltaRating === undefined) {
+      conf.ai_difficulty = 'normal';
+      this.emitRoomUpdate(io, lobbyId);
     }
 
     const playerSids = players.map((player) => player.sid);
@@ -994,7 +1060,7 @@ class LobbyService {
           completedGame && humanUsernames
             ? { gameId: gid, ...completedGame.getCompletionStats(), humanUsernames }
             : undefined,
-          gameConf.ai_difficulty,
+          simpleDeltaRating,
         ).finally(() => {
           io.emit('home_leaderboard');
         });
@@ -1465,7 +1531,7 @@ class LobbyService {
       elapsedMs: number;
       humanUsernames: ReadonlySet<string>;
     },
-    aiDifficulty: AiDifficulty = 'normal',
+    simpleDeltaRating?: number,
   ): Promise<void> {
     const uniqueResult = [
       ...new Map(result.map((entry) => [entry.uid.trim().toLowerCase(), entry])).values(),
@@ -1524,8 +1590,8 @@ class LobbyService {
         members.reduce((sum, entry) => {
           const rating = this.userStore.getRating(entry.uid).rating;
           const effective =
-            aiDifficulty === 'simple' && entry.server_bot === true
-              ? Math.max(0, rating - SIMPLE_AI_RATING_PENALTY)
+            simpleDeltaRating !== undefined && entry.server_bot === true
+              ? Math.max(0, rating - simpleDeltaRating)
               : rating;
           return sum + 10 ** (effective / 400);
         }, 0);
