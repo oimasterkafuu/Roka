@@ -523,7 +523,7 @@ _一句话：Notification 权限引导 + 后台去重弹通知。_
 - `src/rating-recalculation.ts` 以规范化用户名保留旧 Elo 显示分前缀，用旧初始值 1200 从末点恢复窗口起始内部 R，无前缀账号从内部 1200 起步。重算按验证过的回放推进 Glicko-2，以 1200 为初始值写入新的显示分历史，并重建 ID 去重集合和计分活跃时间。`GameEngine.verifyReplayResult` 与在线播放器共用逐 Tick 重放及终局校验。旧 Elo 或版本 1 库经离线纠正生成版本 2 快照，`UserStore` 启动时再升级至版本 3。
 - `/api/profile/:username`、`/api/leaderboard` 和 `/api/auth/me` 返回显示分、RD、σ 与 `provisional`。个人页 API 另返回 `maxRating`，取 1500、当前显示分和历史显示分的最大值。`views/profile.pug` / `static/profile.js` 显示 RD、暂定状态及悬停波动率。显示分用于段位颜色及简单和极易的开启门槛。三档难度均须由房主操作，其他成员的提交收到当前 `room_update`。
 
-- `src/auth-store.ts` 的 `getRatingCandidates(now)` 是排行榜和个人主页排名的唯一完整候选集：计分局数 > 0、未有效封禁、有效非零 `lastGameAt` 且距今严格小于 7 天；按显示分降序、注册时间升序、用户名升序排列。top10 截取前十，个人排名使用全集并保留原名次分段。无资格时 API `ratingRawRank: null`、`ratingDisplayRank: '-'`；`static/profile.js` 对 null/0 同样显示 `-`，分数、段位、历史与局数不受下榜影响。
+- `src/auth-store.ts` 的 `getRatingCandidates(now)` 供 Rating 榜单和个人主页共用。一次读取有效关联组，每组按显示分降序、注册时间升序、用户名升序选代表，再按同一顺序排列符合计分局数、封禁和七天活跃条件的候选。代表不合资格时无人替补。首页从过滤结果截取 Top 10，个人排名使用完整结果并保留原名次分段。无排名时 API 返回 `ratingRawRank: null`、`ratingDisplayRank: '-'`。`scripts/test-account-alt-leaderboard.mjs` 覆盖代表切换、资格、Profile、Top 10 和计分结算。
 - `src/rating-activity.js` 校验榜单活跃时间，也供离线活跃时间脚本从有效历史点恢复活动时间。新账号初始时间为 0，计分结算（含 R 不变的平局）刷新比赛时间。
 - `scripts/migrate-last-game-at.mjs`：无需构建、直接 Node 运行的一次性离线工具。`node scripts/migrate-last-game-at.mjs --data-dir <path>` 默认 dry-run；显式加 `--apply` 才写入，生产必须先停服务。直接读取 v8+Brotli users.bin，仅修改缺失/非法 lastGameAt，保留其他所有字段；有修改时先创建 `users.bin.last-game-at-original-<时间>-<UUID>.bak` 原始字节备份，再用同目录临时文件原子 rename。报告总量/已有效/history 补齐/无证据置 0/修改数/修复后全部有效/Milkcat 安全摘要；二次执行零修改不写盘、不新建备份。
 
@@ -543,10 +543,10 @@ Anti-Human 迷宫决策：`bot/cutoff.cjs` 共享走廊威胁预算，`bot/front
 
 ### 账号设备关联
 
-- `views/index.pug → static/index.html` 与 `static/account-device.js`：首页认证成功后上报浏览器随机令牌摘要和可选粗略信号摘要。存储不可用时使用临时会话令牌。
-- `src/server/account-device-store.ts`：在 Roka 数据目录原子写入 `account-devices.json`，按认证会话及证据去重，使用可重建的高置信账号设备边计算分组。管理员详情按浏览器设备生成关联边。临时会话和粗略信号保留为弱证据。
-- `src/server.ts`：认证观察入口 `/api/account-device/observe`，管理员分页接口 `/api/admin/account-associations` 和 `/api/admin/account-associations/:id`。公开 DTO 不承载关联数据。
-- `views/admin.pug → static/admin.html` 与 `static/admin.js`、`static/styles/admin.css`：小号管理分页列表和可展开的账号详情。`scripts/test-account-device*.mjs` 覆盖存储、服务端权限与浏览器行为，由 `pnpm run test:account-device` 运行。
+- `views/index.pug → static/index.html` 与 `static/account-device.js`：认证后的首页上报随机令牌、环境和可选渲染摘要。浏览器缓存同页特征计算，持久存储不可用时使用临时会话令牌。
+- `src/server/account-device-store.ts`：原子写入 `account-devices.json` 版本 2，首次升级清空旧观察。按认证会话和证据摘要去重，查询时从达标的账号对重算分组和证据明细。隔离账号不参与建边，单账号不返回。
+- `src/auth-store.ts`：修改密码在同一次写盘中更新密码哈希、撤销会话并写入隔离标记。`src/server.ts` 将账号状态注入关联存储，将不分页的组成员提供给 Rating 候选计算，并注册认证观察入口 `/api/account-device/observe` 和管理员分页接口 `/api/admin/account-associations`、`/api/admin/account-associations/:id`。公开 DTO 不承载关联数据。
+- `views/admin.pug → static/admin.html` 与 `static/admin.js`、`static/styles/admin.css`：小号管理分页列表，详情分别分页展示账号和关联边。`scripts/test-account-device*.mjs` 与 `scripts/test-account-password-change.mjs` 覆盖重置、权限、浏览器上报和隔离。
 
 ### 聊天审计与反广告（issue #134）
 

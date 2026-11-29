@@ -15,10 +15,12 @@ var botsLoaded = false;
 var ADMIN_TABS = ['dashboard', 'users', 'security', 'account-associations', 'chat', 'bots'];
 var ASSOCIATION_API = '/api/admin/account-associations';
 var ASSOCIATION_EVIDENCE_LABELS = {
-  browser: '浏览器令牌（高）',
-  session: '临时会话令牌（低）',
-  signal: '粗略信号（低）',
+  browser: '持久浏览器令牌',
+  render: '渲染摘要',
+  environment: '浏览器环境摘要',
+  session: '临时会话令牌',
 };
+var ASSOCIATION_CONFIDENCE = { high: '高', 'medium-high': '较高', medium: '中', low: '低' };
 var associationPage = 1;
 var associationRequest = 0;
 var SECURITY_EVENT_LABELS = {
@@ -172,7 +174,14 @@ window.addEventListener('hashchange', function () {
 function associationEvidence(evidence) {
   return evidence
     .map(function (item) {
-      return ASSOCIATION_EVIDENCE_LABELS[item.kind];
+      return (
+        ASSOCIATION_EVIDENCE_LABELS[item.kind] +
+        '（' +
+        ASSOCIATION_CONFIDENCE[item.confidence] +
+        '，' +
+        item.weight +
+        ' 分）'
+      );
     })
     .join('、');
 }
@@ -187,50 +196,79 @@ function renderAssociationGroup(group) {
   var $details = $('<details>').addClass('security-record association-group');
   var $summary = $('<summary>').appendTo($details);
   $('<strong>')
-    .text(group.accountCount + ' 个账号 · ' + group.deviceCount + ' 台设备')
+    .text(group.accountCount + ' 个账号 · ' + group.deviceCount + ' 个浏览器或会话令牌')
     .appendTo($summary);
   $('<span>')
     .addClass('security-hint')
-    .text('关联置信度：' + (group.confidence === 'high' ? '高' : '未建立高置信关联'))
+    .text('组内最低边分 ' + group.score + ' · 关联置信度 ' + ASSOCIATION_CONFIDENCE[group.confidence])
     .appendTo($summary);
-  $('<span>').addClass('association-meta security-hint').text(associationEvidence(group.evidence)).appendTo($summary);
+  $('<span>')
+    .addClass('association-meta security-hint')
+    .text(associationEvidence(group.evidence))
+    .appendTo($summary);
   $('<span>')
     .addClass('association-meta security-hint')
     .text('首次：' + fullTime(group.firstSeenAt) + ' · 最近：' + fullTime(group.lastSeenAt))
     .appendTo($summary);
 
-  var $accounts = $('<ul>').appendTo($details);
-  var $status = $('<p>').attr('role', 'status').addClass('security-status').appendTo($details);
-  var $more = $('<button type="button" class="btn btn-ghost btn-sm" hidden>').appendTo($details);
-  var nextPage = 1;
-
-  async function loadAccounts() {
-    $more.prop('hidden', true);
-    $status.text('正在加载账号…');
-    try {
-      var data = await fetchAssociationData(
-        ASSOCIATION_API + '/' + encodeURIComponent(group.id) + '?page=' + nextPage,
-      );
-      data.accounts.items.forEach(function (account) {
-        var $item = $('<li>').appendTo($accounts);
-        $('<strong>').text(account.username).appendTo($item);
-        $('<span>').addClass('security-hint').text(associationEvidence(account.evidence)).appendTo($item);
+  var detailUrl = ASSOCIATION_API + '/' + encodeURIComponent(group.id);
+  var initialPage;
+  function loadFirstPage() {
+    if (!initialPage) {
+      initialPage = fetchAssociationData(detailUrl).catch(function (error) {
+        initialPage = undefined;
+        throw error;
       });
-      $status.text('已显示 ' + $accounts.children().length + ' / ' + data.accounts.total + ' 个账号');
-      nextPage += 1;
-      if ($accounts.children().length < data.accounts.total && data.accounts.items.length) {
-        $more.text('加载更多账号').prop('hidden', false);
-      }
-    } catch {
-      $status.text('账号列表加载失败。');
-      $more.text('重试').prop('hidden', false);
     }
+    return initialPage;
   }
 
-  $details.on('toggle', function () {
-    if (this.open && !$status.text()) loadAccounts();
+  function addPager(key, parameter, label, renderItem) {
+    var $list = $('<ul>').appendTo($details);
+    var $status = $('<p>').attr('role', 'status').addClass('security-status').appendTo($details);
+    var $more = $('<button type="button" class="btn btn-ghost btn-sm" hidden>').appendTo($details);
+    var nextPage = 1;
+
+    async function loadPage() {
+      $more.prop('hidden', true);
+      $status.text('正在加载' + label + '…');
+      try {
+        var data = await (nextPage === 1
+          ? loadFirstPage()
+          : fetchAssociationData(detailUrl + '?' + parameter + '=' + nextPage));
+        var result = data[key];
+        result.items.forEach(function (item) {
+          renderItem($('<li>').appendTo($list), item);
+        });
+        $status.text('已显示 ' + $list.children().length + ' / ' + result.total + ' 个' + label);
+        nextPage += 1;
+        if ($list.children().length < result.total && result.items.length) {
+          $more.text('加载更多' + label).prop('hidden', false);
+        }
+      } catch {
+        $status.text(label + '加载失败。');
+        $more.text('重试' + label).prop('hidden', false);
+      }
+    }
+
+    $details.on('toggle', function () {
+      if (this.open && !$status.text()) loadPage();
+    });
+    $more.on('click', loadPage);
+  }
+
+  addPager('accounts', 'page', '账号', function ($item, account) {
+    $('<strong>').text(account.username).appendTo($item);
+    $('<span>').addClass('security-hint').text(associationEvidence(account.evidence)).appendTo($item);
   });
-  $more.on('click', loadAccounts);
+  addPager('edges', 'edgePage', '关联边', function ($item, edge) {
+    $('<strong>')
+      .text(
+        edge.accounts.join(' ↔ ') + ' · ' + edge.score + ' 分 · ' + ASSOCIATION_CONFIDENCE[edge.confidence],
+      )
+      .appendTo($item);
+    $('<span>').addClass('security-hint').text(associationEvidence(edge.evidence)).appendTo($item);
+  });
   return $details;
 }
 
@@ -244,7 +282,9 @@ async function loadAccountAssociations(page) {
     var data = await fetchAssociationData(ASSOCIATION_API + '?page=' + page);
     if (request !== associationRequest) return;
     associationPage = data.page;
-    $status.text(data.items.length ? '共 ' + data.total + ' 个分组，按账号数排序。' : '本页暂无账号关联记录。');
+    $status.text(
+      data.items.length ? '共 ' + data.total + ' 个分组，按账号数排序。' : '本页暂无账号关联记录。',
+    );
     data.items.forEach(function (group) {
       $groups.append(renderAssociationGroup(group));
     });

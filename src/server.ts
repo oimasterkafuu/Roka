@@ -93,9 +93,9 @@ const dataDir = process.env.ROKA_DATA_DIR
   ? path.resolve(process.env.ROKA_DATA_DIR)
   : path.join(process.cwd(), 'data');
 const replayStore = new ReplayStore(path.join(dataDir, 'replays'));
-const userStore = new UserStore(dataDir);
+const userStore = new UserStore(dataDir, (): string[][] => accountDeviceStore.listAccountGroups());
 const accountDeviceStore = new AccountDeviceStore(dataDir, runtimeEnv.jwtSecret, (account) =>
-  userStore.resolveUsername(account),
+  userStore.getAccountAssociationState(account),
 );
 const feedStore = new FeedStore(dataDir);
 const chatModeration = new ChatModeration(dataDir);
@@ -529,7 +529,7 @@ if (runtimeEnv.createdKeys.length > 0) {
 const boot = async (listen = true): Promise<void> => {
   await userStore.ensureReady();
   await replayStore.ensureReady();
-  await accountDeviceStore.ensureReady();
+  await accountDeviceStore.ensureReady((message) => app.log.warn(message));
   await feedStore.ensureReady();
   await chatModeration.ensureReady();
   await securityAudit.ensureReady();
@@ -575,7 +575,10 @@ const boot = async (listen = true): Promise<void> => {
     await Promise.all([chatModeration.flush(), securityAudit.flush()]);
   });
   app.addHook('onSend', async (request, reply) => {
-    if (request.url.split('?')[0].startsWith('/api/admin/')) reply.header('Cache-Control', 'no-store');
+    const pathname = request.url.split('?')[0];
+    if (pathname === '/api/account-device/observe' || pathname.startsWith('/api/admin/')) {
+      reply.header('Cache-Control', 'no-store');
+    }
   });
 
   app.addHook('onRequest', async (request, reply) => {
@@ -1025,14 +1028,29 @@ const boot = async (listen = true): Promise<void> => {
     });
   });
 
-  app.post('/api/account-device/observe', { bodyLimit: 512, logLevel: 'warn' }, async (request, reply) => {
-    const authUser = (request as AuthRequest).authUser;
-    if (!authUser) return reply.code(401).send({ error: '未登录或登录已失效。' });
-    const observation = parseAccountDeviceObservation(request.body);
-    if (!observation) return reply.code(400).send({ error: '设备观察数据无效。' });
-    await accountDeviceStore.observe(authUser.username, authUser.sid, observation);
-    return reply.header('Cache-Control', 'no-store').send({ ok: true });
-  });
+  app.post(
+    '/api/account-device/observe',
+    {
+      bodyLimit: 512,
+      logLevel: 'warn',
+      errorHandler: (error, request, reply) => {
+        if (error.statusCode === 400) return reply.code(400).send({ error: '设备观察数据无效。' });
+        if (error.statusCode === 413) return reply.code(413).send({ error: '设备观察请求体过大。' });
+        if (error.statusCode === 415) return reply.code(415).send({ error: '设备观察请求格式不受支持。' });
+        if (error.statusCode === 429) return reply.send(error);
+        request.log.error('Account device observation failed');
+        return reply.code(500).send({ error: '设备观察暂不可用。' });
+      },
+    },
+    async (request, reply) => {
+      const authUser = (request as AuthRequest).authUser;
+      if (!authUser) return reply.code(401).send({ error: '未登录或登录已失效。' });
+      const observation = parseAccountDeviceObservation(request.body);
+      if (!observation) return reply.code(400).send({ error: '设备观察数据无效。' });
+      await accountDeviceStore.observe(authUser.username, authUser.sid, observation);
+      return reply.send({ ok: true });
+    },
+  );
 
   // ---------- 后台管理（仅管理员；授予/撤销管理员仅超级管理员） ----------
 

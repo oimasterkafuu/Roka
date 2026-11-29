@@ -22,7 +22,7 @@ const digest = /^[0-9a-f]{64}$/;
 let browser;
 
 before(async () => {
-  browser = await chromium.launch();
+  browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
 });
 after(async () => {
   await browser?.close();
@@ -73,6 +73,14 @@ test('the normal home page observes authenticated users using only digests', asy
       return { json: { ok: true } };
     }
   });
+  await page.addInitScript(() => {
+    const draw = CanvasRenderingContext2D.prototype.fillText;
+    window.featureDraws = 0;
+    CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
+      if (text === 'Roka 012345') window.featureDraws += 1;
+      return draw.call(this, text, ...args);
+    };
+  });
   await page.goto(base);
   await page.locator('#login-btn').waitFor();
   assert.deepEqual(requests, ['auth']);
@@ -80,23 +88,41 @@ test('the normal home page observes authenticated users using only digests', asy
 
   username = 'Alice';
   const first = await visitAndObserve(page);
-  assert.deepEqual(requests, ['auth', 'auth', 'observe']);
+  const supportsRender = await page.evaluate(() => {
+    const gl = document.createElement('canvas').getContext('webgl');
+    const supported = !!gl?.getExtension('WEBGL_debug_renderer_info');
+    gl?.getExtension('WEBGL_lose_context')?.loseContext();
+    return supported;
+  });
+  if (process.env.ROKA_REQUIRE_WEBGL === '1') assert.equal(supportsRender, true);
+  assert.deepEqual(requests.slice(0, 3), ['auth', 'auth', 'observe']);
   const raw = await page.evaluate(() => localStorage.getItem('roka-account-device'));
   assert.match(raw, digest);
-  assert.deepEqual(Object.keys(first).sort(), ['scope', 'signalHash', 'tokenDigest']);
+  assert.deepEqual(Object.keys(first).sort(), [
+    'environmentHash',
+    ...(supportsRender ? ['renderHash'] : []),
+    'scope',
+    'tokenDigest',
+  ]);
   assert.equal(first.scope, 'browser');
-  assert.match(first.signalHash, digest);
+  assert.match(first.environmentHash, digest);
+  if (supportsRender) assert.match(first.renderHash, digest);
   assert.equal(
     first.tokenDigest,
     createHash('sha256').update(`roka-account-device:${base}:browser:${raw}`).digest('hex'),
   );
   assert.equal(JSON.stringify(first).includes(raw), false);
+  const repeat = page.waitForResponse((item) => new URL(item.url()).pathname === observeUrl);
+  await page.evaluate(() => window.rokaObserveAccountDevice());
+  assert.deepEqual((await repeat).request().postDataJSON(), first);
+  assert.equal(await page.evaluate(() => window.featureDraws), supportsRender ? 1 : 0);
   username = 'Bob';
   assert.deepEqual(await visitAndObserve(page), first);
   assert.equal(await page.getByText('小号管理', { exact: true }).count(), 0);
 });
 
-test('blocked persistent storage or unavailable SubtleCrypto uses an ephemeral session token', async (testContext) => {
+test('blocked persistent storage uses an ephemeral digest and unavailable SubtleCrypto skips observation', async (testContext) => {
+  let noSubtleObservations = 0;
   const handler = (url) => {
     if (url.pathname === '/api/auth/me') return { json: { username: 'Alice' } };
     if (url.pathname === observeUrl) return { json: { ok: true } };
@@ -122,25 +148,56 @@ test('blocked persistent storage or unavailable SubtleCrypto uses an ephemeral s
   assert.equal(reopened.scope, 'session');
   assert.notEqual(reopened.tokenDigest, first.tokenDigest);
 
-  const noSubtle = await mockPage(testContext, handler);
+  const noSubtle = await mockPage(testContext, (url) => {
+    if (url.pathname === observeUrl) noSubtleObservations += 1;
+    return handler(url);
+  });
   await noSubtle.addInitScript(() => Object.defineProperty(window.crypto, 'subtle', { value: undefined }));
-  const fallback = await visitAndObserve(noSubtle);
-  assert.deepEqual(Object.keys(fallback).sort(), ['scope', 'tokenDigest']);
-  assert.equal(fallback.scope, 'session');
-  assert.match(fallback.tokenDigest, digest);
+  await noSubtle.goto(base);
+  await noSubtle.evaluate(() => window.rokaObserveAccountDevice());
+  assert.equal(noSubtleObservations, 0);
   assert.equal(await noSubtle.evaluate(() => localStorage.getItem('roka-account-device')), null);
+});
+
+test('blocked WebGL or canvas readback still reports token and environment digests', async (testContext) => {
+  const handler = (url) => {
+    if (url.pathname === '/api/auth/me') return { json: { username: 'Alice' } };
+    if (url.pathname === observeUrl) return { json: { ok: true } };
+  };
+  const noWebGL = await mockPage(testContext, handler);
+  await noWebGL.addInitScript(() => {
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (type, ...args) {
+      if (type.startsWith('webgl')) return null;
+      return getContext.call(this, type, ...args);
+    };
+  });
+  const noCanvas = await mockPage(testContext, handler);
+  await noCanvas.addInitScript(() => {
+    CanvasRenderingContext2D.prototype.getImageData = () => {
+      throw new DOMException('Readback disabled', 'SecurityError');
+    };
+  });
+  for (const page of [noWebGL, noCanvas]) {
+    const payload = await visitAndObserve(page);
+    assert.deepEqual(Object.keys(payload).sort(), ['environmentHash', 'scope', 'tokenDigest']);
+    assert.match(payload.environmentHash, digest);
+    assert.match(payload.tokenDigest, digest);
+  }
 });
 
 test('the admin tab renders group and account counts, paginates, and handles empty and error states', async (testContext) => {
   const now = Date.UTC(2026, 10, 29);
-  const browserEvidence = { kind: 'browser', evidence: 'random-browser-token', confidence: 'high' };
-  const signal = { kind: 'signal', evidence: 'coarse-signal', confidence: 'low' };
+  const browserEvidence = { kind: 'browser', weight: 100, confidence: 'high' };
+  const environment = { kind: 'environment', weight: 45, confidence: 'medium' };
+  const session = { kind: 'session', weight: 15, confidence: 'low' };
   const group = {
     id: 'alice',
     accountCount: 3,
     deviceCount: 2,
-    confidence: 'high',
-    evidence: [browserEvidence, signal],
+    confidence: 'medium',
+    score: 60,
+    evidence: [browserEvidence, environment, session],
     firstSeenAt: now,
     lastSeenAt: now,
   };
@@ -150,7 +207,7 @@ test('the admin tab renders group and account counts, paginates, and handles emp
     testContext,
     (url) => {
       if (url.pathname === '/api/auth/me') return { json: { username: 'Admin', isAdmin: true } };
-      const pageNumber = Number(url.searchParams.get('page'));
+      const pageNumber = Number(url.searchParams.get('page') ?? '1');
       if (url.pathname === adminApi) {
         if (pageNumber === 2 && !listFailed) {
           listFailed = true;
@@ -167,10 +224,13 @@ test('the admin tab renders group and account counts, paginates, and handles emp
           pageNumber === 1
             ? [
                 { username: 'Alice', evidence: [browserEvidence] },
-                { username: 'Bob', evidence: [browserEvidence, signal] },
+                { username: 'Bob', evidence: [browserEvidence, environment] },
               ]
             : [{ username: '<img src=x>', evidence: [browserEvidence] }];
-        return { json: { group, accounts: { items, total: 3 } } };
+        const edge = url.searchParams.has('edgePage')
+          ? { accounts: ['Bob', 'Charlie'], score: 100, evidence: [browserEvidence], confidence: 'high' }
+          : { accounts: ['Alice', 'Bob'], score: 60, evidence: [environment, session], confidence: 'medium' };
+        return { json: { group, accounts: { items, total: 3 }, edges: { items: [edge], total: 2 } } };
       }
     },
     { viewport: { width: 390, height: 850 } },
@@ -182,17 +242,25 @@ test('the admin tab renders group and account counts, paginates, and handles emp
   assert.equal(await tab.getAttribute('aria-selected'), 'true');
   const panel = page.getByRole('tabpanel', { name: '小号管理' });
   const groupItem = panel.locator('details');
-  await groupItem.getByText('3 个账号 · 2 台设备').waitFor();
+  await groupItem.getByText('3 个账号 · 2 个浏览器或会话令牌').waitFor();
   assert.match(
     await groupItem.locator('summary').textContent(),
-    /置信度：高.*粗略信号（低）.*首次：.*最近：/s,
+    /组内最低边分 60.*置信度 中.*浏览器环境摘要（中，45 分）.*首次：.*最近：/s,
   );
   assert.equal(await groupItem.getByText('Alice').count(), 0);
   await groupItem.locator('summary').click();
-  await groupItem.getByText('账号列表加载失败。').waitFor();
-  await groupItem.getByRole('button', { name: '重试' }).click();
+  await groupItem.getByText('账号加载失败。').waitFor();
+  await groupItem.getByText('关联边加载失败。').waitFor();
+  await groupItem.getByRole('button', { name: '重试账号' }).click();
+  await groupItem.getByRole('button', { name: '重试关联边' }).click();
   await groupItem.getByText('已显示 2 / 3 个账号').waitFor();
-  assert.deepEqual(await groupItem.locator('li strong').allTextContents(), ['Alice', 'Bob']);
+  assert.deepEqual(await groupItem.locator('ul').first().locator('li strong').allTextContents(), [
+    'Alice',
+    'Bob',
+  ]);
+  await groupItem.getByText('Alice ↔ Bob · 60 分 · 中').waitFor();
+  await groupItem.getByRole('button', { name: '加载更多关联边' }).click();
+  await groupItem.getByText('Bob ↔ Charlie · 100 分 · 高').waitFor();
   await groupItem.getByRole('button', { name: '加载更多账号' }).click();
   await groupItem.getByText('已显示 3 / 3 个账号').waitFor();
   assert.equal(await groupItem.getByText('<img src=x>', { exact: true }).count(), 1);
@@ -203,6 +271,6 @@ test('the admin tab renders group and account counts, paginates, and handles emp
   await panel.getByRole('button', { name: '重试' }).click();
   await panel.getByText('本页暂无账号关联记录。').waitFor();
   await panel.getByRole('button', { name: '上一页' }).click();
-  await groupItem.getByText('3 个账号 · 2 台设备').waitFor();
+  await groupItem.getByText('3 个账号 · 2 个浏览器或会话令牌').waitFor();
   assert.deepEqual(errors, []);
 });

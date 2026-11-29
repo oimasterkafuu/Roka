@@ -21,6 +21,8 @@ const users = new UserStore(dataDir);
 await users.ensureReady();
 await users.register('password_user', 'OldPass1');
 await users.register('other_user', 'OtherPass1');
+await users.register('third_user', 'ThirdPass1');
+await users.setAdmin('other_user', true);
 
 const { app, boot } = require('../dist/server.js');
 const { chromium } = require(process.env.ROKA_PLAYWRIGHT_MODULE || 'playwright');
@@ -73,6 +75,7 @@ try {
   const newSid = await newVerification.createSession();
   const restartedStore = new UserStore(concurrentDir);
   await restartedStore.ensureReady();
+  assert.deepEqual(restartedStore.getAccountAssociationState(username), { username, isolated: true });
   assert.equal(restartedStore.verifyPassword(username, 'OldPass1'), null);
   assert.equal(restartedStore.verifyPassword(username, replacement)?.username, username);
   assert.equal(restartedStore.isSessionValid(username, keptSid), true);
@@ -91,6 +94,52 @@ try {
 
   await login(contextA, 'password_user', 'OldPass1');
   await login(contextB, 'password_user', 'OldPass1');
+  const associationAdmin = await browserContext();
+  const thirdAccount = await browserContext();
+  await login(associationAdmin, 'other_user', 'OtherPass1');
+  await login(thirdAccount, 'third_user', 'ThirdPass1');
+  const associationUrl = '/api/admin/account-associations';
+  const homepage = await contextA.newPage();
+  const visitHome = async (page) => {
+    const [response] = await Promise.all([
+      page.waitForResponse((item) => new URL(item.url()).pathname === '/api/account-device/observe', {
+        timeout: 10_000,
+      }),
+      page.goto(base, { waitUntil: 'domcontentloaded' }),
+    ]);
+    return response;
+  };
+  const observed = await visitHome(homepage);
+  assert.equal(observed.status(), 200);
+  const shared = observed.request().postDataJSON();
+  await homepage.close();
+  assert.equal(shared.scope, 'browser');
+  assert.match(shared.tokenDigest, /^[a-f0-9]{64}$/);
+  assert.match(shared.environmentHash, /^[a-f0-9]{64}$/);
+  const observe = async (context, data = shared) => {
+    const result = await status(context, 'post', '/api/account-device/observe', data);
+    assert.equal(result.response.status(), 200);
+    assert.deepEqual(JSON.parse(result.body), { ok: true });
+  };
+  await observe(associationAdmin);
+  await observe(thirdAccount);
+  const assertAssociation = async (expected) => {
+    const listing = await associationAdmin.request.get(associationUrl);
+    const groups = (await listing.json()).items;
+    assert.equal(groups.length, 1);
+    const detail = await associationAdmin.request.get(`${associationUrl}/${groups[0].id}`);
+    assert.equal(detail.status(), 200);
+    const data = await detail.json();
+    assert.deepEqual(
+      data.accounts.items.map(({ username }) => username),
+      expected,
+    );
+    assert.ok(
+      data.edges.items.every(({ accounts }) => accounts.every((account) => expected.includes(account))),
+    );
+    assert.doesNotMatch(JSON.stringify(data), /digest|accountAssociationIsolatedAt|password-changed/);
+  };
+  await assertAssociation(['other_user', 'password_user', 'third_user']);
 
   assert.equal(
     (
@@ -141,6 +190,7 @@ try {
   const before = await decodeBinary(await readFile(usersFile));
   const beforeUser = before.users.find((user) => user.username === 'password_user');
   assert.ok(beforeUser);
+  assert.equal(beforeUser.accountAssociationIsolatedAt, undefined);
   const oldSalt = beforeUser.passwordSalt;
   const oldHash = beforeUser.passwordHash;
   const beforeOther = before.users.find((user) => user.username === 'other_user');
@@ -174,6 +224,7 @@ try {
     for (const context of [contextA, contextB]) {
       assert.equal((await context.request.get('/api/auth/me')).status(), 200);
     }
+    await assertAssociation(['other_user', 'password_user', 'third_user']);
   } finally {
     await rmdir(usersFile);
     await rename(backupFixture, usersFile);
@@ -192,6 +243,13 @@ try {
   });
   assert.equal(bodyUsernameChange.response.status(), 200, bodyUsernameChange.body);
   await revokedReload;
+  await assertAssociation(['other_user', 'third_user']);
+  const reopenedHome = await contextA.newPage();
+  const repeated = await visitHome(reopenedHome);
+  assert.equal(repeated.status(), 200);
+  assert.deepEqual(repeated.request().postDataJSON(), shared);
+  await assertAssociation(['other_user', 'third_user']);
+  await reopenedHome.close();
   await revokedPage.locator('#login-btn').waitFor({ state: 'visible' });
   assert.equal(await revokedPage.locator('#password-change-card').isVisible(), false);
   assert.equal(await contextA.request.get('/api/auth/me').then((response) => response.status()), 200);
@@ -316,6 +374,9 @@ try {
   assert.ok(afterUser && otherUser);
   assert.notEqual(afterUser.passwordSalt, oldSalt, 'password salt changes');
   assert.notEqual(afterUser.passwordHash, oldHash, 'password hash changes');
+  assert.ok(Number.isSafeInteger(afterUser.accountAssociationIsolatedAt));
+  assert.equal(afterUser.accountAssociationIsolationReason, 'password-changed');
+  assert.equal(otherUser.accountAssociationIsolatedAt, undefined);
   const serializedUsers = JSON.stringify(after.users);
   for (const password of ['OldPass1', 'ApiPass1', 'NewPass1', 'OtherPass1', 'OtherPass2', 'RejectedPass1']) {
     assert.equal(serializedUsers.includes(password), false, `plaintext ${password} is absent`);
@@ -333,6 +394,8 @@ try {
   await contextA.close();
   await contextB.close();
   await guestContext.close();
+  await associationAdmin.close();
+  await thirdAccount.close();
   console.log(
     'PASS password-change HTTP, atomic write failure, current session retention, and Socket revocation',
   );
@@ -353,5 +416,8 @@ async function browserContext() {
       ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}),
     });
   }
-  return browser.newContext({ baseURL: `http://127.0.0.1:${app.server.address().port}` });
+  return browser.newContext({
+    baseURL: `http://127.0.0.1:${app.server.address().port}`,
+    serviceWorkers: 'block',
+  });
 }

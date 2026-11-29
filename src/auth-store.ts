@@ -118,6 +118,8 @@ export interface StoredUser {
   username: string;
   passwordSalt: string;
   passwordHash: string;
+  accountAssociationIsolatedAt?: number;
+  accountAssociationIsolationReason?: 'password-changed';
   /** Legacy single sid, consumed on load. New writes use sessions. */
   sessionId?: string | null;
   sessions?: UserSession[];
@@ -558,6 +560,14 @@ const toStoredUser = (value: unknown): StoredUser | null => {
     username,
     passwordSalt,
     passwordHash,
+    accountAssociationIsolatedAt:
+      typeof value.accountAssociationIsolatedAt === 'number' &&
+      Number.isSafeInteger(value.accountAssociationIsolatedAt) &&
+      value.accountAssociationIsolatedAt >= 0
+        ? value.accountAssociationIsolatedAt
+        : undefined,
+    accountAssociationIsolationReason:
+      value.accountAssociationIsolationReason === 'password-changed' ? 'password-changed' : undefined,
     sessionId: typeof sessionId === 'string' ? sessionId : undefined,
     sessions,
     createdAt,
@@ -706,6 +716,13 @@ const migrateRatingScale = (source: UserFile): UserFile => ({
   }),
 });
 
+const compareRatingRank = (left: StoredUser, right: StoredUser): number => {
+  const ratingDiff =
+    publicRating(right.rating ?? GLICKO2.origin, right.ratingGames ?? 0) -
+    publicRating(left.rating ?? GLICKO2.origin, left.ratingGames ?? 0);
+  return ratingDiff || left.createdAt - right.createdAt || left.username.localeCompare(right.username);
+};
+
 export class UserStore {
   private readonly binaryFilePath: string;
 
@@ -726,7 +743,10 @@ export class UserStore {
 
   private readonly authMutationLocks = new Map<string, Promise<void>>();
 
-  constructor(dataDir: string) {
+  constructor(
+    dataDir: string,
+    private readonly listAccountGroups: () => readonly (readonly string[])[] = () => [],
+  ) {
     this.binaryFilePath = path.join(dataDir, 'users.bin');
     this.writer = new CoalescingFileWriter(this.binaryFilePath);
   }
@@ -1001,6 +1021,8 @@ export class UserStore {
         passwordSalt,
         passwordHash: this.hashPassword(newPassword, passwordSalt),
         sessions: [currentSession],
+        accountAssociationIsolatedAt: now,
+        accountAssociationIsolationReason: 'password-changed' as const,
         updatedAt: now,
       };
       await this.writer.write(
@@ -1009,10 +1031,7 @@ export class UserStore {
             entry === user ? { ...entry, ...changes, updatedAt: Math.max(entry.updatedAt, now) } : entry,
           ),
         () => {
-          user.passwordSalt = changes.passwordSalt;
-          user.passwordHash = changes.passwordHash;
-          user.sessions = changes.sessions;
-          user.updatedAt = Math.max(user.updatedAt, changes.updatedAt);
+          Object.assign(user, changes, { updatedAt: Math.max(user.updatedAt, changes.updatedAt) });
         },
       );
 
@@ -1581,6 +1600,13 @@ export class UserStore {
     return this.usersByKey.get(this.normalize(usernameInput))?.username ?? null;
   }
 
+  getAccountAssociationState(usernameInput: string): { username: string; isolated: boolean } | null {
+    const user = this.usersByKey.get(this.normalize(usernameInput));
+    return user
+      ? { username: user.username, isolated: user.accountAssociationIsolatedAt !== undefined }
+      : null;
+  }
+
   /**
    * 按前缀搜索用户名（大小写不敏感），按用户名升序返回，最多 limit 条。
    * query 为空时返回前 limit 个用户，供 @ 提及候选列表使用。
@@ -1609,21 +1635,31 @@ export class UserStore {
   }
 
   private getRatingCandidates(now: number): StoredUser[] {
-    return [...this.usersByKey.values()]
+    const hidden = new Set<StoredUser>();
+    for (const group of this.listAccountGroups()) {
+      let representative: StoredUser | undefined;
+      for (const username of group) {
+        const user = this.usersByKey.get(this.normalize(username));
+        if (!user || user.accountAssociationIsolatedAt !== undefined || user === representative) continue;
+        if (!representative || compareRatingRank(user, representative) < 0) {
+          if (representative) hidden.add(representative);
+          representative = user;
+        } else {
+          hidden.add(user);
+        }
+      }
+    }
+    return Array.from(this.usersByKey.values())
       .filter(
         (user) =>
+          !hidden.has(user) &&
           (user.ratingGames ?? 0) > 0 &&
           !isBanActive(user.bannedUntil, now) &&
           isValidLastGameAt(user.lastGameAt, now) &&
           user.lastGameAt > 0 &&
           now - user.lastGameAt < LEADERBOARD_INACTIVITY_MS,
       )
-      .sort((a, b) => {
-        const ratingDiff =
-          publicRating(b.rating ?? GLICKO2.origin, b.ratingGames ?? 0) -
-          publicRating(a.rating ?? GLICKO2.origin, a.ratingGames ?? 0);
-        return ratingDiff || a.createdAt - b.createdAt || a.username.localeCompare(b.username);
-      });
+      .sort(compareRatingRank);
   }
 
   /**

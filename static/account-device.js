@@ -2,9 +2,10 @@
   'use strict';
 
   var browserKey = 'roka-account-device';
-  var sessionKey = 'roka-account-device-session';
+  var sessionKey = 'roka-account-device-session-v2';
   var opaqueValue = /^[a-f0-9]{64}$/;
   var sessionToken;
+  var featureHashes;
 
   function hex(bytes) {
     return Array.from(bytes, function (byte) {
@@ -36,74 +37,149 @@
       var saved = window.sessionStorage.getItem(sessionKey);
       if (typeof saved === 'string' && saved.length === 64 && opaqueValue.test(saved)) return saved;
     } catch {}
-    var token = randomToken();
-    if (window.crypto.subtle) {
-      try {
-        token = await digest('session', token);
-      } catch {}
-    }
+    var token = await digest('session', randomToken());
     try {
       window.sessionStorage.setItem(sessionKey, token);
     } catch {}
     return token;
   }
 
-  function coarseSignal() {
-    var agent = navigator.userAgent;
-    var browser = /Edg/i.test(agent)
-      ? 'edge'
-      : /Firefox|FxiOS/i.test(agent)
-        ? 'firefox'
-        : /Chrome|Chromium|CriOS/i.test(agent)
-          ? 'chromium'
-          : /Safari/i.test(agent)
-            ? 'safari'
-            : 'other';
+  function browserVersion(agent) {
+    var patterns = [
+      ['edge', /Edg(?:A|iOS)?\/(\d+)/i],
+      ['firefox', /(?:Firefox|FxiOS)\/(\d+)/i],
+      ['chromium', /(?:Chrome|Chromium|CriOS)\/(\d+)/i],
+      ['safari', /Version\/(\d+).*Safari/i],
+    ];
+    for (var [family, pattern] of patterns) {
+      var match = agent.match(pattern);
+      if (match) return [family, Math.floor(Number(match[1]) / 5) * 5];
+    }
+    return ['other', 0];
+  }
+
+  async function environmentHash() {
+    var agent = navigator.userAgent || '';
     var platform = /Android/i.test(agent)
       ? 'android'
-      : /iPhone|iPad|iPod/i.test(agent)
+      : /iPhone|iPad|iPod/i.test(agent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
         ? 'ios'
         : /Windows/i.test(agent)
           ? 'windows'
           : /Macintosh/i.test(agent)
             ? 'mac'
-            : /Linux|CrOS/i.test(agent)
-              ? 'linux'
-              : 'other';
-    var language = String(navigator.language || '')
-      .toLowerCase()
-      .split('-')[0];
-    if (!/^(zh|en|es|hi|ar|fr|de|ja|pt|ru|ko|id|vi|tr|it)$/.test(language)) language = 'other';
-    var timezone = Math.round(new Date().getTimezoneOffset() / 180);
-    var width = Math.max(screen.width, screen.height);
-    var screenBucket = width < 1000 ? 'small' : width < 1800 ? 'medium' : 'large';
-    var density = devicePixelRatio >= 2 ? 'high' : 'standard';
-    var cores = navigator.hardwareConcurrency || 0;
-    var coreBucket = cores <= 2 ? 'small' : cores <= 8 ? 'medium' : 'large';
+            : /CrOS/i.test(agent)
+              ? 'chromeos'
+              : /Linux/i.test(agent)
+                ? 'linux'
+                : 'other';
+    var languages = Array.from(navigator.languages || [navigator.language || ''], function (language) {
+      return language.toLowerCase();
+    });
+    var [languageHash, timezoneHash] = await Promise.all([
+      digest('languages', JSON.stringify(languages)),
+      digest('timezone', Intl.DateTimeFormat().resolvedOptions().timeZone || ''),
+    ]);
     return digest(
-      'signal',
-      [browser, platform, language, timezone, screenBucket, density, coreBucket].join('|'),
+      'environment-v2',
+      JSON.stringify([
+        browserVersion(agent),
+        platform,
+        navigator.platform || '',
+        languageHash,
+        timezoneHash,
+        [
+          screen.width,
+          screen.height,
+          screen.orientation?.type || '',
+          screen.colorDepth,
+          window.devicePixelRatio,
+        ],
+        [navigator.hardwareConcurrency, navigator.deviceMemory, navigator.maxTouchPoints],
+        [
+          'WebAssembly',
+          'OffscreenCanvas',
+          'WebGL2RenderingContext',
+          'MediaSource',
+          'VideoDecoder',
+          'SharedWorker',
+        ].map(function (feature) {
+          return feature in window;
+        }),
+      ]),
     );
   }
 
-  window.rokaObserveAccountDevice = async function () {
-    if (!window.crypto || typeof window.crypto.getRandomValues !== 'function') return;
+  async function renderHash() {
+    var glCanvas = document.createElement('canvas');
+    glCanvas.width = glCanvas.height = 1;
+    var gl = glCanvas.getContext('webgl') || glCanvas.getContext('webgl2');
+    if (!gl) return;
+    var vendor;
+    var renderer;
     try {
-      var observation;
-      if (window.crypto.subtle) {
-        try {
-          observation = { tokenDigest: await browserToken(), scope: 'browser' };
-        } catch {}
+      var debug = gl.getExtension('WEBGL_debug_renderer_info');
+      if (!debug) return;
+      vendor = gl.getParameter(debug.UNMASKED_VENDOR_WEBGL);
+      renderer = gl.getParameter(debug.UNMASKED_RENDERER_WEBGL);
+      if (!vendor || !renderer) return;
+    } finally {
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+    }
+
+    var canvas = document.createElement('canvas');
+    canvas.width = 160;
+    canvas.height = 40;
+    var context = canvas.getContext('2d');
+    if (!context) return;
+    context.fillStyle = '#f7ac38';
+    context.fillRect(3, 5, 127, 28);
+    context.fillStyle = '#547c9d';
+    context.beginPath();
+    context.arc(126.25, 21.75, 11.5, 0, Math.PI * 2);
+    context.fill();
+    context.fillStyle = '#23344e';
+    context.font = '17px sans-serif';
+    context.fillText('Roka 012345', 9, 25);
+    var pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+    var [gpuHash, canvasHash] = await Promise.all([
+      digest('webgl', JSON.stringify([vendor, renderer])),
+      window.crypto.subtle.digest('SHA-256', pixels),
+    ]);
+    return digest('render-v2', gpuHash + hex(new Uint8Array(canvasHash)));
+  }
+
+  function collectFeatures() {
+    if (!featureHashes) {
+      featureHashes = Promise.all([
+        environmentHash().catch(function () {}),
+        renderHash().catch(function () {}),
+      ]);
+    }
+    return featureHashes;
+  }
+
+  async function observeToken() {
+    try {
+      return { tokenDigest: await browserToken(), scope: 'browser' };
+    } catch {
+      if (!sessionToken) sessionToken = sessionDigest();
+      try {
+        return { tokenDigest: await sessionToken, scope: 'session' };
+      } catch {
+        sessionToken = undefined;
+        return {};
       }
-      if (!observation) {
-        if (!sessionToken) sessionToken = sessionDigest();
-        observation = { tokenDigest: await sessionToken, scope: 'session' };
-      }
-      if (window.crypto.subtle) {
-        try {
-          observation.signalHash = await coarseSignal();
-        } catch {}
-      }
+    }
+  }
+
+  window.rokaObserveAccountDevice = async function () {
+    if (!window.crypto?.subtle || typeof window.crypto.getRandomValues !== 'function') return;
+    try {
+      var [observation, [environment, render]] = await Promise.all([observeToken(), collectFeatures()]);
+      if (environment) observation.environmentHash = environment;
+      if (render) observation.renderHash = render;
+      if (!Object.keys(observation).length) return;
       await fetch('/api/account-device/observe', {
         method: 'POST',
         credentials: 'same-origin',
