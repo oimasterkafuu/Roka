@@ -150,7 +150,7 @@ _一句话：每 tick 排行榜与终局名次计算。_
 `buildFullVisionArrays` 产出 `{grid_type, army_cnt, isolated}`；grid_type 编码：山 201、中立 200、沼泽 204/owner+150、指挥所 owner+50、主城 owner+100、普通格 owner；isolated：0 正常/1 宽限期/2 衰减期。前端渲染直接消费，**改动需前后端同步**。
 _一句话：棋盘状态 → 扁平协议数组编码。_
 
-**src/game-engine/fog-vision.ts** — 按队伍计算当前视野，维护正常模式探索位集和最后所见建筑与领土颜色，生成带 `fog` 和 `fog_color` 的过滤快照并记录回放视野与记忆时间线。`observeBuildingLoss` 在敌方占领己方最后可见的建筑格时记录清空的建筑和攻击方颜色。玩家和观战者用最后下发的快照作差分基线。
+**src/game-engine/fog-vision.ts** — 按队伍计算当前视野，维护正常模式探索位集和最后所见建筑与领土颜色，生成带 `fog` 和 `fog_color` 的过滤快照并记录回放视野与记忆时间线。`observeTerritoryLoss` 在己方最后可见领地失去归属时清除建筑记忆，并按敌方占领或自然归零更新颜色记忆。玩家和观战者用最后下发的快照作差分基线。
 _一句话：队伍视野、建筑记忆与过滤快照。_
 
 **src/game-engine/replay-helpers.ts** — 帧差分与克隆工具。
@@ -442,7 +442,7 @@ _一句话：Notification 权限引导 + 后台去重弹通知。_
 
 - **scripts/test-deploy-update.mjs** — `pnpm run test:deploy-update`：部署更新 UX 回归——`ROKA_DEPLOY_GRACE_MS=4000` + `ROKA_DEPLOY_DRY_RUN=1` 起临时服务：对局中触发 webhook 进入排队（queued:true + `deploy_queued` 广播 + `room_update.update_queued` + 宽限提示）、排队期就绪被拒不开局、宽限到期按当前名次清算（game_end 帧 + 回放 id + rating 生效）、dry-run 结束后解除排队可重新开局。
 
-- **scripts/test-fog.mjs** 与 **scripts/test-fog-exploration.mjs**：`pnpm run test:fog` 覆盖三态真实 Socket 房间、Bot 权限、颜色记忆与全量/diff/观战、断联与探索、地图生成器、逐 Tick 回放以及 Chromium 1440/390 跳转渲染。
+- **scripts/test-fog.mjs** 与 **scripts/test-fog-exploration.mjs** — `pnpm run test:fog` 覆盖三态真实 Socket 房间、Bot 权限、全量与差分观战、地图生成器、攻击夺地与自然归零的颜色记忆。`scripts/fixtures/fog-territory-1f43740.rpl.base64` 保存基线 `1f43740` 录制的 RKL1 原档，验证现行引擎重建以及 Chromium 1440/390 下的可逆步进、跳转和回放隐藏待发箭头。
 - **scripts/benchmark-fog-exploration.mjs**：`node --expose-gc scripts/benchmark-fog-exploration.mjs` 测 8 队大型地图 2000 Tick 的运行、回放体积和 Chromium 跳转。
 
 - **scripts/test-multiline.mjs** — `pnpm run test:multiline`：单线串行（`multi_line: false`）引擎级套件（直驱 dist/game-engine.js）——同 Tick 两个不同出发点各发一条指令时每 Tick 只执行一条、第二条原地等待下 Tick；单链逐 Tick 推进节奏；失效队首被丢弃且 seq 进 `lst_moves`（丢弃 + 执行同帧汇报）；执行首条有效指令后本 Tick 不再处理后续（后续失效指令也不当场丢弃）；建造 b/c 同样每 Tick 一条；E 撤回摘除大队列队尾、Q 清空整个大队列（issue #120）；单线 `init_map` 保持旧协议（无 `multi_line` 标记，`next_seq/queue_ops` 保留）。需先 `pnpm run build`。

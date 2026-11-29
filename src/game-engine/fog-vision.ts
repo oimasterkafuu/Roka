@@ -67,13 +67,14 @@ export class FogVision {
     }
   }
 
-  observeBuildingLoss(index: number, defender: number, attacker: number): void {
+  observeTerritoryLoss(index: number, defender: number, attacker: number | null): void {
     const team = this.playerTeams[defender - 1];
-    if (!this.visible.get(team)?.[index] || this.playerTeams[attacker - 1] === team) return;
-    const buildings = this.buildingMemory.get(team)!;
-    if (!buildings[index] || this.playerTeams[(buildings[index] % 50) - 1] !== team) return;
-    buildings[index] = 0;
-    this.colorMemory.get(team)![index] = attacker;
+    if (!this.visible.get(team)?.[index]) return;
+    if (attacker !== null && this.playerTeams[attacker - 1] === team) return;
+    const colors = this.colorMemory.get(team)!;
+    if (this.playerTeams[colors[index] - 1] !== team) return;
+    this.buildingMemory.get(team)![index] = 0;
+    colors[index] = attacker ?? 0;
   }
 
   advance(board: VisibilityInput): void {

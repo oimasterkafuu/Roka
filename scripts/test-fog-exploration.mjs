@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import { GameEngine } from '../dist/game-engine.js';
 import { computeTeamVisibility, FogVision } from '../dist/game-engine/fog-vision.js';
 import { buildFullVisionArrays } from '../dist/game-engine/map-encoding.js';
-import {encodeRpl,decodeRpl} from '../dist/rpl.js';
+import { decodeRpl } from '../dist/rpl.js';
 
 const grid = (rows, cols, value) => Array.from({ length: rows }, () => Array(cols).fill(value));
 const context = vm.createContext({});
@@ -48,8 +48,10 @@ for (const mode of ['normal', 'explored']) {
   territoryBoard.armyCnt[2][3] = 99;
   territoryBoard.isolated[2][3] = true;
   check(0, 0, 2);
+  vision.observeTerritoryLoss(target, 1, 3);
   territoryBoard.isolated[2][2] = true;
   check(1, 1, 2);
+  vision.observeTerritoryLoss(target, 1, 3);
   territoryBoard.owner[2][3] = 3;
   territoryBoard.gridType[2][3] = -1;
   territoryBoard.owner[0][0] = 1;
@@ -158,7 +160,10 @@ memoryBoard.owner[3][4] = 0;
 memoryBoard.gridType[3][4] = 0;
 memoryBoard.armyCnt[3][4] = 0;
 memoryVision.advance(memoryBoard, 2);
-assert.ok(memorySnapshot().fog.every((state) => state !== 0), 'team has no remaining vision source');
+assert.ok(
+  memorySnapshot().fog.every((state) => state !== 0),
+  'team has no remaining vision source',
+);
 assert.equal(memorySnapshot().fog[25], 1);
 assert.equal(memorySnapshot().grid_type[25], 52, 'losing all vision does not reveal the demolition');
 assert.equal(memorySnapshot().army_cnt[25], 0);
@@ -225,10 +230,14 @@ for (const mode of ['normal', 'explored']) {
     assert.equal(first.grid_type[17], 204);
     assert.ok(!first.fog.includes(2));
   } else {
-    const known = () => snapshot().fog.flatMap((fog,cell)=>fog!==2?[cell]:[]);
-    const initial=known();assert.deepEqual(initial,[0,1,7,8,24]);
-    vision.advance(board);assert.deepEqual(known(),initial,'isolated neighbors do not become explored');
-    board.isolated[3][3]=false;vision.advance(board);assert.equal(known().length-initial.length,8);
+    const known = () => snapshot().fog.flatMap((fog, cell) => (fog !== 2 ? [cell] : []));
+    const initial = known();
+    assert.deepEqual(initial, [0, 1, 7, 8, 24]);
+    vision.advance(board);
+    assert.deepEqual(known(), initial, 'isolated neighbors do not become explored');
+    board.isolated[3][3] = false;
+    vision.advance(board);
+    assert.equal(known().length - initial.length, 8);
     board.isolated[3][3] = true;
     vision.advance(board, 3);
     const last = snapshot();
@@ -299,6 +308,9 @@ for (const [fog_mode, keepsSight] of [
   setTile(0, 0, -1, 1, 17, true);
   setTile(0, 1, -2, 15, 150);
   setTile(1, 1, 0, 1, 7, true);
+  setTile(0, 5, 0, 1, 1, true);
+  engine.isolatedAge[0][5] = 10;
+  setTile(0, 8, 0, 1, 0);
   setTile(engine.n - 1, engine.m - 1, -2, 1, 20);
   if (keepsSight) setTile(2, 2, -1, 1, 20);
   engine.advanceVision();
@@ -319,6 +331,8 @@ for (const [fog_mode, keepsSight] of [
   const before = frames.get('observer');
   assert.equal(before.is_diff, false);
   assert.deepEqual(tileState(before), [0, 51, 1, 17, 1]);
+  assert.deepEqual(tileState(before, 5), [0, 1, 1, 1, 1]);
+  assert.deepEqual(tileState(before, 8), [0, 1, 1, 0, 0]);
   engine.addMove(seats[14], 0, 1, 0, 0, 2);
   await engine.gameTick();
   record();
@@ -333,6 +347,10 @@ for (const [fog_mode, keepsSight] of [
   );
   assert.ok(engine.armyCnt[0][0] > 50);
   assert.deepEqual(tileState(engine.buildSnapshotFor(0)), captured);
+  for (const index of [5, 8]) {
+    assert.equal(engine.owner[0][index], 0);
+    assert.deepEqual(tileState(engine.buildSnapshotFor(0), index), [1, 200, 0, 0, 0]);
+  }
   assert.ok(engine.rebindPlayer(seats[0], 'reconnected'));
   const reconnected = frames.get('reconnected');
   assert.equal(reconnected.is_diff, false);
@@ -348,7 +366,7 @@ for (const [fog_mode, keepsSight] of [
   engine.addMove(seats[14], 1, 0, 1, 1, 2);
   await engine.gameTick();
   assert.equal(engine.owner[1][1], 15);
-  assert.deepEqual(tileState(engine.buildSnapshotFor(0), engine.m + 1), [1, 200, 1, 0, 0]);
+  assert.deepEqual(tileState(engine.buildSnapshotFor(0), engine.m + 1), hidden);
   const recorded = history.get(1);
   for (const turn of [2, 0, 1, 2, 0]) {
     assert.equal(
@@ -358,16 +376,20 @@ for (const [fog_mode, keepsSight] of [
     assert.equal(context.replayMemoryAt(recorded.buildings.get(0), turn), turn ? 0 : 51);
     assert.equal(context.replayMemoryAt(recorded.colors.get(0), turn), turn ? 15 : 1);
   }
+
+  setTile(0, 8, -1, 1, 0);
+  setTile(0, 9, 0, 1, 0);
+  engine.advanceVision();
+  engine.surrender('reconnected');
+  await engine.gameTick();
+  const formerDefender = engine.fogVision.snapshot(1, buildFullVisionArrays(engine.boardState()));
+  for (const index of [8, 9]) {
+    assert.equal(engine.owner[0][index], 0);
+    assert.deepEqual(tileState(formerDefender, index), [1, 200, 0, 0, 0]);
+  }
 }
 
-for (const map_mode of [
-  'random',
-  'maze',
-  'archipelago',
-  'mediterranean',
-  'huaxia',
-  'mega_random',
-]) {
+for (const map_mode of ['random', 'maze', 'archipelago', 'mediterranean', 'huaxia', 'mega_random']) {
   const engine = await GameEngine.create({ ...config, map_mode }, ids, ids, 'maps', callbacks);
   const initial = engine.buildSnapshotFor(0);
   for (const [row, col] of engine.generals.slice(0, 2)) {
@@ -448,7 +470,7 @@ engine.addMove('Alice', ...engine.generals[0], ...pivot, 2);
 await engine.gameTick();
 assert.equal(ally[2].fog[natural], 2);
 assert.equal(ally[2].grid_type[natural], 200);
-while (engine.turn < 105) await engine.gameTick();
+while (engine.turn < 235) await engine.gameTick();
 let origin = engine.generals[2];
 for (const destination of march) {
   engine.addMove('Carol', ...origin, ...destination, 2);
@@ -479,20 +501,48 @@ assert.equal(ally[shallowTurn].fog[territory], 1);
 assert.equal(ally[shallowTurn].grid_type[territory], 200);
 assert.equal(ally[shallowTurn].fog_color[territory], 3);
 const crown = engine.generals[0][0] * engine.m + engine.generals[0][1];
+const capturedLand = 16 * engine.m + 18;
+const decayedLand = 18 * engine.m + 17;
+const laterCapturedLand = 18 * engine.m + 16;
+assert.deepEqual(
+  [ally[visibleTurn].fog_color[capturedLand], ally[shallowTurn].fog_color[capturedLand]],
+  [1, 3],
+);
 engine.addMove('Alice', ...engine.generals[0], 18, 17, 2);
 engine.addMove('Carol', 16, 18, ...pivot, 2);
 await engine.gameTick();
 const crownVisibleTurn = engine.turn;
 assert.equal(ally[crownVisibleTurn].grid_type[crown], 101);
 assert.equal(ally[crownVisibleTurn].fog[crown], 0);
+engine.addMove('Alice', 18, 17, 18, 16, 2);
 engine.addMove('Carol', ...pivot, ...engine.generals[0], 2);
 await engine.gameTick();
 const crownLostTurn = engine.turn;
+assert.equal(ally[crownLostTurn].fog[capturedLand], 1);
+assert.equal(ally[crownLostTurn].fog_color[capturedLand], 3);
 assert.equal(ally[crownLostTurn].fog[crown], 1);
 assert.equal(ally[crownLostTurn].grid_type[crown], 200);
 assert.equal(ally[crownLostTurn].fog_color[crown], 3);
 assert.equal(ally[crownLostTurn].army_cnt[crown], 0);
 assert.equal(ally[crownLostTurn].isolated[crown], 0);
+assert.equal(engine.armyCnt[18][17], 1);
+for (let offset = 0; offset < 11 && engine.owner[18][17] === 1; offset++) await engine.gameTick();
+const decayTurn = engine.turn;
+assert.equal(engine.owner[18][17], 0);
+assert.equal(ally[decayTurn - 1].fog_color[decayedLand], 1);
+assert.equal(ally[decayTurn].fog[decayedLand], 1);
+assert.equal(ally[decayTurn].fog_color[decayedLand], 0);
+engine.addMove('Carol', ...engine.generals[0], 18, 17, 2);
+await engine.gameTick();
+assert.equal(engine.owner[18][17], 3);
+assert.equal(ally[engine.turn].fog_color[decayedLand], 0);
+engine.addMove('Carol', 18, 17, 18, 16, 2);
+await engine.gameTick();
+const laterCaptureTurn = engine.turn;
+assert.equal(engine.owner[18][16], 3);
+assert.equal(ally[laterCaptureTurn - 1].fog_color[laterCapturedLand], 1);
+assert.equal(ally[laterCaptureTurn].fog[laterCapturedLand], 1);
+assert.equal(ally[laterCaptureTurn].fog_color[laterCapturedLand], 3);
 engine.surrender('Carol');
 assert.equal(await engine.gameTick(), true);
 assert.ok(
@@ -501,10 +551,15 @@ assert.ok(
     .at(-1)
     .fog.every((state) => state === 0),
 );
-assert.ok(!Object.hasOwn(saved,'exploration'));
+assert.ok(!Object.hasOwn(saved, 'exploration'));
 assert.ok(playerColorDeltas > 0, 'player deltas carry color changes');
-const binary=Buffer.from(await encodeRpl(saved));
-const decoded=await GameEngine.buildReplayFromActions(await decodeRpl(binary));
+const historical = Buffer.from(
+  readFileSync(new URL('./fixtures/fog-territory-1f43740.rpl.base64', import.meta.url), 'utf8'),
+  'base64',
+);
+const archive = await decodeRpl(historical);
+assert.deepEqual(archive, saved);
+const decoded = await GameEngine.buildReplayFromActions(archive);
 assert.equal(decoded.meta.fog_mode, 'normal');
 for (const [player, team] of config.player_teams.entries()) {
   const live = player === 0 ? ally : views.get(ids[player]);
@@ -527,12 +582,15 @@ for (const [player, team] of config.player_teams.entries()) {
     }
     if (recorded.cells.has(cell)) firstSeen.push([cell, recorded.cells.get(cell)[0]]);
   }
-  const expected=[];
-  for(let cell=0;cell<engine.n*engine.m;cell++) {
-    const first=live.findIndex((frame,tick)=>(recorded.omniscientFrom===null||tick<recorded.omniscientFrom)&&frame.fog[cell]===0);
-    if(first>=0)expected.push([cell,first]);
+  const expected = [];
+  for (let cell = 0; cell < engine.n * engine.m; cell++) {
+    const first = live.findIndex(
+      (frame, tick) =>
+        (recorded.omniscientFrom === null || tick < recorded.omniscientFrom) && frame.fog[cell] === 0,
+    );
+    if (first >= 0) expected.push([cell, first]);
   }
-  assert.deepEqual(firstSeen,expected);
+  assert.deepEqual(firstSeen, expected);
 }
 
 const { chromium } = createRequire(import.meta.url)(process.env.ROKA_PLAYWRIGHT_MODULE || 'playwright');
@@ -554,7 +612,7 @@ try {
     });
     await page.addInitScript(
       (fixture) => sessionStorage.setItem('roka_local_replay', fixture),
-      binary.toString('base64'),
+      historical.toString('base64'),
     );
     await page.goto('http://roka.test/replays/local');
     await page.waitForFunction(() => window.in_game && window.replay_data);
@@ -564,11 +622,25 @@ try {
       '队伍 2',
     ]);
     await page.locator('#tabs-replay-view .inline-button').nth(1).click();
-    const state = (turn) =>
+    await page.evaluate((cell) => {
+      const x = Math.floor(cell / m);
+      const y = cell % m;
+      route = [
+        { x, y, d: 3, seq: 1 },
+        { x, y, build: 'b', seq: 2 },
+      ];
+    }, laterCapturedLand);
+    const state = (turn, action = 'jump') =>
       page.evaluate(
-        ({ turn, site, natural, territory, crown }) => {
-          jumpToFrame(turn);
-          return [site, natural, territory, crown].map((index) => {
+        ({ turn, action, cells }) => {
+          if (action === 'next') nextTurn();
+          else if (action === 'back') backTurn();
+          else jumpToFrame(turn);
+          if (cur_turn !== turn) throw new Error(`Expected Tick ${turn}, got ${cur_turn}`);
+          if (document.querySelector('#game :is(.arrow_u, .arrow_d, .arrow_l, .arrow_r, .build-badge)')) {
+            throw new Error('Replay rendered a live route');
+          }
+          return cells.map((index) => {
             const row = Math.floor(index / m),
               col = index % m,
               cell = cell_elems[row][col];
@@ -584,7 +656,7 @@ try {
             };
           });
         },
-        { turn, site, natural, territory, crown },
+        { turn, action, cells: [site, natural, territory, crown, decayedLand, laterCapturedLand] },
       );
     const [deepSite, deepMountain, deepTerritory] = await state(0);
     assert.equal(deepTerritory.memoryColor, 0);
@@ -633,6 +705,26 @@ try {
     assert.equal(await page.evaluate((cell) => grid_type[Math.floor(cell / m)][cell % m], crown), 101);
     assert.deepEqual((await state(crownLostTurn + 1))[3], fallenCrown);
     assert.deepEqual((await state(crownLostTurn))[3], fallenCrown);
+    const beforeDecay = await state(decayTurn - 1);
+    assert.equal(beforeDecay[4].memoryColor, 1);
+    const afterDecay = await state(decayTurn, 'next');
+    assert.equal(afterDecay[4].fog, 1);
+    assert.equal(afterDecay[4].memoryColor, 0);
+    assert.match(afterDecay[4].cls, /\bempty fog\b/);
+    assert.doesNotMatch(afterDecay[4].cls, /\bc\d+\b|fog-color-memory/);
+    assert.deepEqual(await state(decayTurn - 1, 'back'), beforeDecay);
+    assert.deepEqual(await state(decayTurn), afterDecay);
+    const beforeCapture = await state(laterCaptureTurn - 1);
+    assert.equal(beforeCapture[5].memoryColor, 1);
+    const afterCapture = await state(laterCaptureTurn, 'next');
+    assert.deepEqual(afterCapture[4], afterDecay[4]);
+    assert.equal(afterCapture[5].memoryColor, 3);
+    assert.match(afterCapture[5].cls, /\bempty c3 fog fog-color-memory\b/);
+    assert.equal(afterCapture[5].text, '');
+    assert.deepEqual(await state(laterCaptureTurn - 1, 'back'), beforeCapture);
+    await state(0);
+    assert.deepEqual(await state(laterCaptureTurn), afterCapture);
+    assert.deepEqual(await state(decayTurn - 1), beforeDecay);
     await state(visibleTurn);
     await page.locator('#replay-autoplay-btn').click();
     await page.waitForFunction(
@@ -654,5 +746,5 @@ try {
   await browser.close();
 }
 console.log(
-  'PASS: isolated vision, all generators, territory memory, team snapshots and deltas, deterministic RKL1 and Chromium seeks at 1440/390',
+  'PASS: fog territory loss, team snapshots and deltas, historical RKL1, and reversible Chromium playback without live routes at 1440/390',
 );
