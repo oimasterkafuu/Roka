@@ -4309,3 +4309,137 @@ test('hand the measured branch count to the fog corridor objective', () => {
   assert.equal(fogMazeConfig({ branches: DEFAULT_BRANCH }).branches, DEFAULT_BRANCH);
   assert.equal(fogMazeConfig({}).branches, 0, 'the shipped fog config keeps branches at 0');
 });
+
+function supplyStrip(severed) {
+  const board = simBoard(3, 5, []);
+  board.grid_type.fill(201);
+  for (const [cell, tile, army] of [[3, 102, 20], [2, 2, severed ? 2 : 9], [5, 101, 1], [6, 1, 5],
+    [7, severed ? 2 : 1, severed ? 2 : 1], [8, 1, 7], [9, 1, 6]]) {
+    board.grid_type[cell] = tile;
+    board.army_cnt[cell] = army;
+  }
+  if (severed) board.isolated[8] = board.isolated[9] = 1;
+  return board;
+}
+
+test('record the emitted fan order in tile and lane history after matching', (context) => {
+  const previous = [process.env.BOT3_MSHAPE_FAN, process.env.BOT3_MSHAPE_CORRIDOR];
+  context.after(() => {
+    for (const [index, key] of ['BOT3_MSHAPE_FAN', 'BOT3_MSHAPE_CORRIDOR'].entries()) {
+      if (previous[index] === undefined) delete process.env[key];
+      else process.env[key] = previous[index];
+    }
+  });
+  process.env.BOT3_MSHAPE_FAN = '1';
+  process.env.BOT3_MSHAPE_CORRIDOR = '1';
+  const board = createBoard(6, 8, 1);
+  board.grid_type.fill(201);
+  for (const cell of [9, 10, 11, 12, 13, 14, 17, 18, 19, 20, 21, 22, 26, 27, 28, 29, 30])
+    board.grid_type[cell] = 200;
+  for (const [cell, tile, army] of [[9, 101, 1], [10, 1, 6], [29, 2, 1], [30, 102, 1]]) {
+    board.grid_type[cell] = tile;
+    board.army_cnt[cell] = army;
+  }
+  const batch = chooseOrders(board, 30, [
+    { id: 1, team: 1, land: 2, army: 7 }, { id: 2, team: 2, land: 2, army: 2 },
+  ], true);
+  assert.equal(batch.filter((op) => op.from === 10 && op.mode === 1).length, 2);
+  const extra = batch.at(-1);
+  assert.deepEqual([extra.from, extra.to], [10, 11]);
+  assert.equal(board.lastFrom[extra.to], extra.from);
+  assert.equal(board.lastMove[extra.to], 30);
+  assert.deepEqual([board.lane.from, board.lane.to], [extra.from, extra.to]);
+});
+
+for (const turn of [60, 61]) {
+  test(`protect the supply bridge with independent donors on tick ${turn + 1}`, () => {
+    const board = supplyStrip(false);
+    const state = simOf(board);
+    const rival = [{ from: 2, to: 7, mode: 2 }];
+    const step = (state, batch) => {
+      const queues = new Map([[1, [...batch]], [2, [...rival]]]);
+      msim.step(state, msim.contextOf(board), { turn: turn + 1, multi: true, players: [1, 2], queues });
+      assert.equal(queues.get(1).length, 0);
+    };
+    const undefended = msim.cloneState(state);
+    step(undefended, []);
+    assert.equal(undefended.iso[8], 1);
+    const batch = chooseOrders(board, turn, [
+      { id: 1, team: 1, army: 20, land: 5 }, { id: 2, team: 2, army: 29, land: 2 },
+    ], true);
+    assert.deepEqual(batch.filter((op) => op.to === 7).map((op) => op.from).sort(), [6, 8]);
+    step(state, batch);
+    assert.equal(state.code[7], 1);
+    assert.equal(state.iso[8] + state.iso[9], 0);
+  });
+}
+
+test('reconnect the pocket through its link without spending its garrison', () => {
+  const board = supplyStrip(true);
+  const batch = chooseOrders(board, 60, [
+    { id: 1, team: 1, army: 19, land: 4 }, { id: 2, team: 2, army: 24, land: 3 },
+  ], true);
+  const state = simOf(board);
+  msim.step(state, msim.contextOf(board), { turn: 61, multi: true, players: [1, 2], queues: new Map([[1, batch]]) });
+  assert.equal(state.iso[8] + state.iso[9], 0);
+  assert.equal(state.army[8], 14);
+});
+
+test('fund a reserve between dividends while keeping an independent expansion and a funded upgrade', () => {
+  const { supplyDefense } = require('./supply-defense');
+  const board = simBoard(2, 8, [[0, 101, 2], [1, 1, 1], [8, 1, 2], [7, 102, 20]]);
+  const ctx = { board, homes: [0], enemies: [7], units: Float64Array.from(board.army_cnt),
+    teams: board.grid_type.map(msim.ownerOf), myTeam: 1, rival: 2, rivalArmy: 20, army: 5, land: 3, rivalLand: 1,
+    homeDist: [0, 1, 2, 3, 4, 5, 6, 7], enemyDist: [7, 6], frontDist: [0, 0], cut: new Float64Array(16), turn: 55, slots: 16 };
+  const feed = { from: 0, to: 1, mode: 2, send: 1 };
+  const paint = { from: 8, to: 9, mode: 2 };
+  const base = [feed, paint];
+  assert.deepEqual(supplyDefense(ctx, base, base), [paint]);
+  assert.equal(supplyDefense({ ...ctx, turn: 98 }, base, base), null);
+  assert.equal(supplyDefense({ ...ctx, rivalLand: 2 }, base, base), null);
+  board.grid_type[1] = 51;
+  ctx.units[1] = 50;
+  ctx.frontDist[1] = 1;
+  const investment = supplyDefense(ctx, base, base);
+  assert.ok(investment.some((op) => op.from === 1 && op.build === 'c'));
+  assert.ok(investment.includes(paint));
+});
+
+test('keep the last crown funded while a visible column is still six steps away', () => {
+  const { supplyDefense } = require('./supply-defense');
+  const board = simBoard(2, 8, [[0, 101, 2], [1, 1, 1], [6, 2, 20], [7, 102, 1],
+    [8, 1, 2], [9, 1, 1], [10, 1, 1], [11, 1, 1]]);
+  const ctx = { board, homes: [0], enemies: [6, 7], units: Float64Array.from(board.army_cnt),
+    teams: board.grid_type.map(msim.ownerOf), myTeam: 1, rival: 2, rivalArmy: 21, army: 8,
+    land: 6, rivalLand: 2, homeDist: Array.from({ length: 16 }, (_, cell) => cell % 8 + Math.floor(cell / 8)),
+    cut: new Float64Array(16), turn: 40, slots: 16 };
+  ctx.units[0]++;
+  ctx.units[7]++;
+  const feed = { from: 0, to: 1, mode: 2, send: 2 };
+  const batch = supplyDefense(ctx, [feed], [feed]);
+  assert.ok(batch.every((op) => op.from !== 0));
+  assert.ok(batch.some((op) => op.from === 8 && op.to === 0));
+  ctx.units[6] = 12;
+  assert.equal(supplyDefense({ ...ctx, rivalArmy: 13 }, [feed], [feed]), null);
+});
+
+test('only reserve against a funded enemy route when connected income leads', () => {
+  const { supplyDefense } = require('./supply-defense');
+  const board = simBoard(2, 8, [[0, 101, 2], [1, 1, 1], [8, 1, 2], [9, 1, 1], [10, 1, 1],
+    [11, 1, 1], [5, 2, 2], [6, 2, 6], [7, 102, 10]]);
+  const ctx = { board, homes: [0], enemies: [5, 6, 7], units: Float64Array.from(board.army_cnt),
+    teams: board.grid_type.map(msim.ownerOf), myTeam: 1, rival: 2, rivalArmy: 18, army: 8, land: 6, rivalLand: 3,
+    homeDist: Array.from({ length: 16 }, (_, cell) => cell % 8 + Math.floor(cell / 8)),
+    frontDist: new Uint8Array(16), enemyDist: new Uint8Array(16).fill(6),
+    cut: new Float64Array(16), turn: 55, slots: 16 };
+  const feed = { from: 0, to: 1, mode: 2, send: 1 };
+  const paint = { from: 8, to: 9, mode: 2 };
+  const base = [feed, paint];
+  assert.deepEqual(supplyDefense(ctx, base, base), [paint]);
+  board.grid_type[6] = 200;
+  ctx.teams[6] = 0;
+  assert.equal(supplyDefense({ ...ctx, enemies: [5, 7], rivalArmy: 12, rivalLand: 2 }, base, base), null);
+  board.grid_type[6] = ctx.teams[6] = 2;
+  board.grid_type[9] = board.grid_type[10] = board.grid_type[11] = 151;
+  assert.equal(supplyDefense(ctx, base, base), null);
+});

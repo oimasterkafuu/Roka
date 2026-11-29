@@ -53,6 +53,7 @@ const { mcrown2Config, mcrown2Update, applyMcrown2, mcrown2Orders } = require('.
 const { bankgateConfig, bankgateUpdate, applyBankgate, bankgateOrders } = require('./bankgate');
 const { mtuneConfig, mtuneUpdate, applyMtune, mshapeOverrides, mhalfOverrides } = require('./mtune');
 const { cutConfig, cutUpdate, cutApply } = require('./cut');
+const { supplyDefense } = require('./supply-defense');
 const { fogMultiConfig, fogMultiUpdate } = require('./fog-multi');
 const { foggrassConfig, foggrassUpdate, applyFoggrass, foggrassOrders } = require('./foggrass');
 const {
@@ -1550,6 +1551,23 @@ function chooseOrders(b, turn, leaderboard, multi) {
   // is active.
   const twoPly = twoPlyConfig();
   const laneGuard = maze && (LANE || (mazeFogOpen && fogMazeCfg.lane));
+  const supplyCtx = multi && !fogRoom && !laneGuard && enemyRow && leaderboard.length === 2 && {
+    board: b, homes, enemies, homeDist, enemyDist, frontDist, cut, units, teams, myTeam, rival: enemyRow.id,
+    rivalArmy: enemyArmy, army: self.army, land: self.land, rivalLand: enemyLand,
+    prediction: mqPred?.armed ? mqPred.ops : null, slots: mshapeLayer?.slots ?? 16, turn,
+  };
+  function finishBatch(batch) {
+    const guarded = supplyCtx && supplyDefense(supplyCtx, batch, candidates);
+    const result = guarded || batch;
+    for (const op of result) {
+      if (op.build) continue;
+      b.lastFrom[op.to] = op.from;
+      b.lastMove[op.to] = turn;
+      if (maze) recordLane(b, op.from, op.to);
+    }
+    if (mqPred) queueRecord(b, turn, result);
+    return result;
+  }
   if (
     twoPly.enabled &&
     multi &&
@@ -1600,14 +1618,7 @@ function chooseOrders(b, turn, leaderboard, multi) {
           picked,
         ))
           picked.push(op);
-      for (const op of picked) {
-        if (op.build) continue;
-        b.lastFrom[op.to] = op.from;
-        b.lastMove[op.to] = turn;
-        if (maze) recordLane(b, op.from, op.to);
-      }
-      if (mqPred) queueRecord(b, turn, picked);
-      return picked;
+      return finishBatch(picked);
     }
   }
   const used = new Set(),
@@ -1629,7 +1640,7 @@ function chooseOrders(b, turn, leaderboard, multi) {
     used.add(op.from);
     used.add(op.to);
     orders.push(op);
-    if (!op.build) {
+    if (!op.build && !supplyCtx) {
       if (!multi) {
         b.column = op.to;
         b.columnTurn = turn;
@@ -1702,6 +1713,7 @@ function chooseOrders(b, turn, leaderboard, multi) {
   // A fully blocked frame must not idle: keep the previous behaviour when no
   // lane passed the guard (the cooldown expires within four ticks).
   if (maze && !orders.length && candidates.length) take(candidates[0]);
+  if (supplyCtx) return finishBatch(orders);
   if (shadow) shadowRecord(b, turn, orders);
   if (mqPred) queueRecord(b, turn, orders);
   return orders;
