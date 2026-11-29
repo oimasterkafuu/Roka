@@ -317,7 +317,11 @@ test(
       browser = await chromium.launch({
         ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}),
         headless: true,
-        args: ['--no-sandbox'],
+        args: [
+          '--no-sandbox',
+          '--disable-background-networking',
+          '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+        ],
       });
       for (const result of results) {
         const label = { normal: '中等', simple: '简单', very_easy: '极易' }[result.difficulty];

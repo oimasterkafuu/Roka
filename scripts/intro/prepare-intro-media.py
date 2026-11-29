@@ -24,7 +24,7 @@ image.save(buffer, format='WEBP', quality=90, method=6)
 manifest['images']['background'] = emit('background.webp', buffer.getvalue())
 for key in ['crown', 'city', 'mountain', 'swamp']:
     manifest['images'][key] = emit(key + '.png', (Path('static') / (key + '.png')).read_bytes())
-manifest['images']['qr'] = emit('join-qr.png', (source / 'v4/assets/join-qr.png').read_bytes())
+manifest['images']['qr'] = '/intro/assets/join-qr.2efd0f1a35e66c4a.png'
 with tempfile.TemporaryDirectory() as temp:
     output = Path(temp) / 'score.mp3'
     subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', str(source / 'v4/assets/soundtrack-final.wav'), '-c:a', 'libmp3lame', '-b:a', '192k', str(output)], check=True)

@@ -27,6 +27,8 @@ const directions = [
 ];
 const utf8 = new TextEncoder();
 const text = new TextDecoder('utf-8', { fatal: true });
+export const hasRplMagic = (bytes: Uint8Array): boolean =>
+  MAGIC.every((value, index) => bytes[index] === value);
 function valid(condition: unknown): asserts condition {
   if (!condition) throw Error('回放损坏');
 }
@@ -301,7 +303,7 @@ export async function encodeRpl(raw: ReplayActionData) {
 }
 
 export function inspectRpl(bytes: Uint8Array) {
-  if (!MAGIC.every((value, index) => bytes[index] === value)) throw Error('回放格式不支持');
+  if (!hasRplMagic(bytes)) throw Error('回放格式不支持');
   valid(bytes.length >= TAIL + 6 && bytes.length <= MAX_BYTES);
   const tail = bytes.length - TAIL;
   valid(CHECK.every((value, index) => bytes[tail + index] === value));

@@ -1,4 +1,4 @@
-import { deriveLastGameAt, isValidLastGameAt } from './rating-activity';
+import { isValidLastGameAt } from './rating-activity';
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -8,14 +8,8 @@ import type { AiDifficulty, FeedPost, GameResultEntry, ReplayListItem, UnratedRe
 import { getMatchUnratedReason } from './rating-eligibility';
 import { GLICKO2, inflateDeviation, isProvisionalRating, publicRating, settleGlicko2 } from './glicko2';
 import type { RatingView } from './glicko2';
-import {
-  calibrateRatingMigration,
-  RATING_HISTORY_MAX,
-  RATING_SYSTEM_VERSION,
-  SIMPLE_ROLLBACK_USERNAME,
-} from './rating-migration';
-import type { RatingHistoryPoint, RatingMigrationReport } from './rating-migration';
-import { ReplayStore } from './replay-store';
+import { RATING_HISTORY_MAX, RATING_SYSTEM_VERSION } from './rating-recalculation';
+import type { RatingHistoryPoint } from './rating-recalculation';
 import { normalizeIpToken } from './server/client-ip';
 import { IP_ACTIVITY_WRITE_THROTTLE_MS, IP_HISTORY_MAX } from './server/security-audit';
 import {
@@ -235,7 +229,7 @@ interface UserFile {
   referralClicks?: Record<string, number>;
   ratingSystemVersion?: number;
   ratingMigratedAt?: number;
-  ratingMigrationReport?: RatingMigrationReport;
+  ratingMigrationReport?: { method: 'hybrid-recalculation' | 'fresh-store' };
   ratedGameIds?: Set<string>;
 }
 type RatingMetadata = Pick<
@@ -535,7 +529,6 @@ const toStoredUser = (value: unknown): StoredUser | null => {
       ratingHistory.push({
         t: point.t,
         r: point.r,
-        ...(point.migration === true ? { migration: true } : {}),
       });
     }
   }
@@ -630,30 +623,10 @@ const parseUserFile = (value: unknown): UserFile => {
     throw new Error('用户数据结构无效。');
   }
   const users: StoredUser[] = [];
-  let foundRollbackUser = false;
   for (const item of value.users) {
     const parsed = toStoredUser(item);
-    if (
-      value.ratingSystemVersion === undefined &&
-      isRecord(item) &&
-      typeof item.username === 'string' &&
-      item.username.trim().toLowerCase() === SIMPLE_ROLLBACK_USERNAME
-    ) {
-      if (
-        foundRollbackUser ||
-        !parsed ||
-        (item.ratingGames !== undefined && parsed.ratingGames === undefined) ||
-        (item.lastGameAt !== undefined && parsed.lastGameAt === undefined) ||
-        (item.ratingHistory !== undefined &&
-          (!Array.isArray(item.ratingHistory) || item.ratingHistory.length !== parsed.ratingHistory?.length))
-      ) {
-        throw new Error(`${SIMPLE_ROLLBACK_USERNAME} 的旧账号数据不完整或不唯一。`);
-      }
-      foundRollbackUser = true;
-    }
-    if (parsed) {
-      users.push(parsed);
-    }
+    if (!parsed) throw new Error('用户数据结构无效。');
+    users.push(parsed);
   }
   const referrals = (Array.isArray(value.referrals) ? value.referrals : [])
     .map(toReferralAttribution)
@@ -667,13 +640,11 @@ const parseUserFile = (value: unknown): UserFile => {
     }
   }
   const ratingSystemVersion = value.ratingSystemVersion;
-  if (ratingSystemVersion !== undefined && ratingSystemVersion !== RATING_SYSTEM_VERSION) {
-    throw new Error('无法识别已持久化的评级版本。');
-  }
   if (
     ratingSystemVersion === RATING_SYSTEM_VERSION &&
     (!Number.isFinite(value.ratingMigratedAt) ||
       !isRecord(value.ratingMigrationReport) ||
+      !['hybrid-recalculation', 'fresh-store'].includes(String(value.ratingMigrationReport.method)) ||
       !(value.ratedGameIds instanceof Set) ||
       [...value.ratedGameIds].some((id) => typeof id !== 'string') ||
       users.some(
@@ -696,7 +667,7 @@ const parseUserFile = (value: unknown): UserFile => {
         : 0,
     referrals,
     referralClicks,
-    ratingSystemVersion: ratingSystemVersion === RATING_SYSTEM_VERSION ? ratingSystemVersion : undefined,
+    ratingSystemVersion: ratingSystemVersion as UserFile['ratingSystemVersion'],
     ratingMigratedAt: value.ratingMigratedAt as UserFile['ratingMigratedAt'],
     ratingMigrationReport: value.ratingMigrationReport as UserFile['ratingMigrationReport'],
     ratedGameIds: value.ratedGameIds as UserFile['ratedGameIds'],
@@ -731,12 +702,7 @@ export class UserStore {
     this.writer = new CoalescingFileWriter(this.binaryFilePath);
   }
 
-  async ensureReady(
-    replayStore: Pick<ReplayStore, 'listRecentForRatingMigration' | 'readRawReplay'> = new ReplayStore(
-      path.join(path.dirname(this.binaryFilePath), 'replays'),
-    ),
-    now = Date.now(),
-  ): Promise<void> {
+  async ensureReady(now = Date.now()): Promise<void> {
     await mkdir(path.dirname(this.binaryFilePath), { recursive: true });
     let userFile: UserFile;
     try {
@@ -745,6 +711,11 @@ export class UserStore {
       if (!isMissingFileError(error)) throw new Error('users.bin 解析失败。', { cause: error });
       userFile = { users: [] };
     }
+    if (
+      userFile.ratingSystemVersion !== RATING_SYSTEM_VERSION &&
+      (userFile.ratingSystemVersion !== undefined || userFile.users.length > 0)
+    )
+      throw new Error('旧评级库需要离线混合重算，请安装已验收的 corrected-users.bin。');
     this.replaceUsers(userFile.users);
     this.pointsMigrationVersion = userFile.pointsMigrationVersion ?? 0;
     const seenInvitees = new Set<string>();
@@ -773,41 +744,15 @@ export class UserStore {
       const active = (user.sessions ?? []).filter((session) => session.expiresAt > now);
       if (active.length !== user.sessions?.length) migrated = true;
       user.sessions = active;
-      if (
-        userFile.ratingSystemVersion === undefined &&
-        this.normalize(user.username) !== SIMPLE_ROLLBACK_USERNAME
-      ) {
-        user.lastGameAt = isValidLastGameAt(user.lastPlayedAt, now)
-          ? user.lastPlayedAt
-          : deriveLastGameAt(user, now).value;
-      }
     }
     if (userFile.ratingSystemVersion === undefined) {
-      const { updated, report } = await calibrateRatingMigration(
-        [...this.usersByKey.values()],
-        replayStore,
-        now,
-      );
-      const metadata: RatingMetadata = {
+      this.ratingMetadata = {
         ratingSystemVersion: RATING_SYSTEM_VERSION,
         ratingMigratedAt: now,
-        ratingMigrationReport: report,
+        ratingMigrationReport: { method: 'fresh-store' },
         ratedGameIds: new Set(),
       };
-      await this.writer.write(
-        () =>
-          this.encodeSnapshot((user) => {
-            const state = updated.get(this.normalize(user.username))!;
-            return { ...user, ...state, lastGameAt: state.lastPlayedAt };
-          }, metadata),
-        () => {
-          for (const user of this.usersByKey.values()) {
-            const state = updated.get(this.normalize(user.username))!;
-            Object.assign(user, state, { lastGameAt: state.lastPlayedAt });
-          }
-          this.ratingMetadata = metadata;
-        },
-      );
+      await this.persist();
     } else {
       this.ratingMetadata = {
         ratingSystemVersion: userFile.ratingSystemVersion,
@@ -1307,7 +1252,7 @@ export class UserStore {
       const updates = this.calculateRatedGame(result, now);
       for (const [key, rating] of updates) {
         const user = this.usersByKey.get(key)!;
-        const at = Math.max(now, user.lastPlayedAt ?? 0, user.ratingDeviationAt ?? 0);
+        const at = Math.max(now, (user.lastPlayedAt ?? 0) + 1, user.ratingDeviationAt ?? 0);
         changes.set(user, {
           ...rating,
           ratingGames: (user.ratingGames ?? 0) + 1,
@@ -1735,9 +1680,6 @@ export class UserStore {
         const backup = await readFileWithBackup(this.binaryFilePath, (content) =>
           decodeBinary<unknown>(content),
         );
-        if (isRecord(backup) && backup.ratingSystemVersion === undefined) {
-          throw new Error('评级迁移需要完整的主用户文件。');
-        }
         return backup;
       });
     return parseUserFile(parsed);

@@ -2,12 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { deserialize, serialize } from 'node:v8';
-import {
-  CoalescingFileWriter,
-  isMissingFileError,
-  readFileWithBackup,
-  writeFileAtomicWithBackup,
-} from './binary-store';
+import { CoalescingFileWriter, readFileWithBackup, writeFileAtomicWithBackup } from './binary-store';
 import { encodeRpl, inspectRpl } from './rpl';
 import { getMatchUnratedReason } from './rating-eligibility';
 import type { ReplayActionData, ReplayListItem } from './types';
@@ -26,15 +21,6 @@ export const getReplayId = (content: Buffer): string => {
 };
 
 export const isReplayIdValid = (id: string): boolean => REPLAY_FILENAME_REGEX.test(id);
-
-export function replayIndexHasPlayer(item: ReplayListItem, username: string): boolean {
-  const matches = (name: unknown) => typeof name === 'string' && name.trim().toLowerCase() === username;
-  return (
-    (Array.isArray(item.rank) && item.rank.some(matches)) ||
-    (Array.isArray(item.teams) &&
-      item.teams.some((team) => Array.isArray(team?.members) && team.members.some(matches)))
-  );
-}
 
 export class ReplayStore {
   private readonly replayDir: string;
@@ -147,48 +133,6 @@ export class ReplayStore {
     const items = await this.loadIndex();
     items.sort((a, b) => b.time - a.time);
     return items;
-  }
-
-  async listRecentForRatingMigration(
-    from: number,
-    until: number,
-    requiredAccount?: string,
-  ): Promise<ReplayListItem[]> {
-    const decodeIndex = (bytes: Buffer) => {
-      const index: unknown = deserialize(bytes);
-      if (!Array.isArray(index)) throw new Error('评级迁移无法读取回放索引。');
-      return index as ReplayListItem[];
-    };
-    try {
-      const items = requiredAccount
-        ? decodeIndex(await readFile(this.indexFile))
-        : await readFileWithBackup(this.indexFile, decodeIndex);
-      if (
-        requiredAccount &&
-        items.some(
-          (item) => item && !Number.isSafeInteger(item.time) && replayIndexHasPlayer(item, requiredAccount),
-        )
-      ) {
-        throw new Error('回放索引含该账号的无效归档时间。');
-      }
-      return items
-        .filter(
-          (item) =>
-            item && Number.isSafeInteger(item.time) && item.time * 1000 >= from && item.time * 1000 < until,
-        )
-        .sort(
-          (first, second) =>
-            first.time - second.time ||
-            (typeof first.id === 'string' ? first.id : '').localeCompare(
-              typeof second.id === 'string' ? second.id : '',
-            ),
-        );
-    } catch (error) {
-      if (requiredAccount)
-        throw new Error(`${requiredAccount} 评级回滚需要完整的主回放索引。`, { cause: error });
-      if (isMissingFileError(error)) return [];
-      throw error;
-    }
   }
 
   async listReplaysByPlayer(username: string): Promise<ReplayListItem[]> {

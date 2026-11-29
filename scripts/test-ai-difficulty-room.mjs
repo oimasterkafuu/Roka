@@ -203,8 +203,20 @@ test(
       const originalSecurity = (await request('/api/admin/security/events')).items;
       const originalFeed = await readOptional('feeds.bin');
 
-      browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] });
+      browser = await chromium.launch({
+        ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}),
+        headless: true,
+        args: [
+          '--no-sandbox',
+          '--disable-background-networking',
+          '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+        ],
+      });
       const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+      await context.addInitScript(() => localStorage.setItem('roka_notify_prompt_shown', '1'));
+      await context.route('**/*', (route) =>
+        route.request().url().startsWith(base) ? route.continue() : route.abort(),
+      );
       await context.addCookies([{ name: 'auth_token', value: tokens.host, url: base }]);
       const page = await context.newPage();
       const errors = [];
@@ -262,7 +274,7 @@ test(
             .waitFor();
         }
         const watcher = index === 0 ? await connect(tokens.watcher) : null;
-        const low = await connect(tokens.low_rating);
+        let low = await connect(tokens.low_rating);
         if (watcher) {
           const unsupported = packet(watcher.socket, 'room_update');
           await tryChange('simple');
@@ -277,12 +289,54 @@ test(
           assert.equal(state.ai_difficulty, 'normal');
           assert.equal(state.speed, 1);
 
-          const allowed = packet(low.socket, 'room_update', (data) => data.ai_difficulty === 'simple');
-          low.socket.emit('change_game_conf', { ai_difficulty: 'simple', speed: 2 });
-          assert.equal((await allowed).speed, 1);
-          const stillSimple = packet(low.socket, 'room_update');
-          low.socket.emit('change_game_conf', { ai_difficulty: 'normal' });
-          assert.equal((await stillSimple).ai_difficulty, 'simple');
+          for (const difficulty of ['simple', 'very_easy']) {
+            const rejected = packet(low.socket, 'room_update');
+            low.socket.emit('change_game_conf', { ai_difficulty: difficulty, speed: 2 });
+            assert.deepEqual(metadata(await rejected), metadata(state));
+          }
+          const guestContext = await browser.newContext();
+          await guestContext.addInitScript(() => localStorage.setItem('roka_notify_prompt_shown', '1'));
+          await guestContext.route('**/*', (route) =>
+            route.request().url().startsWith(base) ? route.continue() : route.abort(),
+          );
+          await guestContext.addCookies([{ name: 'auth_token', value: tokens.low_rating, url: base }]);
+          const guest = await guestContext.newPage();
+          await guest.goto(`${base}/games/${room}`);
+          await guest.locator(`${difficultyTabs}[data-readonly="1"]`).waitFor();
+          const guestTabs = guest.locator(`${difficultyTabs} .inline-button`);
+          assert.equal(await guestTabs.count(), 3);
+          await guest.evaluate(() => {
+            window.difficultyEmits = 0;
+            const emit = socket.emit.bind(socket);
+            socket.emit = (event, ...args) => {
+              if (event === 'change_game_conf') window.difficultyEmits++;
+              return emit(event, ...args);
+            };
+          });
+          for (const tab of await guestTabs.all()) {
+            assert.match(await tab.getAttribute('class'), /\breadonly\b/);
+            await tab.dispatchEvent('click');
+          }
+          assert.equal(await guest.evaluate(() => window.difficultyEmits), 0);
+          await assertTab('中等');
+          const allowed = packet(watcher.socket, 'room_update', (data) => data.ai_difficulty === 'simple');
+          await tryChange('simple');
+          await allowed;
+          await guest.waitForFunction(
+            (selector) => document.querySelector(selector)?.textContent === '简单',
+            activeTab,
+          );
+          const stillSimple = guest.evaluate(
+            () =>
+              new Promise((resolve) => {
+                socket.once('room_update', (data) => resolve(data.ai_difficulty));
+                socket.emit('change_game_conf', { ai_difficulty: 'normal' });
+              }),
+          );
+          assert.equal(await stillSimple, 'simple');
+          await guestContext.close();
+          low.socket.disconnect();
+          low = await connect(tokens.low_rating);
           await assertTab('简单');
           await page.locator(difficultyTabs).getByText('中等', { exact: true }).click();
           await assertTab('中等');

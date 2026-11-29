@@ -20,7 +20,6 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { serialize } from 'node:v8';
 import { seedRatings } from './rating-test-fixture.mjs';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -29,7 +28,6 @@ const jwt = require('jsonwebtoken');
 const { io: ioClient } = require('socket.io-client');
 
 const serverEntry = path.join(rootDir, 'dist', 'server.js');
-const preflightEntry = path.join(rootDir, 'scripts', 'preflight-rating-migration.mjs');
 
 const HARD_TIMEOUT_MS = 90_000;
 const SERVER_READY_TIMEOUT_MS = 20_000;
@@ -272,138 +270,16 @@ function snapshotFiles(dir) {
     .sort((left, right) => left.file.localeCompare(right.file));
 }
 
-async function testPreflight() {
-  const { UserStore } = await import('../dist/auth-store.js');
-  const { encodeBinary } = await import('../dist/binary-store.js');
-  const { getReplayId, ReplayStore } = await import('../dist/replay-store.js');
-  const { encodeRpl } = await import('../dist/rpl.js');
-  const { recordFixture } = await import('./rpl-fixture.mjs');
-  const source = path.join(dataDir, 'preflight-source');
-  const replayDir = path.join(source, 'replays');
-  const tempDir = path.join(dataDir, 'preflight-temp');
-  fs.mkdirSync(replayDir, { recursive: true });
-  fs.mkdirSync(tempDir);
-
-  const at = Date.parse('2026-11-29T00:01:00+08:00');
-  const now = at + 60_000;
-  const archive = await recordFixture(
-    {
-      map_mode: 'random',
-      map_region: 'han',
-      map_token: 'preflight-rating',
-      fog_mode: 'visible',
-      width_ratio: 0.6,
-      height_ratio: 0.6,
-      swamp_ratio: 0.5,
-      speed: 1,
-      allow_team: false,
-      player_names: ['yuelan', 'Official'],
-      player_teams: [1, 2],
-      server_bot_seats: [2],
-      ai_difficulty: 'simple',
-    },
-    3,
-    (engine, tick) => {
-      if (tick === 3) engine.surrender('Official');
-    },
-  );
-  const replayBytes = Buffer.from(await encodeRpl(archive));
-  const id = getReplayId(replayBytes);
-  const replayPath = path.join(replayDir, `${id}.rpl`);
-  const indexBytes = serialize([
-    {
-      id,
-      time: at / 1000,
-      turn: 1,
-      rank: ['yuelan', 'Official'],
-      teams: [
-        { members: ['yuelan'], color: 1 },
-        { members: ['Official'], color: 2 },
-      ],
-    },
-  ]);
-  for (const name of ['index.bin', 'index.bin.bak']) fs.writeFileSync(path.join(replayDir, name), indexBytes);
-  const history = [
-    { t: at - 120_000, r: 700 },
-    { t: at + 300, r: 720 },
-  ];
-  const users = ['yuelan', 'Official'].map((username, index) => ({
-    username,
-    passwordSalt: 'fixture-salt',
-    passwordHash: 'fixture-hash',
-    sessions: [],
-    createdAt: at - 200_000,
-    updatedAt: at + 300,
-    isAdmin: index === 0,
-    isSuperAdmin: index === 0,
-    rating: 1020,
-    ratingGames: 2,
-    ratingHistory: history,
-    lastGameAt: at + 300,
-  }));
-  const original = await encodeBinary({ users });
-  fs.writeFileSync(path.join(source, 'users.bin'), original);
-  fs.writeFileSync(path.join(source, 'users.bin.bak'), original);
-  const clock = path.join(dataDir, 'preflight-clock.cjs');
-  fs.writeFileSync(clock, `Date.now = () => ${now};\n`);
-  const run = () => {
-    const before = snapshotFiles(source);
-    const result = spawnSync(process.execPath, ['--require', clock, preflightEntry], {
-      cwd: rootDir,
-      env: { ...process.env, ROKA_DATA_DIR: source, TMPDIR: tempDir },
-      encoding: 'utf8',
-      timeout: 10_000,
-    });
-    assert.deepEqual(snapshotFiles(source), before);
-    assert.deepEqual(fs.readdirSync(tempDir), []);
-    assert.ifError(result.error);
-    return result;
-  };
-
-  const missing = run();
-  assert.equal(missing.status, 1);
-  assert.match(missing.stderr, /missing_file/);
-  fs.writeFileSync(replayPath, 'corrupt replay');
-  const corrupt = run();
-  assert.equal(corrupt.status, 1);
-  assert.match(corrupt.stderr, /corrupt_or_id_mismatch/);
-  fs.writeFileSync(replayPath, replayBytes);
-  const success = run();
-  assert.equal(success.status, 0, success.stderr);
-  const report = JSON.parse(success.stdout);
-  assert.equal(report.alreadyMigrated, false);
-  assert.equal(report.ratingSystemVersion, 1);
-  assert.equal(report.ratingMigrationReport.reasons.simple_mode, 1);
-  assert.deepEqual(report.simpleBotRollback, {
-    username: 'yuelan',
-    date: '2026-11-29',
-    ratingBefore: 720,
-    ratingAfter: 700,
-    gamesBefore: 2,
-    gamesAfter: 1,
-    lastPlayedAtBefore: at + 300,
-    lastPlayedAtAfter: history[0].t,
-    matches: [
-      { id, archivedAt: at, settledAt: at + 300, outcome: 'win', observedDelta: 20, revertedDelta: -20 },
-    ],
-  });
-  await new UserStore(source).ensureReady(new ReplayStore(replayDir), now);
-  fs.unlinkSync(replayPath);
-  const alreadyMigrated = run();
-  assert.equal(alreadyMigrated.status, 0, alreadyMigrated.stderr);
-  assert.deepEqual(JSON.parse(alreadyMigrated.stdout), { ...report, alreadyMigrated: true });
-  log('预演通过：真实回放、缺档、坏档、幂等、源内容/mtime 与临时目录清理');
-}
-
 async function testDeploymentGate() {
   const serviceDataDir = path.join(dataDir, 'gate-service');
   const mockBin = path.join(dataDir, 'gate-bin');
   const commandLog = path.join(dataDir, 'gate-commands');
+  const failBuild = path.join(dataDir, 'fail-build');
   fs.mkdirSync(mockBin);
   for (const command of ['git', 'pnpm']) {
     fs.writeFileSync(
       path.join(mockBin, command),
-      `#!/bin/sh\nprintf '%s\\n' "${command} $*" >> "$ROKA_TEST_COMMAND_LOG"\nprintf '%s\\n' "${command} $*"\n`,
+      `#!/bin/sh\nprintf '%s\\n' "${command} $*" >> "$ROKA_TEST_COMMAND_LOG"\nprintf '%s\\n' "${command} $*"\nif [ "${command} $*" = "pnpm run build" ] && [ -f "$ROKA_TEST_FAIL_BUILD" ]; then exit 1; fi\n`,
       { mode: 0o700 },
     );
   }
@@ -416,7 +292,6 @@ async function testDeploymentGate() {
   ];
   const { tokenA } = await prepareUsers(serviceDataDir);
   const usersFile = path.join(serviceDataDir, 'users.bin');
-  const original = fs.readFileSync(usersFile);
   const port = await findFreePort();
   const baseUrl = `http://127.0.0.1:${port}`;
   const server = spawn(process.execPath, [serverEntry, '--port', String(port)], {
@@ -425,6 +300,8 @@ async function testDeploymentGate() {
       ...process.env,
       PATH: `${mockBin}${path.delimiter}${process.env.PATH}`,
       ROKA_TEST_COMMAND_LOG: commandLog,
+      ROKA_TEST_FAIL_BUILD: failBuild,
+      ROKA_STATIC_CDN: '0',
       ROKA_DATA_DIR: serviceDataDir,
       WEBHOOK_SECRET,
       ROKA_DEPLOY_DRY_RUN: '0',
@@ -444,17 +321,18 @@ async function testDeploymentGate() {
     autoReady: false,
     name: 'Gate',
   });
-  await waitFor(() => observer.roomUpdates.length > 0, 5_000, '预演测试房间就绪');
+  await waitFor(() => observer.roomUpdates.length > 0, 5_000, '部署测试房间就绪');
   const startupCommands = fs.existsSync(commandLog) ? fs.readFileSync(commandLog, 'utf8') : '';
   const deploymentCommands = () =>
     fs.readFileSync(commandLog, 'utf8').slice(startupCommands.length).trim().split('\n');
   const invalid = Buffer.from('invalid deployed users.bin');
   fs.writeFileSync(usersFile, invalid);
+  fs.writeFileSync(failBuild, 'fail');
   const failed = await fireWebhook(baseUrl);
   assert.equal(failed.status, 202);
   assert.equal((await failed.json()).queued, false);
   await waitFor(
-    () => output.includes('评级迁移预演失败') && observer.deployEvents.at(-1)?.queued === false,
+    () => output.includes('自动更新失败') && observer.deployEvents.at(-1)?.queued === false,
     10_000,
     '失败后解除排队',
   );
@@ -464,33 +342,29 @@ async function testDeploymentGate() {
   );
   assert.deepEqual(deploymentCommands(), expectedCommands);
   assert.deepEqual(fs.readFileSync(usersFile), invalid);
-  const failedBuildLog = output.indexOf('pnpm run build 输出');
-  assert.ok(failedBuildLog >= 0 && output.indexOf('评级迁移预演失败') > failedBuildLog, output);
+  const failedBuildLog = output.indexOf('pnpm run build 标准输出');
+  assert.ok(failedBuildLog >= 0 && output.indexOf('自动更新失败') > failedBuildLog, output);
   assert.ok(!output.includes('准备重启进程'));
   assert.equal(server.exitCode, null);
   const profile = await fetch(`${baseUrl}/api/profile/${USER_A}`);
   assert.equal(profile.status, 200);
   assert.equal((await profile.json()).ratingGames, 20);
 
-  fs.writeFileSync(usersFile, original);
+  fs.unlinkSync(failBuild);
   const exited = once(server, 'close');
   const accepted = await fireWebhook(baseUrl);
   assert.equal(accepted.status, 202);
   assert.deepEqual(await exited, [0, null]);
   assert.deepEqual(deploymentCommands(), [...expectedCommands, ...expectedCommands]);
   const buildLog = output.lastIndexOf('pnpm run build 输出');
-  const preflightLog = output.indexOf('评级迁移预演 输出');
-  assert.ok(
-    buildLog > failedBuildLog && preflightLog > buildLog && output.indexOf('准备重启进程') > preflightLog,
-    output,
-  );
-  log('部署门禁通过：构建后实际执行预演，失败保留旧服务并解除排队，成功才重启');
+  assert.ok(buildLog > failedBuildLog && output.indexOf('准备重启进程') > buildLog, output);
+  assert.deepEqual(fs.readFileSync(usersFile), invalid);
+  log('部署门禁通过：构建失败保留本地测试进程，构建成功直接重启');
 }
 
 async function main() {
   ensureBuild();
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'roka-test-deploy-update-'));
-  await testPreflight();
   await testDeploymentGate();
   const port = await findFreePort();
   const baseUrl = `http://127.0.0.1:${port}`;

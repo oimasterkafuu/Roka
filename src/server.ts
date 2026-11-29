@@ -527,7 +527,7 @@ if (runtimeEnv.createdKeys.length > 0) {
 }
 
 const boot = async (listen = true): Promise<void> => {
-  await userStore.ensureReady(replayStore);
+  await userStore.ensureReady();
   await replayStore.ensureReady();
   await accountDeviceStore.ensureReady();
   await feedStore.ensureReady();
@@ -2552,13 +2552,13 @@ const boot = async (listen = true): Promise<void> => {
         }
         const isHost = requester === players[0];
         const requested = data && typeof data === 'object' ? data : {};
-        if (!isHost && (!isAiDifficulty(requested.ai_difficulty) || requested.ai_difficulty === 'normal')) {
+        if (!isHost) {
           lobbyService.emitRoomUpdate(io, gid);
           return;
         }
 
         const roomVal = lobbyService.getLobbyVal(gid);
-        const payload = isHost ? requested : { ai_difficulty: requested.ai_difficulty };
+        const payload = requested;
         const nextConf: LobbyConfig = { ...oldConf };
         const changed: EditableLobbyKey[] = [];
         const hasOwn = (key: string): boolean => Object.prototype.hasOwnProperty.call(payload, key);

@@ -36,10 +36,10 @@ await build({
     js: 'const __rokaRandomBuffer = new Uint32Array(1); function __rokaSecureRandom() { globalThis.crypto.getRandomValues(__rokaRandomBuffer); return __rokaRandomBuffer[0] / 4294967296; }',
   },
 });
-// Normalize insignificant trailing whitespace in embedded upstream GLSL.
+// Normalize insignificant whitespace in embedded upstream GLSL.
 await fs.writeFile(
   `${root}/player.js`,
-  (await fs.readFile(`${root}/player.js`, 'utf8')).replace(/[ \t]+$/gm, ''),
+  (await fs.readFile(`${root}/player.js`, 'utf8')).replace(/^ +(?=\t)|[ \t]+$/gm, ''),
 );
 // The static server negotiates precompressed sidecars; no runtime compression cost.
 for (const dir of [root, `${root}/assets`])

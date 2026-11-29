@@ -1163,10 +1163,7 @@ socket.on('room_update', function (data) {
   setTabGroupReadonly('tabs-map-size', roomRunning || !isHost);
   setTabGroupReadonly('tabs-team-mode', roomRunning || !isHost || hasServerBotForbiddingTeam);
   setTabGroupReadonly('tabs-fog-mode', roomRunning || !isHost || hasBotForbiddingFog);
-  setTabGroupReadonly('tabs-ai-difficulty', roomRunning || !hasServerBot);
-  $('#tabs-ai-difficulty .inline-button')
-    .first()
-    .toggleClass('readonly', roomRunning || !isHost);
+  setTabGroupReadonly('tabs-ai-difficulty', roomRunning || !isHost || !hasServerBot);
   setTabGroupReadonly('tabs-multi-line-mode', roomRunning || !isHost || hasBotForbiddingMultiLine);
   $('#team-mode-bot-hint').css('display', hasServerBotForbiddingTeam ? '' : 'none');
   $('#fog-mode-bot-hint').css('display', hasBotForbiddingFog ? '' : 'none');

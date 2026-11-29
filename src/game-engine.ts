@@ -538,6 +538,47 @@ export class GameEngine {
     replay: ReplayActionData,
     progress?: (tick: number) => void,
   ): Promise<ReplayData> {
+    const vision = new Map<number, ReplayTeamVision>();
+    let estimatedBytes = 0;
+    let initial: ReplayFrame;
+    let previous: ReplayFrame;
+    const keyframes = new Map<number, ReplayFrame>();
+    const stride = Math.max(64, Math.ceil((replay.total_turns * replay.rows * replay.cols * 24) / (8 << 20)));
+    const patches: ReplayPatch[] = [];
+    const engine = await this.runReplay(replay, (engine, frame, isInitial) => {
+      estimatedBytes +=
+        engine.fogVision?.recordTimeline(vision, engine.turn, (team) => engine.isTeamAlive(team)) ?? 0;
+      if (isInitial) {
+        initial = previous = frame;
+        return;
+      }
+      const patch = buildReplayPatch(previous, frame);
+      for (const part of [patch.forward, patch.backward]) {
+        estimatedBytes +=
+          512 +
+          part.leaderboard.length * 160 +
+          8 * (part.grid_type.length + part.army_cnt.length + part.isolated.length);
+      }
+      if (estimatedBytes > 96 * 1024 * 1024) throw Error('回放超过客户端播放内存限制');
+      patches.push(patch);
+      if (engine.turn % stride === 0) keyframes.set(engine.turn, frame);
+      if (engine.turn % 32 === 0 || frame.game_end) progress?.(engine.turn);
+      previous = frame;
+    });
+    if (patches.length === 0) initial.game_end = true;
+    return { n: engine.n, m: engine.m, meta: engine.replayMeta, keyframes, stride, initial, patches, vision };
+  }
+
+  static async verifyReplayResult(replay: ReplayActionData) {
+    const engine = await this.runReplay(replay);
+    const leaderboard = engine.buildLeaderboard();
+    return { rank: buildFinalRank(leaderboard), teams: buildFinalRankTeams(leaderboard) };
+  }
+
+  private static async runReplay(
+    replay: ReplayActionData,
+    capture?: (engine: GameEngine, frame: ReplayFrame, isInitial: boolean) => void,
+  ): Promise<GameEngine> {
     if (
       replay?.version !== REPLAY_OPS_VERSION ||
       !isFogMode(replay.meta.fog_mode) ||
@@ -576,18 +617,7 @@ export class GameEngine {
         if (!engine.applySurrenderByIndex(seat, 'manual_surrender')) throw Error('回放损坏：投降时序');
     };
     if (!replay.total_turns) surrender(0);
-    const initial = engine.buildReplayFrame(false);
-    const vision = new Map<number, ReplayTeamVision>();
-    let estimatedBytes = 0;
-    const recordVision = () => {
-      estimatedBytes +=
-        engine.fogVision?.recordTimeline(vision, engine.turn, (team) => engine.isTeamAlive(team)) ?? 0;
-    };
-    recordVision();
-    let prevFrame = initial;
-    const keyframes = new Map<number, ReplayFrame>();
-    const stride = Math.max(64, Math.ceil((replay.total_turns * engine.n * engine.m * 24) / (8 << 20)));
-    const patches: ReplayPatch[] = [];
+    if (capture) capture(engine, engine.buildReplayFrame(false), true);
     while (engine.turn < replay.total_turns) {
       const nextTurn = engine.turn + 1;
       surrender(engine.turn);
@@ -611,40 +641,10 @@ export class GameEngine {
       }
       const isFinalFrame = gameEnd || engine.turn >= replay.total_turns;
       if (isFinalFrame) surrender(engine.turn);
-      const nextFrame = engine.buildReplayFrame(isFinalFrame);
-      recordVision();
-      const patch = buildReplayPatch(prevFrame, nextFrame);
-      for (const part of [patch.forward, patch.backward]) {
-        estimatedBytes +=
-          512 +
-          part.leaderboard.length * 160 +
-          8 * (part.grid_type.length + part.army_cnt.length + part.isolated.length);
-      }
-      if (estimatedBytes > 96 * 1024 * 1024) throw Error('回放超过客户端播放内存限制');
-      patches.push(patch);
-      if (engine.turn % stride === 0) keyframes.set(engine.turn, nextFrame);
-      if (engine.turn % 32 === 0 || isFinalFrame) progress?.(engine.turn);
-      prevFrame = nextFrame;
-      if (gameEnd) {
-        break;
-      }
+      if (capture) capture(engine, engine.buildReplayFrame(isFinalFrame), false);
     }
-
-    if (patches.length === 0) {
-      initial.game_end = true;
-    }
-
-    if (stateCrc(prevFrame) !== replay.state_crc) throw Error('回放损坏：终局校验失败');
-    return {
-      n: engine.n,
-      m: engine.m,
-      meta: engine.replayMeta,
-      keyframes,
-      stride,
-      initial,
-      patches,
-      vision,
-    };
+    if (stateCrc(engine.buildReplayFrame(true)) !== replay.state_crc) throw Error('回放损坏：终局校验失败');
+    return engine;
   }
 
   startGame(): void {

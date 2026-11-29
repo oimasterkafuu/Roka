@@ -674,7 +674,7 @@ function renderRatingChart(history) {
       'stroke-width': isPeak ? 2 : 1.5,
     });
     var title = document.createElementNS(ns, 'title');
-    title.textContent = Math.round(p.r) + ' · ' + fullTime(p.t) + (p.migration ? ' · 评级迁移锚点' : '');
+    title.textContent = Math.round(p.r) + ' · ' + fullTime(p.t);
     c.appendChild(title);
   });
 

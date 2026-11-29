@@ -118,7 +118,6 @@ class WebhookUpdater {
       await this.runCommand('git', ['reset', '--hard', 'origin/main'], 'git reset --hard origin/main');
       await this.runCommand(PNPM_BIN, ['install', '--frozen-lockfile'], 'pnpm install --frozen-lockfile');
       await this.runCommand(PNPM_BIN, ['run', 'build'], 'pnpm run build');
-      await this.runCommand(process.execPath, ['scripts/preflight-rating-migration.mjs'], '评级迁移预演');
       this.logger.info('自动更新完成，准备重启进程。');
       shouldDequeue = false;
       this.restartProcess();

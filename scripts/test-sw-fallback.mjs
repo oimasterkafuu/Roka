@@ -9,7 +9,7 @@ const updatingUrl = '/updating.html?v=test';
 const pinnedConfig =
   'https://testingcf.jsdelivr.net/gh/oimasterkafuu/Roka@68d5f241d43fdb263bfb75a94bdea43fa8fec064/static/sw-fallback.json';
 
-function runWorker() {
+function runWorker(workerOrigin = origin) {
   const listeners = new Map();
   const calls = { fetch: [], match: [], precache: [] };
   const updating = new Response('Updating');
@@ -21,7 +21,7 @@ function runWorker() {
   let deadline;
   vm.runInNewContext(source, {
     self: {
-      location: { href: `${origin}/sw.js?v=test` },
+      location: { href: `${workerOrigin}/sw.js?v=test` },
       addEventListener: (name, listener) => listeners.set(name, listener),
       skipWaiting() {},
     },
@@ -66,7 +66,7 @@ function runWorker() {
     expireConfig() {
       deadline();
     },
-    navigate(url = `${origin}/`, requestOptions = {}) {
+    navigate(url = `${workerOrigin}/`, requestOptions = {}) {
       let pending;
       const request = { method: 'GET', mode: 'navigate', url, ...requestOptions };
       listeners.get('fetch')({ request, respondWith: (promise) => (pending = promise) });
@@ -78,7 +78,7 @@ function runWorker() {
 assert.deepEqual(config, {
   version: 1,
   enabled: true,
-  originPort: 444,
+  originPort: 443,
   publicUrl: 'https://roka.oim.moe/',
 });
 
@@ -128,6 +128,23 @@ console.log('Pass-through verified for successful, 3xx, 4xx and untouched reques
   assert.deepEqual(calls.precache, []);
 }
 console.log('HTTP 301 verified for network and 5xx failures with valid config at the exact pinned URL.');
+
+{
+  const previousOrigin = 'https://roka.oim.moe:444';
+  const previousWorker = runWorker(previousOrigin);
+  const redirect = await previousWorker.navigate(`${previousOrigin}/develop/bot?private=1`);
+  const destination = 'https://roka.oim.moe/develop/bot?__roka_sw_fallback=1#';
+  assert.equal(redirect.status, 301);
+  assert.equal(redirect.headers.get('Location'), destination);
+
+  const currentWorker = runWorker('https://roka.oim.moe');
+  assert.equal(await currentWorker.navigate(), currentWorker.updating);
+  assert.equal(await currentWorker.navigate(destination), currentWorker.updating);
+  assert.equal(
+    currentWorker.navigate('https://roka.oim.moe/postreceive', { method: 'POST', mode: 'cors' }),
+    undefined,
+  );
+}
 
 {
   const { worker, calls, updating, expireConfig, navigate } = runWorker();

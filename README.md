@@ -44,6 +44,12 @@ Roka 是一个实时方格领土战争游戏，玩法类似 generals.io。玩家
 
 常规候选用尽时，超级随机按原地形族和各队人数，在对应人数的大图尺寸上确定性重排，使用相同的公平性与间距校验。修改地形、选位或限次重试逻辑后，运行 `pnpm exec tsx scripts/check-crown-repacking.mjs` 穷举超级随机重排的 16 个地形族 × 913 种队伍组合；也可在命令末尾指定要检查的地形族。
 
+## 生产入口
+
+正式站点为 `https://roka.oim.moe/`。生产 Nginx 将 HTTP 80 重定向到 HTTPS 443，在 443 终止 TLS 并反代 `http://127.0.0.1:23333`。Socket.IO 路径 `/socket.io/` 使用 `proxy_http_version 1.1` 并转发 `Upgrade` 与 `Connection` 握手头，以支持 WebSocket 升级。
+
+GitHub webhook 的 Payload URL 为 `https://roka.oim.moe/postreceive`。GitHub 推送触发的自动部署在构建成功后重启服务。
+
 ## 本地开发
 
 需要 Node.js，并使用仓库声明的 pnpm 版本。首次运行：
@@ -65,8 +71,6 @@ pnpm run start
 
 `pnpm run build` 会先用 Pug 将 `views/` 中的页面模板渲染到 `static/`，再构建介绍片和 TypeScript。`static/` 下全部 13 个 HTML 页面均由 `views/` 中的同名 Pug 模板生成，HTML 不作为手工维护源。
 
-GitHub 推送触发的自动部署在构建成功后、重启前检查 `scripts/preflight-rating-migration.mjs`。文件存在时运行 `node scripts/preflight-rating-migration.mjs`，脚本失败会中止部署。文件缺失时跳过此步骤并继续重启。
-
 共享 Header 仅用于 about、ambassadors、login、develop、develop-bot 五页。index、game、tutorial、tutorial-text、replays 保留各自专用布局与控件；profile、admin、updating 也使用各自的专用或独立结构，以上页面均不加载共享 Header。
 
 文字教程的地图示例仅在中国时区 10 月 1 日至 7 日将「华夏系列」加入地图类型下拉框。页面每分钟检查一次；活动结束时若仍选中华夏，会切回标准地图并隐藏地区控件。活动期外直接请求华夏示例仍返回 403。
@@ -80,7 +84,7 @@ GitHub 推送触发的自动部署在构建成功后、重启前检查 `scripts/
 
 同源 GET 页面导航遇到网络错误或 HTTP 5xx 时，Service Worker 按 `static/sw.js` 中写死的 GitHub CDN 提交 URL 读取 `static/sw-fallback.json`，超时为 2.5 秒，且拒绝 CDN 重定向。此 URL 独立于静态资源 CDN 开关。配置验证通过后，浏览器最多执行一次 HTTP 301 重定向。重定向仅保留固定公开页面的路径，丢弃原查询参数与片段，其余路径回到目标首页。配置不可用、目标与当前源相同或导航已带重定向标记时，显示缓存的更新页，待服务恢复后自动刷新。
 
-入口或回源端口变更时，更新并发布 `static/sw-fallback.json`，再将 `static/sw.js` 中的配置 URL 指向该提交。当前 `originPort` 为 `444`，仅供运维查看，`publicUrl` 为 `https://roka.oim.moe/`。已安装的 Worker 在更新前继续读取其固定提交版本。
+`static/sw-fallback.json` 的 `originPort` 为 `443`，仅供运维查看。Worker 按 `publicUrl` 跳转到 `https://roka.oim.moe/`。入口或回源端口变更时，先发布新版 JSON，再将 `static/sw.js` 的配置 URL 和 SW 测试中的固定提交改为已发布 JSON 的提交 SHA。在新 pin 发布并且 Worker 更新前，已安装的 Worker 继续读取原 pin，该配置的 `publicUrl` 已使用标准入口。
 
 ## GitHub Star 与支持者墙
 
@@ -193,7 +197,7 @@ pnpm run test:mega-random
 
 超级管理员可在「策略 Bot」的启动表单和运行列表中配置 `allowSimple`（允许简单和极易）与 `simpleDeltaRating`（仅用于开启门槛）。`POST /api/admin/bots/start` 和 `POST /api/admin/bots/config` 均要求传入布尔值 `allowSimple` 与 `0`～`4000`（含）的整数 `simpleDeltaRating`。两项随 Bot 配置一起原子保存和恢复，缺少任一字段的旧记录按 `false` 和 `0` 恢复。
 
-开局前，有官方托管 Bot 且已授权的房间可以请求 `ai_difficulty: 'simple'` 或 `'very_easy'`。服务端使用公开 Rating 校验，严格低于 `Bot 公开 Rating − 门槛差值 / 2` 的请求者可以开启，达到或超过门槛的请求者默认被拒绝。此时只有当前房主可适用例外，且服务端须确认房内另有参赛用户（`team !== 0`，排除请求者和托管 Bot）的公开 Rating 严格低于 `Bot 公开 Rating − 门槛差值`。异常出现多个托管 Bot 时，须全部授权且公开 Rating 和门槛差值均一致。房主可切回中等 `normal`（默认），撤销许可或房间重置也会将待开局难度恢复为中等。
+开局前三档 AI 难度均由房主修改，其他成员只能查看。开启 `simple` 或 `very_easy` 需要已授权的官方托管 Bot。房主公开 Rating 严格低于 `Bot 公开 Rating − 门槛差值 / 2` 时可以开启。达到或超过该门槛时，房内另有参赛用户（`team !== 0`，排除房主和托管 Bot）的公开 Rating 须严格低于 `Bot 公开 Rating − 门槛差值`。多个托管 Bot 须全部授权且公开 Rating 和门槛差值均一致。房主可切回中等 `normal`（默认），撤销许可或房间重置也会恢复为中等。
 
 - **中等 `normal`**每 Tick 为托管 Bot 皇冠增兵，并按常规规则在单线 Tick 26–50 为普通领土额外增兵。等人数对局按资格计分。
 - **简单 `simple`**在偶数 Tick 为托管 Bot 皇冠增兵，保留普通领土爆发。整局不计 Rating。
@@ -209,15 +213,9 @@ Rating 采用浮点数存储、公开显示取整。新账号从 `R=0, RD=350, �
 
 简单、极易和实际队伍人数不一致的对局整场不计 Rating，任何参赛者的 R、RD、σ、计分场数、最后计分时间和评级曲线均不变。中等难度的等人数对局按资格计分，包含有 Bot 的对局。开局时，计分 1v1 的玩家各自在左下角收到自己的预计胜负分差。简单、极易和人数不等的对局在开局、终局和在线回放页显示不计分原因。开局消息仅发到本房参赛者，不进入后台审计、动态或回放原档。托管 Bot 的聊天仅在本房发送，不落后台。
 
-首次启动升级时，逐账号保留原公开分和计分场数，`yuelan` 的一次性校正如下。只读取启动前 7×24 小时内的回放，排除北京时间 2026 年 11 月 28 日整天、简单、极易、人数不等的组队局、损坏／缺失档案、参赛条件不足、结构或历史锚点有疑义的场次。回放经内容 ID 和格式校验，名次取归档索引并核对队伍与席位。旧历史的结算时间须在回放归档秒起 15 秒内一对一匹配，过零裁切或舍入后的历史分仅可在能恢复有效赛前锚点时使用。旧历史时间早于窗口的点只作为已有分数与活跃度证据。近期有效对局仅校准 RD 和 σ。
+3.14.1 的评级纠正离线执行。曲线保留北京时间 2026 年 11 月 22 日 21:16:41.960 以前的 Elo 历史，之后按归档时间和回放 ID 顺序重算 Glicko-2，整条曲线保留最近 1,000 点。以窗口前最后公开分开始，经验按旧备份的总场数减去窗口内历史点数计算。没有窗口前历史的账号从公开分 0、RD 350 起步。离线重算允许全暂定席位的已验证对局建立评级。北京时间 2026 年 11 月 29 日起归档的简单、极易及人数不等组队赛整局不计分，旧简单赛可通过核验计分。最终以指定停服时间结转 RD。
 
-迁移同时校正 `yuelan` 于北京时间 2026 年 11 月 29 日归档的简单 Bot 对局。仅对该账号的目标场次逐 Tick 核验回放终局与归档名次，并将相关归档与旧历史逐场对齐。按相邻旧公开分撤销每场净变化和计分局数，以最新保留历史点恢复计分活跃时间。迁移报告保存 ID、胜负和撤销量，回滚与迁移共用原子写入和版本标记。主档缺失、日期窗口不足、终局校验失败或对齐存在歧义时启动中止。
-
-未匹配到近期有效对局的账号，从 350 按既有计分经验线性降到 100（20 局封顶），再按最后计分时间膨胀，缺少活动证据时保留 350，σ 为 0.06。历史曲线从标记了迁移的单一分数锚点开始。版本、迁移时间和按原因汇总的报告随 `users.bin` 原子写入，沿用 `.bak` 备份。已迁移的账号库跳过校准，迁移失败时启动失败。构建后运行 `pnpm run test:rating` 验证公开参考算例、结算与迁移。
-
-构建后可在项目目录执行 `ROKA_DATA_DIR=/path/to/data node scripts/preflight-rating-migration.mjs`。省略 `ROKA_DATA_DIR` 时使用 `data`。预演要求主 `users.bin` 存在，仅在临时副本上运行启动迁移，并以只读方式打开原回放索引与档案。成功时向标准输出写入 JSON 迁移报告及 `yuelan` 回滚详情，失败时返回非零退出码。两种结果都会清理临时目录。
-
-自动更新在构建完成后、重启前运行预演。期间暂停开局。失败会解除排队并保留原服务进程。首次升级若当前运行的 webhook 更新器尚无预演步骤，需在允许重启前手动运行上述命令。
+构建后执行 `node scripts/recalculate-ratings.mjs --current <当前用户库> --legacy <Elo备份> --replays <窗口回放目录> --output <输出目录> --cutoff 1795353401960 --unrated-from 2026-11-29T00:00:00+08:00 --stopped-at <停服时间> --expected 1502 --stop-source <时间依据>`。对历史操作档，`--historical-engines <目录>` 提供 `scripts/verify-historical-rating-replay.mjs` 所列的本地历史引擎。可用 `git archive <版本> src` 解出对应源码，再用 `pnpm exec esbuild <路径>/src/game-engine.ts --bundle --platform=node --format=cjs --outfile=<目录>/<版本>/engine.cjs` 构建。脚本核对所有窗口文件和索引、验证档案结果、生成版本 2 的 `corrected-users.bin`、JSON、账号 CSV 与 Markdown 报告。生产启动时已验收的快照作为 `users.bin` 加载，遇到旧版本用户库会中止启动。构建后运行 `pnpm run test:rating` 验证结算与混合重算。
 
 ### 迷雾与回放
 

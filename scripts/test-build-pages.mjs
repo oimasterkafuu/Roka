@@ -356,6 +356,7 @@ for (const text of [
   'join_game_room',
   'init_map',
   'lst_moves',
+  '<code>https://roka.oim.moe/</code>',
 ]) {
   assert.ok(developBot.includes(text), `develop-bot.html: ${text}`);
 }

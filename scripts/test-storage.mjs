@@ -11,6 +11,7 @@
 // 成功 exit 0，失败 exit 1。
 // 运行前需先 `pnpm run build`（本脚本读取 dist 产物）。
 
+import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -77,7 +78,7 @@ async function scenarioUserStore() {
 }
 
 async function scenarioLegacyCompat() {
-  console.log('场景 3：旧格式文件原样可读（向后兼容）');
+  console.log('场景 3：评级版本门禁与旧二进制编码');
   const dataDir = await mkdtemp(path.join(tmpdir(), 'roka-storage-legacy-'));
   try {
     // 用旧版写法直接落盘（绕过新代码），模拟升级前的存量数据。
@@ -91,7 +92,9 @@ async function scenarioLegacyCompat() {
       rating: 1200,
       ratingGames: 0,
     };
-    await writeFile(path.join(dataDir, 'users.bin'), await encodeLegacy({ users: [legacyUser] }));
+    const usersFile = path.join(dataDir, 'users.bin');
+    const original = await encodeLegacy({ users: [legacyUser] });
+    await writeFile(usersFile, original);
     await writeFile(
       path.join(dataDir, 'feeds.bin'),
       await encodeLegacy({
@@ -100,11 +103,29 @@ async function scenarioLegacyCompat() {
     );
 
     const users = new UserStore(dataDir);
+    await assert.rejects(users.ensureReady(), /离线混合重算/);
+    assert.deepEqual(await readFile(usersFile), original);
+    await writeFile(
+      usersFile,
+      await encodeLegacy({
+        users: [
+          {
+            ...legacyUser,
+            rating: 0,
+            ratingDeviation: 350,
+            ratingVolatility: 0.06,
+            ratingDeviationAt: 1,
+            lastPlayedAt: 0,
+          },
+        ],
+        ratingSystemVersion: 2,
+        ratingMigratedAt: 1,
+        ratingMigrationReport: { method: 'hybrid-recalculation' },
+        ratedGameIds: new Set(),
+      }),
+    );
     await users.ensureReady();
-    check('旧格式 users.bin 可读', users.getPublicProfile('legacy_user') !== null);
-    const migrated = await decodeLegacy(path.join(dataDir, 'users.bin'));
-    check('评分版本和校准报告随用户原子落盘', migrated.ratingSystemVersion === 1 && migrated.ratingMigrationReport.defaultUsers === 1);
-    check('旧新手迁移保留 0 分和 0 局', migrated.users[0].rating === 0 && migrated.users[0].ratingGames === 0 && migrated.users[0].ratingDeviation === 350);
+    check('新评级版本使用兼容的二进制编码', users.getPublicProfile('legacy_user') !== null);
 
     const feeds = new FeedStore(dataDir);
     await feeds.ensureReady();
@@ -205,8 +226,19 @@ async function scenarioReplayStore() {
     await store.ensureReady();
 
     const mkReplay = (n) => ({
-      version:'RKL1',rows:11,cols:11,state_crc:0,surrenders:[],
-      meta: { map_region:'china',map_mode:'random',map_token:'store',player_names:['alice'],player_teams:[1],server_bot_seats:[],allow_team:false,
+      version: 'RKL1',
+      rows: 11,
+      cols: 11,
+      state_crc: 0,
+      surrenders: [],
+      meta: {
+        map_region: 'china',
+        map_mode: 'random',
+        map_token: 'store',
+        player_names: ['alice'],
+        player_teams: [1],
+        server_bot_seats: [],
+        allow_team: false,
         width_ratio: 1,
         height_ratio: 1,
         city_ratio: 0,

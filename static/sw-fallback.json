@@ -1,6 +1,6 @@
 {
   "version": 1,
   "enabled": true,
-  "originPort": 444,
+  "originPort": 443,
   "publicUrl": "https://roka.oim.moe/"
 }

@@ -7,8 +7,10 @@ import { serialize } from 'node:v8';
 import { UserStore } from '../dist/auth-store.js';
 import { decodeBinary, encodeBinary } from '../dist/binary-store.js';
 import { compareTeams, GLICKO2, inflateDeviation, settleGlicko2, updateGlicko2 } from '../dist/glicko2.js';
-import { getReplayId, ReplayStore } from '../dist/replay-store.js';
+import { getReplayId } from '../dist/replay-store.js';
 import { encodeRpl } from '../dist/rpl.js';
+import { GameEngine } from '../dist/game-engine.js';
+import { recalculateRatings } from '../dist/rating-recalculation.js';
 import { seedRatings } from './rating-test-fixture.mjs';
 import { recordFixture } from './rpl-fixture.mjs';
 
@@ -145,7 +147,7 @@ test('settlement eligibility, queued atomic writes, idempotency and reload', asy
   ]);
   assert.equal(users.getRating('NewPlayer', start).ratingGames, rating.ratingGames + 2);
   const persisted = await decodeBinary(await readFile(file));
-  assert.equal(persisted.users.find((user) => user.username === 'Veteran').lastPlayedAt, start);
+  assert.equal(persisted.users.find((user) => user.username === 'Veteran').lastPlayedAt, start + 2);
   const restarted = new UserStore(dir);
   await restarted.ensureReady();
   const snapshot = await readFile(file);
@@ -156,21 +158,6 @@ test('settlement eligibility, queued atomic writes, idempotency and reload', asy
   assert.equal(future.rating, users.getRating('NewPlayer', start).rating);
   assert.equal(future.ratingVolatility, users.getRating('NewPlayer', start).ratingVolatility);
   assert.equal(future.ratingDeviation, 350);
-});
-
-const legacyUser = (username, rating, ratingGames, ratingHistory = [], lastGameAt) => ({
-  username,
-  passwordSalt: 'fixture-salt',
-  passwordHash: 'fixture-hash',
-  sessions: [],
-  createdAt: now - 100 * day,
-  updatedAt: now - 1,
-  rating,
-  ratingGames,
-  ratingHistory,
-  lastGameAt,
-  isAdmin: username === 'Human',
-  isSuperAdmin: username === 'Human',
 });
 
 test('whole-match exclusions preserve all rating state while equal teams settle', async (context) => {
@@ -251,301 +238,173 @@ test('both personal duel previews agree with fixed-time settlement without mutat
   }
 });
 
-test('one-time migration uses bounded replay evidence and preserves exact public anchors', async (context) => {
+test('hybrid recalculation preserves Elo evidence and settles verified matches using one pre-match state', async (context) => {
   const dir = await temp(context);
-  const replayDir = join(dir, 'replays');
-  await mkdir(replayDir);
-  const replays = new ReplayStore(replayDir);
-  const opened = [];
-  const originalRead = replays.readRawReplay.bind(replays);
-  replays.readRawReplay = async (id) => {
-    opened.push(id);
-    return originalRead(id);
+  const cutoff = now - 7 * day;
+  const unratedFrom = now - day / 2;
+  const archivedAt = unratedFrom - 1_000;
+  const stoppedAt = now;
+  const alice = {
+    username: 'Alice',
+    createdAt: 1,
+    rating: 99,
+    points: 200,
+    sessions: [{ sid: 'fixture', createdAt: 1, expiresAt: now + day }],
+    github: { id: 1 },
   };
-  const boundary = now - 7 * day;
-  const first = boundary + 500;
-  const second = now - day - 12 * 3600000 - 10_000;
-  const ratingHistory = (before, middle, after) => [
-    { t: first - day, r: before },
-    { t: first, r: middle },
-    { t: second + 500, r: after },
+  const newUser = { username: 'NewPlayer', createdAt: cutoff + 1000, rating: 9999, extra: { banned: false } };
+  const idleUser = { username: 'Idle', createdAt: cutoff + 1000, rating: 9999 };
+  const users = [alice, newUser, idleUser];
+  const before = structuredClone(users);
+  const prefix = [
+    { t: cutoff - 2 * day, r: 250 },
+    { t: cutoff - day, r: 321 },
   ];
-  const original = await encodeBinary({
-    users: [
-      legacyUser('Human', 1400.49, 25, ratingHistory(1300, 1310, 1400), second + 500),
-      legacyUser('Official', 1250.6, 24, ratingHistory(1350, 1320, 1251), second + 500),
-      legacyUser('Absent', 1610.4, 16, [{ t: now - 20 * day, r: 1610 }]),
-      legacyUser('NoGames', 1200, 0),
-    ],
-  });
-  const file = join(dir, 'users.bin');
-  await writeFile(file, original);
-  const index = [];
-  const archived = async (at, token, options = {}) => {
-    const roster = options.names ?? ['Human', 'Official'];
-    const bytes = Buffer.from(
-      await encodeRpl({
-        version: 'RKL1',
-        rows: 4,
-        cols: 4,
-        total_turns: 2,
-        state_crc: 123,
-        surrenders: [],
-        player_ops: roster.map(() => [{ op: 'w', n: 2 }]),
-        meta: {
-          map_mode: 'random',
-          map_region: 'han',
-          fog_mode: 'normal',
-          width_ratio: 0.5,
-          height_ratio: 0.5,
-          swamp_ratio: 0.5,
-          speed: 1,
-          map_token: token,
-          ai_difficulty: options.difficulty ?? 'normal',
-          player_names: roster,
-          player_teams: options.teams ?? [1, 2],
-          server_bot_seats: [2],
-        },
-      }),
+  const legacy = [
+    {
+      ...alice,
+      username: 'alice',
+      rating: 1200,
+      ratingGames: 21,
+      ratingHistory: [...prefix, { t: cutoff, r: 500 }],
+    },
+  ];
+  const rows = [];
+  async function add(
+    difficulty,
+    token,
+    time,
+    players = ['Alice', 'NewPlayer'],
+    teams = [1, 2],
+    corrupt = false,
+  ) {
+    const actions = await recordFixture(
+      {
+        width_ratio: 1,
+        height_ratio: 1,
+        city_ratio: 0.12,
+        mountain_ratio: 0.18,
+        swamp_ratio: 0,
+        speed: 1,
+        map_mode: 'random',
+        map_region: 'china',
+        map_size: 'normal',
+        map_token: token,
+        multi_line: false,
+        allow_team: true,
+        fog_mode: 'visible',
+        player_names: players,
+        player_teams: teams,
+        ai_difficulty: difficulty,
+        server_bot_seats: difficulty === 'normal' ? [] : [2],
+      },
+      4,
     );
+    if (corrupt) actions.state_crc = (actions.state_crc ^ 1) >>> 0;
+    const bytes = Buffer.from(await encodeRpl(actions));
     const id = getReplayId(bytes);
-    if (!options.missing)
-      await writeFile(join(replayDir, `${id}.rpl`), options.corrupt ? bytes.subarray(0, 8) : bytes);
-    index.push({
-      time: Math.floor(at / 1000),
-      id,
-      turn: 1,
-      rank: roster,
-      teams: roster.map((uid, seat) => ({ members: [uid], color: seat + 1 })),
-    });
-    return id;
-  };
-  const old = await archived(boundary - 1000, 'too-old');
-  const valid = await archived(boundary, 'in-window');
-  const validLater = await archived(second, 'second-valid');
-  const excludedFirst = await archived(Date.parse('2026-11-28T00:00:00+08:00'), 'bad-map-start');
-  const excludedLast = await archived(Date.parse('2026-11-28T23:59:59+08:00'), 'bad-map-end');
-  await archived(now - 3600000, 'simple', { difficulty: 'simple' });
-  await archived(now - 3610000, 'very-easy', { difficulty: 'very_easy' });
-  await archived(now - 3650000, 'unequal', { names: ['Human', 'Official', 'Absent'], teams: [1, 1, 2] });
-  await archived(now - 3700000, 'corrupt', { corrupt: true });
-  await archived(now - 3800000, 'missing', { missing: true });
-  await archived(now - 3900000, 'no-anchors', { names: ['Human', 'Absent'] });
-  await archived(now - 4000000, 'one-team', { teams: [1, 1] });
-  await archived(now - 4100000, 'bad-index');
-  index.at(-1).teams.reverse();
-  const hashMismatch = await archived(now - 4200000, 'bad-hash');
-  await writeFile(join(replayDir, `${hashMismatch}.rpl`), await readFile(join(replayDir, `${valid}.rpl`)));
-  index.push({ time: (now - 4300000) / 1000, id: '../bad/id' });
-  const future = await archived(now, 'future');
-  await writeFile(join(replayDir, 'index.bin'), serialize(index));
-  const users = new UserStore(dir);
-  await users.ensureReady(replays, now);
-  for (const id of [old, excludedFirst, excludedLast, future]) assert.ok(!opened.includes(id));
-  assert.ok(opened.includes(valid) && opened.includes(validLater));
-  const output = await readFile(file);
-  assert.deepEqual(await readFile(`${file}.bak`), original);
-  const migrated = await decodeBinary(output);
-  assert.equal(migrated.ratingSystemVersion, 1);
-  assert.equal(migrated.ratingMigratedAt, now);
-  const report = migrated.ratingMigrationReport;
-  assert.equal(report.window.from, boundary);
-  assert.equal(report.scanned, 14);
-  assert.equal(report.included, 2);
-  assert.equal(report.excluded, 12);
-  assert.deepEqual(report.reasons, {
-    excluded_date: 2,
-    invalid_id: 1,
+    const terminal = corrupt ? { rank: players, teams: [] } : await GameEngine.verifyReplayResult(actions);
+    await writeFile(join(dir, `${id}.rpl`), bytes);
+    rows.push({ ...terminal, id, turn: 2, time: time / 1000 });
+    return { id, terminal };
+  }
+  const first = await add('simple', 'old-simple', archivedAt);
+  const second = await add('normal', 'normal-duel', archivedAt);
+  await add('simple', 'today-simple', unratedFrom);
+  await add('very_easy', 'today-very-easy', unratedFrom + 1000);
+  await add('normal', 'today-unfair', unratedFrom + 2000, ['Alice', 'NewPlayer', 'Unknown'], [1, 2, 1]);
+  await add('normal', 'invalid-terminal', unratedFrom + 3000, undefined, undefined, true);
+  const mismatch = await add('normal', 'invalid-index', unratedFrom + 4000);
+  rows.find((row) => row.id === mismatch.id).rank.reverse();
+  const saveIndex = () => writeFile(join(dir, 'index.bin'), serialize(rows));
+  await saveIndex();
+  const window = { cutoff, unratedFrom, stoppedAt, expectedReplays: rows.length };
+  const corrected = await recalculateRatings(users, legacy, dir, window);
+  assert.deepEqual(users, before);
+  rows.reverse();
+  await saveIndex();
+  assert.deepEqual(await recalculateRatings(corrected.users, legacy, dir, window), corrected);
+  assert.deepEqual(corrected.summary.unratedReasons, {
     simple_mode: 1,
     very_easy_mode: 1,
     unequal_team_sizes: 1,
-    corrupt_or_id_mismatch: 2,
-    missing_file: 1,
-    missing_or_ambiguous_anchor: 1,
-    insufficient_players_or_teams: 1,
-    incomplete_structure: 1,
   });
-  assert.equal(report.calibratedUsers, 2);
-  assert.equal(report.defaultUsers, 2);
-  assert.equal(report.exclusions.length, 12);
-  assert.ok(!JSON.stringify(report).includes('fixture-hash'));
-  for (const [name, rating, games] of [
-    ['Human', 1400, 25],
-    ['Official', 1251, 24],
-    ['Absent', 1610, 16],
-    ['NoGames', 0, 0],
-  ]) {
-    assert.equal(users.getDisplayRating(name, now).rating, rating);
-    assert.equal(users.getDisplayRating(name, now).ratingGames, games);
-    assert.deepEqual(users.getPublicProfile(name).ratingHistory, [{ t: now, r: rating, migration: true }]);
-  }
-  assert.notEqual(users.getRating('Human', now).ratingVolatility, 0.06);
-  assert.equal(users.getRating('Absent', now).ratingVolatility, 0.06);
-  close(users.getRating('Absent', now).ratingDeviation, inflateDeviation(150, 0.06, 20 * day));
-  assert.equal(users.getRating('NoGames', now).ratingDeviation, 350);
-  const reloaded = new UserStore(dir);
-  replays.listRecentForRatingMigration = () => assert.fail('migration reran');
-  await reloaded.ensureReady(replays, now + day);
-  assert.deepEqual(await readFile(file), output);
-  assert.deepEqual(reloaded.getRating('Human', now), users.getRating('Human', now));
-});
-
-test('migration blocks startup on failed write or unreadable index', async (context) => {
-  const dir = await temp(context);
-  const file = join(dir, 'users.bin');
-  const bytes = await encodeBinary({ users: [legacyUser('Human', 1200, 0)] });
-  await writeFile(file, bytes);
-  await mkdir(`${file}.bak`);
-  const failed = new UserStore(dir);
-  await assert.rejects(failed.ensureReady(undefined, now));
-  await assert.rejects(failed.applyRatedGame('blocked', duel), /尚未完成/);
-  assert.deepEqual(await readFile(file), bytes);
-  await rm(`${file}.bak`, { recursive: true });
-  await mkdir(join(dir, 'replays'));
-  await writeFile(join(dir, 'replays', 'index.bin'), Buffer.from('corrupt index'));
-  await assert.rejects(new UserStore(dir).ensureReady(undefined, now));
-  assert.deepEqual(await readFile(file), bytes);
-});
-
-test('yuelan rollback reconciles real archives, preserves interleaved normal results, and runs once', async (context) => {
-  const dir = await temp(context);
-  const replayDir = join(dir, 'replays');
-  await mkdir(replayDir);
-  const midnight = now - day / 2;
-  const before = { t: midnight - 60_000, r: 700 };
-  const matches = [
-    { difficulty: 'simple', winner: 'yuelan', score: 720 },
-    { difficulty: 'normal', winner: 'Official', score: 731 },
-    { difficulty: 'simple', winner: 'Official', score: 722 },
-    { difficulty: 'simple', winner: 'yuelan', score: 741 },
-  ];
-  const history = [before];
-  const index = [];
-  for (const [offset, match] of matches.entries()) {
-    const at = midnight + (offset + 1) * 60_000;
-    const archive = await recordFixture(
-      {
-        map_mode: 'random',
-        map_region: 'han',
-        map_token: `rollback-${offset}`,
-        fog_mode: 'visible',
-        width_ratio: 0.6,
-        height_ratio: 0.6,
-        swamp_ratio: 0.5,
-        speed: 1,
-        allow_team: false,
-        player_names: ['yuelan', 'Official'],
-        player_teams: [1, 2],
-        server_bot_seats: [2],
-        ai_difficulty: match.difficulty,
-      },
-      3,
-      (engine, tick) => {
-        if (tick === 3) engine.surrender(match.winner === 'yuelan' ? 'Official' : 'yuelan');
-      },
-    );
-    const bytes = Buffer.from(await encodeRpl(archive));
-    const id = getReplayId(bytes);
-    await writeFile(join(replayDir, `${id}.rpl`), bytes);
-    const rank = match.winner === 'yuelan' ? ['yuelan', 'Official'] : ['Official', 'yuelan'];
-    index.push({
-      id,
-      time: at / 1000,
-      rank,
-      turn: 1,
-      teams: rank.map((uid) => ({
-        members: [uid],
-        color: uid === 'yuelan' ? 1 : 2,
-      })),
-    });
-    history.push({ t: at + 300, r: match.score });
-  }
-  const officialHistory = [
-    { t: before.t, r: 905 },
-    ...history.slice(1).map((point, offset) => ({ t: point.t, r: 906 + offset })),
-  ];
-  const oldUser = legacyUser('yuelan', 741 + 1200 / 32, 5, history, history.at(-1).t);
-  const official = legacyUser('Official', 909 + 1200 / 32, 5, officialHistory, history.at(-1).t);
-  const file = join(dir, 'users.bin');
-  const indexFile = join(replayDir, 'index.bin');
-  const original = await encodeBinary({ users: [oldUser, official] });
-  const broken = [
-    ['missing replay index entry', original, index.slice(0, -1)],
-    [
-      'ambiguous second',
-      original,
-      index.map((item, offset) => (offset === 1 ? { ...item, time: index[0].time } : item)),
-    ],
-    [
-      'wrong ranking',
-      original,
-      index.map((item, offset) =>
-        offset === 0 ? { ...item, rank: [...item.rank].reverse(), teams: [...item.teams].reverse() } : item,
-      ),
-    ],
-    ['wrong game count', await encodeBinary({ users: [{ ...oldUser, ratingGames: 6 }, official] }), index],
-    [
-      'malformed extra point',
-      await encodeBinary({ users: [{ ...oldUser, ratingHistory: [null, ...history] }, official] }),
-      index,
-    ],
-    [
-      'missing activity evidence',
-      await encodeBinary({ users: [{ ...oldUser, lastGameAt: undefined }, official] }),
-      index,
-    ],
-  ];
-  for (const [label, bytes, entries] of broken) {
-    await writeFile(file, bytes);
-    await writeFile(indexFile, serialize(entries));
-    const blocked = new UserStore(dir);
-    await assert.rejects(blocked.ensureReady(undefined, now), /yuelan|users\.bin/, label);
-    await assert.rejects(blocked.applyRatedGame('blocked', duel), /尚未完成/, label);
-    assert.deepEqual(await readFile(file), bytes, label);
-    await assert.rejects(readFile(`${file}.bak`), { code: 'ENOENT' });
-  }
-
-  await writeFile(file, original);
-  await writeFile(indexFile, serialize([...index].reverse()));
-  const archivePath = join(replayDir, `${index.at(-1).id}.rpl`);
-  const archiveBytes = await readFile(archivePath);
-  await rm(archivePath);
-  await assert.rejects(new UserStore(dir).ensureReady(undefined, now), /yuelan.*missing_file/);
-  assert.deepEqual(await readFile(file), original);
-  await assert.rejects(readFile(`${file}.bak`), { code: 'ENOENT' });
-  await writeFile(archivePath, archiveBytes);
-  const users = new UserStore(dir);
-  await users.ensureReady(undefined, now);
-  const migrated = await readFile(file);
-  const rollback = (await decodeBinary(migrated)).ratingMigrationReport.simpleBotRollback;
-  context.diagnostic(JSON.stringify(rollback));
-  assert.equal(rollback.ratingBefore, 741);
-  assert.equal(rollback.ratingAfter, 711);
-  assert.equal(rollback.gamesBefore, 5);
-  assert.equal(rollback.gamesAfter, 2);
-  assert.equal(rollback.lastPlayedAtAfter, history[2].t);
+  assert.deepEqual(corrected.summary.exclusionReasons, {
+    engine_terminal_checksum: 1,
+    index_result_mismatch: 1,
+  });
+  assert.deepEqual(corrected.unknownAccounts, new Map([['unknown', 1]]));
+  const ordered = [first, second].sort((first, second) => (first.id < second.id ? -1 : 1));
   assert.deepEqual(
-    rollback.matches.map(({ id, outcome, observedDelta, revertedDelta }) => [
-      id,
-      outcome,
-      observedDelta,
-      revertedDelta,
-    ]),
-    [
-      [index[0].id, 'win', 20, -20],
-      [index[2].id, 'loss', -9, 9],
-      [index[3].id, 'win', 19, -19],
-    ],
+    [...corrected.ratedGameIds],
+    ordered.map(({ id }) => id),
   );
-  assert.deepEqual(users.usersByKey.get('yuelan').ratingHistory, [{ t: now, r: 711, migration: true }]);
-  assert.equal(users.getDisplayRating('yuelan', now).ratingGames, 2);
-  assert.equal(users.getDisplayRating('Official', now).rating, 909);
-  assert.equal(users.getDisplayRating('Official', now).ratingGames, 5);
-  assert.equal(users.usersByKey.get('official').lastPlayedAt, official.lastGameAt);
-  assert.deepEqual(await readFile(`${file}.bak`), original);
-  await rm(indexFile);
-  const restarted = new UserStore(dir);
-  await restarted.ensureReady(undefined, now + day);
-  assert.equal(restarted.getDisplayRating('yuelan', now).rating, 711);
-  assert.deepEqual(await readFile(file), migrated);
+  const [correctedAlice, correctedNew, correctedIdle] = corrected.users;
+  assert.deepEqual(correctedAlice.ratingHistory.slice(0, 2), prefix);
+  assert.deepEqual(
+    correctedAlice.ratingHistory.slice(2).map(({ t }) => t),
+    [archivedAt, archivedAt + 1],
+  );
+  assert.deepEqual(
+    correctedNew.ratingHistory.map(({ t }) => t),
+    [archivedAt, archivedAt + 1],
+  );
+  assert.deepEqual(
+    [correctedAlice.ratingGames, correctedNew.ratingGames, correctedIdle.ratingGames],
+    [22, 2, 0],
+  );
+  assert.deepEqual(correctedAlice.sessions, alice.sessions);
+  assert.deepEqual(correctedAlice.github, alice.github);
+  assert.equal(correctedAlice.points, alice.points);
+  assert.deepEqual(correctedNew.extra, newUser.extra);
+  assert.equal(correctedIdle.rating, 0);
+  assert.equal(correctedIdle.ratingDeviation, 350);
+  assert.equal(correctedIdle.lastGameAt, 0);
+  let left = state(321, inflateDeviation(100, 0.06, archivedAt - prefix.at(-1).t));
+  let right = state(0, 350);
+  for (const [index, match] of ordered.entries()) {
+    if (index) {
+      left.ratingDeviation = inflateDeviation(left.ratingDeviation, left.ratingVolatility, 1);
+      right.ratingDeviation = inflateDeviation(right.ratingDeviation, right.ratingVolatility, 1);
+    }
+    const score = Number(match.terminal.rank[0] === 'Alice');
+    [left, right] = [
+      updateGlicko2(left, [{ ...right, score }]),
+      updateGlicko2(right, [{ ...left, score: 1 - score }]),
+    ];
+  }
+  for (const [actual, expected] of [
+    [correctedAlice, left],
+    [correctedNew, right],
+  ]) {
+    close(actual.rating, expected.rating);
+    close(actual.ratingVolatility, expected.ratingVolatility);
+    close(
+      actual.ratingDeviation,
+      inflateDeviation(expected.ratingDeviation, expected.ratingVolatility, stoppedAt - archivedAt - 1),
+    );
+    assert.equal(actual.lastGameAt, archivedAt + 1);
+    assert.equal(actual.lastPlayedAt, archivedAt + 1);
+  }
+  await rm(join(dir, `${first.id}.rpl`));
+  await assert.rejects(recalculateRatings(users, legacy, dir, window), /主索引不一致/);
+});
+
+test('startup blocks old and erroneous rating stores without rewriting them', async (context) => {
+  const dir = await temp(context);
+  const store = new UserStore(dir);
+  await store.ensureReady(now);
+  await store.register('Fixture', 'fixture-pass');
+  const file = join(dir, 'users.bin');
+  const valid = await readFile(file);
+  const snapshot = await decodeBinary(valid);
+  for (const ratingSystemVersion of [undefined, 1]) {
+    const outdated = await encodeBinary({ ...snapshot, ratingSystemVersion });
+    await writeFile(file, outdated);
+    await assert.rejects(new UserStore(dir).ensureReady(now), /离线混合重算/);
+    assert.deepEqual(await readFile(file), outdated);
+  }
+  await writeFile(file, valid);
+  await new UserStore(dir).ensureReady(now);
+  assert.deepEqual(await readFile(file), valid);
 });

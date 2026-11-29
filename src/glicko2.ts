@@ -141,6 +141,7 @@ export const ratingUsernameKey = (username: string): string => username.trim().t
 export const settleGlicko2 = (
   result: readonly GameResultEntry[],
   getEligibleRating: (username: string) => GlickoRating | undefined,
+  requireEstablishedOpponent = true,
 ): Map<string, GlickoRating> => {
   const seen = new Set<string>();
   const duplicates = new Set<string>();
@@ -176,7 +177,8 @@ export const settleGlicko2 = (
     const opponents = opponentsFor(member.team);
     if (
       !opponents.length ||
-      (isProvisionalRating(member.ratingDeviation) &&
+      (requireEstablishedOpponent &&
+        isProvisionalRating(member.ratingDeviation) &&
         ![...establishedTeams].some((team) => team !== member.team))
     )
       continue;

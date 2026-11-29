@@ -14,7 +14,7 @@ BOT_TOKEN='你的令牌' pnpm start
 BOT_TOKEN='你的令牌' node bot.cjs --room=abc
 ```
 
-默认连接 `https://roka.oim.moe:444/`，进入 `bot` 房间，**不自动准备**，**从不设置倍速、地图类型或种子**。环境变量 `BOT_SERVER`、`BOT_ROOM` 可覆盖默认值。令牌只读取环境变量，勿提交仓库。
+默认连接 `https://roka.oim.moe/`，进入 `bot` 房间，**不自动准备**，**从不设置倍速、地图类型或种子**。环境变量 `BOT_SERVER`、`BOT_ROOM` 可覆盖默认值。令牌只读取环境变量，勿提交仓库。
 
 管理员 `oimaster` 在当前房间公开聊天中发送：
 
