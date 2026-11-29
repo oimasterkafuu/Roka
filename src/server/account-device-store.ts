@@ -5,13 +5,19 @@ import { SESSION_TTL_MS } from '../auth-store';
 
 const DIGEST = /^[a-f0-9]{64}$/;
 const PAGE_SIZE = 20;
+const STORE_VERSION = 2;
+const EDGE_THRESHOLD = 60;
+const SCORE_CAP = 100;
 const EVIDENCE = {
-  browser: { evidence: 'random-browser-token', confidence: 'high' },
-  session: { evidence: 'random-browser-token', confidence: 'low' },
-  signal: { evidence: 'coarse-signal', confidence: 'low' },
+  browser: { confidence: 'high', weight: 100 },
+  render: { confidence: 'medium-high', weight: 75 },
+  environment: { confidence: 'medium', weight: 45 },
+  session: { confidence: 'low', weight: 15 },
 } as const;
 type Kind = keyof typeof EVIDENCE;
-type EvidenceSummary = { kind: Kind } & (typeof EVIDENCE)[Kind];
+const KINDS = Object.keys(EVIDENCE) as Kind[];
+type Confidence = (typeof EVIDENCE)[Kind]['confidence'];
+type EvidenceSummary = { kind: Kind; confidence: Confidence; weight: number };
 
 interface Seen {
   firstSeenAt: number;
@@ -35,19 +41,19 @@ interface AccountSummary extends Seen {
   evidence: EvidenceSummary[];
 }
 
-interface AssociationEdge {
+interface AssociationEdge extends Seen {
   accounts: [string, string];
-  evidence: 'random-browser-token';
-  confidence: 'high';
-  firstSeenAt: number;
-  lastSeenAt: number;
+  evidence: (EvidenceSummary & Seen)[];
+  confidence: Confidence;
+  score: number;
 }
 
 interface GroupSummary extends Seen {
   id: string;
   accountCount: number;
   deviceCount: number;
-  confidence: 'high' | 'low';
+  confidence: Confidence;
+  score: number;
   evidence: EvidenceSummary[];
 }
 
@@ -60,7 +66,8 @@ interface Group {
 export interface Observation {
   tokenDigest?: string;
   scope?: 'browser' | 'session';
-  signalHash?: string;
+  environmentHash?: string;
+  renderHash?: string;
 }
 
 function isDigest(value: unknown): value is string {
@@ -69,13 +76,26 @@ function isDigest(value: unknown): value is string {
 
 export function parseAccountDeviceObservation(body: unknown): Observation | null {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
-  if (Object.keys(body).some((key) => !['tokenDigest', 'scope', 'signalHash'].includes(key))) return null;
-  const { tokenDigest, scope, signalHash } = body as Record<string, unknown>;
-  if (signalHash !== undefined && !isDigest(signalHash)) return null;
-  if (isDigest(tokenDigest) && (scope === 'browser' || scope === 'session')) {
-    return { tokenDigest, scope, signalHash: signalHash as string | undefined };
+  if (
+    Object.keys(body).some((key) => !['tokenDigest', 'scope', 'environmentHash', 'renderHash'].includes(key))
+  ) {
+    return null;
   }
-  return tokenDigest === undefined && scope === undefined && isDigest(signalHash) ? { signalHash } : null;
+  const { tokenDigest, scope, environmentHash, renderHash } = body as Record<string, unknown>;
+  const result: Observation = {};
+  if (tokenDigest !== undefined || scope !== undefined) {
+    if (!isDigest(tokenDigest) || (scope !== 'browser' && scope !== 'session')) return null;
+    Object.assign(result, { tokenDigest, scope });
+  }
+  if (environmentHash !== undefined) {
+    if (!isDigest(environmentHash)) return null;
+    result.environmentHash = environmentHash;
+  }
+  if (renderHash !== undefined) {
+    if (!isDigest(renderHash)) return null;
+    result.renderHash = renderHash;
+  }
+  return Object.keys(result).length ? result : null;
 }
 
 function normalize(username: string): string {
@@ -149,9 +169,17 @@ function mergeSeen(previous: Seen | undefined, next: Seen): Seen {
 }
 
 function evidence(kinds: Set<Kind>): EvidenceSummary[] {
-  return (Object.keys(EVIDENCE) as Kind[])
-    .filter((kind) => kinds.has(kind))
-    .map((kind) => ({ kind, ...EVIDENCE[kind] }));
+  return KINDS.filter((kind) => kinds.has(kind)).map((kind) => ({ kind, ...EVIDENCE[kind] }));
+}
+
+export function qualifiesForAssociation(score: number): boolean {
+  return score >= EDGE_THRESHOLD;
+}
+
+function confidenceForScore(score: number): Confidence {
+  if (score >= EVIDENCE.browser.weight) return 'high';
+  if (score >= EVIDENCE.render.weight) return 'medium-high';
+  return 'medium';
 }
 
 function pageOf<Item>(items: Item[], page: number) {
@@ -171,21 +199,41 @@ export class AccountDeviceStore {
   constructor(
     dataDir: string,
     private readonly secret: string,
-    private readonly canonicalUsername: (account: string) => string | null,
+    private readonly accountState: (account: string) => { username: string; isolated: boolean } | null,
   ) {
     this.file = path.join(dataDir, 'account-devices.json');
   }
 
-  async ensureReady(): Promise<void> {
+  async ensureReady(warn: (message: string) => void = console.warn): Promise<void> {
     await mkdir(path.dirname(this.file), { recursive: true });
+    let content: string;
     try {
-      this.devices = readDevices(JSON.parse(await readFile(this.file, 'utf8')));
+      content = await readFile(this.file, 'utf8');
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code && (error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        throw error;
-      }
-      this.devices.clear();
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      await this.replaceDevices(new Map());
+      return;
     }
+    let stored: { version?: unknown; devices?: unknown } | null = null;
+    try {
+      stored = JSON.parse(content);
+      if (stored?.version === STORE_VERSION) {
+        if (Object.keys(stored).some((key) => key !== 'version' && key !== 'devices')) {
+          throw new Error('Invalid account device store');
+        }
+        this.devices = readDevices(stored);
+        return;
+      }
+    } catch {
+      stored = null;
+    }
+    if (typeof stored?.version === 'number' && stored.version > STORE_VERSION) {
+      throw new Error('Unsupported account device store version');
+    }
+    const oldVersion =
+      Array.isArray(stored?.devices) && (stored.version === undefined || stored.version === 1);
+    await this.replaceDevices(new Map());
+    warn(oldVersion ? 'Reset obsolete account device observations' : 'Reset malformed account device store');
   }
 
   observe(username: string, sid: string, observation: Observation, now = Date.now()): Promise<void> {
@@ -194,9 +242,10 @@ export class AccountDeviceStore {
     const inputs: [Kind, string][] = [];
     if (observation.tokenDigest && observation.scope)
       inputs.push([observation.scope, observation.tokenDigest]);
-    if (observation.signalHash) inputs.push(['signal', observation.signalHash]);
+    if (observation.environmentHash) inputs.push(['environment', observation.environmentHash]);
+    if (observation.renderHash) inputs.push(['render', observation.renderHash]);
     const write = this.writes.then(async () => {
-      if (!this.canonicalUsername(account)) return;
+      if (!this.accountState(account)) return;
       const updates = new Map<string, DeviceObservation>();
       for (const [kind, input] of inputs) {
         const digest = this.digest(kind, input);
@@ -211,19 +260,26 @@ export class AccountDeviceStore {
         updates.set(digest, { digest, kind, accounts, ...mergeSeen(device, seen) });
       }
       if (!updates.size) return;
-      const next = new Map([...this.devices, ...updates]);
-      const temp = `${this.file}.${randomUUID()}.tmp`;
-      try {
-        await writeFile(temp, JSON.stringify({ devices: [...next.values()] }), { mode: 0o600, flag: 'wx' });
-        await rename(temp, this.file);
-      } catch (error) {
-        await rm(temp, { force: true });
-        throw error;
-      }
-      this.devices = next;
+      await this.replaceDevices(new Map([...this.devices, ...updates]));
     });
     this.writes = write.catch(() => undefined);
     return write;
+  }
+
+  private async replaceDevices(next: Map<string, DeviceObservation>): Promise<void> {
+    const temp = `${this.file}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temp, JSON.stringify({ version: STORE_VERSION, devices: [...next.values()] }), {
+        mode: 0o600,
+        flag: 'wx',
+        flush: true,
+      });
+      await rename(temp, this.file);
+    } catch (error) {
+      await rm(temp, { force: true });
+      throw error;
+    }
+    this.devices = next;
   }
 
   listGroups(page: number) {
@@ -250,21 +306,54 @@ export class AccountDeviceStore {
   private buildGroups(): Group[] {
     const accounts = new Map<string, { username: string; seen: Seen; kinds: Set<Kind> }>();
     const parents = new Map<string, string>();
-    const devices = [...this.devices.values()].map((device) => ({
-      kind: device.kind,
-      entries: device.accounts
-        .filter((entry) => {
-          const previous = accounts.get(entry.account);
-          const username = previous?.username ?? this.canonicalUsername(entry.account);
-          if (!username) return false;
-          const kinds = previous?.kinds ?? new Set<Kind>();
-          kinds.add(device.kind);
-          accounts.set(entry.account, { username, seen: mergeSeen(previous?.seen, entry), kinds });
-          parents.set(entry.account, entry.account);
-          return true;
-        })
-        .sort((left, right) => compareKeys(left.account, right.account)),
-    }));
+    const environments = new Map<string, Map<string, AccountDevice>>();
+    const tokenAccounts: AccountDevice[][] = [];
+    const pairs = new Map<string, { left: string; right: string; matches: Map<Kind, Seen> }>();
+    const combineMatch = (matches: Map<Kind, Seen>, kind: Kind, left: Seen, right: Seen) => {
+      matches.set(
+        kind,
+        mergeSeen(matches.get(kind), {
+          firstSeenAt: Math.max(left.firstSeenAt, right.firstSeenAt),
+          lastSeenAt: Math.max(left.lastSeenAt, right.lastSeenAt),
+          count: Math.min(left.count, right.count),
+        }),
+      );
+    };
+    for (const { kind, digest, accounts: observed } of this.devices.values()) {
+      const entries = observed.filter((entry) => {
+        const previous = accounts.get(entry.account);
+        const state = previous ?? this.accountState(entry.account);
+        if (!state || ('isolated' in state && state.isolated)) return false;
+        const kinds = previous?.kinds ?? new Set<Kind>();
+        kinds.add(kind);
+        accounts.set(entry.account, {
+          username: state.username,
+          seen: mergeSeen(previous?.seen, entry),
+          kinds,
+        });
+        parents.set(entry.account, entry.account);
+        return true;
+      });
+      if (kind === 'environment') {
+        for (const entry of entries) {
+          const indexed = environments.get(entry.account) ?? new Map<string, AccountDevice>();
+          indexed.set(digest, entry);
+          environments.set(entry.account, indexed);
+        }
+        continue;
+      }
+      if (kind === 'browser' || kind === 'session') tokenAccounts.push(entries);
+      entries.sort((left, right) => compareKeys(left.account, right.account));
+      for (const [index, left] of entries.entries()) {
+        for (let peer = index + 1; peer < entries.length; peer += 1) {
+          const right = entries[peer];
+          const key = `${left.account}:${right.account}`;
+          const pair = pairs.get(key) ?? { left: left.account, right: right.account, matches: new Map() };
+          combineMatch(pair.matches, kind, left, right);
+          pairs.set(key, pair);
+        }
+      }
+    }
     const root = (key: string): string => {
       let current = key;
       while (current !== parents.get(current)) {
@@ -274,69 +363,100 @@ export class AccountDeviceStore {
       }
       return current;
     };
-    for (const { kind, entries } of devices) {
-      if (kind !== 'browser' || entries.length < 2) continue;
-      for (const entry of entries.slice(1)) {
-        const left = root(entries[0].account);
-        const right = root(entry.account);
-        if (left !== right) {
-          if (left < right) parents.set(right, left);
-          else parents.set(left, right);
+    const qualified: { anchor: string; edge: AssociationEdge }[] = [];
+    const linked = new Set<string>();
+    for (const { left, right, matches } of pairs.values()) {
+      const leftEnvironment = environments.get(left);
+      const rightEnvironment = environments.get(right);
+      if (leftEnvironment && rightEnvironment) {
+        for (const [digest, entry] of leftEnvironment) {
+          const peer = rightEnvironment.get(digest);
+          if (peer) combineMatch(matches, 'environment', entry, peer);
         }
       }
+      const matched = evidence(new Set(matches.keys())).map((item) => ({
+        ...item,
+        ...matches.get(item.kind),
+      }));
+      const score = Math.min(
+        SCORE_CAP,
+        matched.reduce((sum, item) => sum + item.weight, 0),
+      );
+      if (!qualifiesForAssociation(score)) continue;
+      const leftRoot = root(left);
+      const rightRoot = root(right);
+      if (leftRoot < rightRoot) parents.set(rightRoot, leftRoot);
+      if (rightRoot < leftRoot) parents.set(leftRoot, rightRoot);
+      linked.add(left);
+      linked.add(right);
+      qualified.push({
+        anchor: left,
+        edge: {
+          accounts: [accounts.get(left).username, accounts.get(right).username],
+          score,
+          confidence: confidenceForScore(score),
+          evidence: matched,
+          ...matched.reduce<Seen>((seen, item) => mergeSeen(seen, item), undefined),
+        },
+      });
     }
 
     const groups = new Map<string, Group>();
     const groupKinds = new Map<string, Set<Kind>>();
-    for (const key of [...accounts.keys()].sort(compareKeys)) {
+    for (const key of [...linked].sort(compareKeys)) {
       const id = root(key);
       const { username, seen, kinds } = accounts.get(key);
       const group = groups.get(id) ?? {
-        summary: { id, accountCount: 0, deviceCount: 0, confidence: 'low', evidence: [], ...seen, count: 0 },
+        summary: {
+          id,
+          accountCount: 0,
+          deviceCount: 0,
+          confidence: 'high',
+          score: SCORE_CAP,
+          evidence: [],
+          ...seen,
+          count: 0,
+        },
         accounts: [],
         edges: [],
       };
       group.accounts.push({ username, evidence: evidence(kinds), ...seen });
       Object.assign(group.summary, mergeSeen(group.summary, seen), { accountCount: group.accounts.length });
       groups.set(id, group);
-      const combined = groupKinds.get(id) ?? new Set<Kind>();
-      for (const kind of kinds) combined.add(kind);
-      groupKinds.set(id, combined);
     }
 
-    for (const { kind, entries } of devices) {
-      if (kind === 'signal' || !entries.length) continue;
-      for (const id of new Set(entries.map((entry) => root(entry.account)))) {
+    for (const entries of tokenAccounts) {
+      for (const id of new Set(
+        entries.filter((entry) => linked.has(entry.account)).map((entry) => root(entry.account)),
+      )) {
         groups.get(id).summary.deviceCount += 1;
       }
-      if (kind !== 'browser' || entries.length < 2) continue;
-      const [anchor, ...peers] = entries;
-      const group = groups.get(root(anchor.account));
-      for (const peer of peers) {
-        group.edges.push({
-          accounts: [accounts.get(anchor.account).username, accounts.get(peer.account).username],
-          ...EVIDENCE.browser,
-          firstSeenAt: Math.max(anchor.firstSeenAt, peer.firstSeenAt),
-          lastSeenAt: Math.max(anchor.lastSeenAt, peer.lastSeenAt),
-        });
-      }
+    }
+    for (const { anchor, edge } of qualified) {
+      const id = root(anchor);
+      const group = groups.get(id);
+      group.edges.push(edge);
+      group.summary.score = Math.min(group.summary.score, edge.score);
+      const kinds = groupKinds.get(id) ?? new Set<Kind>();
+      for (const { kind } of edge.evidence) kinds.add(kind);
+      groupKinds.set(id, kinds);
     }
 
     for (const { summary, edges } of groups.values()) {
       summary.evidence = evidence(groupKinds.get(summary.id));
-      if (edges.length) summary.confidence = 'high';
+      summary.confidence = confidenceForScore(summary.score);
       edges.sort(
         (left, right) =>
           compareKeys(normalize(left.accounts[0]), normalize(right.accounts[0])) ||
-          compareKeys(normalize(left.accounts[1]), normalize(right.accounts[1])) ||
-          left.firstSeenAt - right.firstSeenAt ||
-          left.lastSeenAt - right.lastSeenAt,
+          compareKeys(normalize(left.accounts[1]), normalize(right.accounts[1])),
       );
     }
-    return [...groups.values()].sort(
-      (left, right) =>
-        right.summary.accountCount - left.summary.accountCount ||
-        compareKeys(left.summary.id, right.summary.id),
-    );
+    return [...groups.values()]
+      .filter(({ summary }) => summary.accountCount >= 2)
+      .sort(
+        (left, right) =>
+          right.summary.accountCount - left.summary.accountCount ||
+          compareKeys(left.summary.id, right.summary.id),
+      );
   }
 }

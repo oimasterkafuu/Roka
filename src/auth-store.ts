@@ -118,6 +118,8 @@ export interface StoredUser {
   username: string;
   passwordSalt: string;
   passwordHash: string;
+  accountAssociationIsolatedAt?: number;
+  accountAssociationIsolationReason?: 'password-changed';
   /** Legacy single sid, consumed on load. New writes use sessions. */
   sessionId?: string | null;
   sessions?: UserSession[];
@@ -558,6 +560,14 @@ const toStoredUser = (value: unknown): StoredUser | null => {
     username,
     passwordSalt,
     passwordHash,
+    accountAssociationIsolatedAt:
+      typeof value.accountAssociationIsolatedAt === 'number' &&
+      Number.isSafeInteger(value.accountAssociationIsolatedAt) &&
+      value.accountAssociationIsolatedAt >= 0
+        ? value.accountAssociationIsolatedAt
+        : undefined,
+    accountAssociationIsolationReason:
+      value.accountAssociationIsolationReason === 'password-changed' ? 'password-changed' : undefined,
     sessionId: typeof sessionId === 'string' ? sessionId : undefined,
     sessions,
     createdAt,
@@ -1001,6 +1011,8 @@ export class UserStore {
         passwordSalt,
         passwordHash: this.hashPassword(newPassword, passwordSalt),
         sessions: [currentSession],
+        accountAssociationIsolatedAt: now,
+        accountAssociationIsolationReason: 'password-changed' as const,
         updatedAt: now,
       };
       await this.writer.write(
@@ -1009,10 +1021,7 @@ export class UserStore {
             entry === user ? { ...entry, ...changes, updatedAt: Math.max(entry.updatedAt, now) } : entry,
           ),
         () => {
-          user.passwordSalt = changes.passwordSalt;
-          user.passwordHash = changes.passwordHash;
-          user.sessions = changes.sessions;
-          user.updatedAt = Math.max(user.updatedAt, changes.updatedAt);
+          Object.assign(user, changes, { updatedAt: Math.max(user.updatedAt, changes.updatedAt) });
         },
       );
 
@@ -1579,6 +1588,13 @@ export class UserStore {
    */
   resolveUsername(usernameInput: string): string | null {
     return this.usersByKey.get(this.normalize(usernameInput))?.username ?? null;
+  }
+
+  getAccountAssociationState(usernameInput: string): { username: string; isolated: boolean } | null {
+    const user = this.usersByKey.get(this.normalize(usernameInput));
+    return user
+      ? { username: user.username, isolated: user.accountAssociationIsolatedAt !== undefined }
+      : null;
   }
 
   /**

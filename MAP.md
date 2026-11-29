@@ -543,10 +543,10 @@ Anti-Human 迷宫决策：`bot/cutoff.cjs` 共享走廊威胁预算，`bot/front
 
 ### 账号设备关联
 
-- `views/index.pug → static/index.html` 与 `static/account-device.js`：首页认证成功后上报浏览器随机令牌摘要和可选粗略信号摘要。存储不可用时使用临时会话令牌。
-- `src/server/account-device-store.ts`：在 Roka 数据目录原子写入 `account-devices.json`，按认证会话及证据去重，使用可重建的高置信账号设备边计算分组。管理员详情按浏览器设备生成关联边。临时会话和粗略信号保留为弱证据。
-- `src/server.ts`：认证观察入口 `/api/account-device/observe`，管理员分页接口 `/api/admin/account-associations` 和 `/api/admin/account-associations/:id`。公开 DTO 不承载关联数据。
-- `views/admin.pug → static/admin.html` 与 `static/admin.js`、`static/styles/admin.css`：小号管理分页列表和可展开的账号详情。`scripts/test-account-device*.mjs` 覆盖存储、服务端权限与浏览器行为，由 `pnpm run test:account-device` 运行。
+- `views/index.pug → static/index.html` 与 `static/account-device.js`：认证后的首页上报随机令牌、环境和可选渲染摘要。浏览器缓存同页特征计算，持久存储不可用时使用临时会话令牌。
+- `src/server/account-device-store.ts`：原子写入 `account-devices.json` 版本 2，首次升级清空旧观察。按认证会话和证据摘要去重，查询时从达标的账号对重算分组和证据明细。隔离账号不参与建边，单账号不返回。
+- `src/auth-store.ts`：修改密码在同一次写盘中更新密码哈希、撤销会话并写入隔离标记。`src/server.ts` 将账号状态注入关联存储，注册认证观察入口 `/api/account-device/observe` 和管理员分页接口 `/api/admin/account-associations`、`/api/admin/account-associations/:id`。公开 DTO 不承载关联数据。
+- `views/admin.pug → static/admin.html` 与 `static/admin.js`、`static/styles/admin.css`：小号管理分页列表，详情分别分页展示账号和关联边。`scripts/test-account-device*.mjs` 与 `scripts/test-account-password-change.mjs` 覆盖重置、权限、浏览器上报和隔离。
 
 ### 聊天审计与反广告（issue #134）
 
