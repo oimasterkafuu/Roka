@@ -68,6 +68,8 @@ export interface LobbyPlayer {
   serverBotAllowFog?: boolean;
   /** 托管 Bot 当前的多线争锋许可：false 的房间禁止开启多线争锋（change_game_conf 校验）。 */
   serverBotAllowMultiLine?: boolean;
+  serverBotAllowSimple?: boolean;
+  serverBotSimpleDeltaRating?: number;
   /** 任意 Bot 成员（第三方 bot 令牌或服务端托管）：未允许时禁用迷雾远征。 */
   bot?: boolean;
 }

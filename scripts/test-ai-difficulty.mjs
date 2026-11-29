@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { GameEngine } from '../dist/game-engine.js';
 import { ReplayStore } from '../dist/replay-store.js';
 import {decodeRpl} from '../dist/rpl.js';
-import { LobbyService, SIMPLE_AI_RATING_PENALTY } from '../dist/server/lobby-service.js';
+import { LobbyService } from '../dist/server/lobby-service.js';
 
 const players = ['human', 'hosted', 'third_party'];
 const config = {
@@ -153,7 +153,48 @@ test('recorded RKL1 reconstruct the simple match board at every tick', async () 
   }
 });
 
-test('Elo uses only the hosted seat discount and floors only its effective Rating', async () => {
+test('room eligibility uses display Rating and a strict host exception', ({ mock }) => {
+  const ratings = { host: 1000, below: 999, equal: 1000, high: 1100, low: 799, cutoff: 800, bot: 1200 };
+  const getDisplayRating = mock.fn((uid) => ({ rating: ratings[uid.toLowerCase()] }));
+  const lobby = new LobbyService(null, { getDisplayRating });
+  const player = (uid, team = 1) => ({ uid, sid: uid, team });
+  const host = player('host');
+  const bot = { ...player('bot'), serverBot: true, serverBotAllowSimple: true, serverBotSimpleDeltaRating: 400 };
+  const validate = (members, requester = host, difficulty = 'simple') =>
+    lobby.validateAiDifficultyChange(members, requester, difficulty);
+  const denied = (members, requester) => assert.match(validate(members, requester), /Rating/);
+
+  assert.match(validate([host]), /不支持简单模式/);
+  assert.match(validate([host, { ...bot, serverBotAllowSimple: false }]), /不支持简单模式/);
+  assert.match(validate([host, { ...bot, serverBotSimpleDeltaRating: 1.5 }]), /不支持简单模式/);
+  assert.equal(validate([host, bot], host, 'normal'), undefined);
+  const below = player('below');
+  const low = player('low');
+  assert.equal(validate([host, below, bot], below), undefined);
+  for (const uid of ['equal', 'high']) {
+    const member = player(uid);
+    denied([host, member, low, bot], member);
+    denied([member, bot], member);
+    assert.equal(validate([member, low, bot], member), undefined);
+  }
+  assert.equal(validate([host, bot, { ...low, bot: true }]), undefined);
+  denied([host, bot, player('cutoff')]);
+  denied([host, bot, player('low', 0)]);
+  getDisplayRating.mock.resetCalls();
+  denied([host, bot, player('HOST'), player('BOT')]);
+  assert.deepEqual(getDisplayRating.mock.calls.map((call) => call.arguments[0]), ['bot', 'host']);
+  const hostedRequester = { ...bot, serverBotSimpleDeltaRating: 0 };
+  denied([hostedRequester, low], hostedRequester);
+
+  const otherBot = { ...bot, uid: 'low' };
+  assert.match(validate([host, bot, otherBot]), /不支持简单模式/);
+  ratings.low = 1200;
+  assert.match(validate([host, bot, { ...otherBot, serverBotAllowSimple: false }]), /不支持简单模式/);
+  assert.match(validate([host, bot, { ...otherBot, serverBotSimpleDeltaRating: 401 }]), /不支持简单模式/);
+  assert.equal(validate([host, below, bot, otherBot], below), undefined);
+});
+
+test('Elo uses the configured discount for hosted seats and floors their effective Rating', async () => {
   const result = [
     { uid: 'human', team: 1, rank: 1 },
     { uid: 'hosted', team: 2, rank: 2, server_bot: true },
@@ -168,8 +209,8 @@ test('Elo uses only the hosted seat discount and floors only its effective Ratin
     applyPointsUpdates: async () => {},
     applyRatingUpdates: async (items) => updates.push(...items),
   });
-  const check = async (difficulty, effective, entries = result) => {
-    await lobby.applyGameResult(entries, undefined, difficulty);
+  const check = async (delta, effective, entries = result) => {
+    await lobby.applyGameResult(entries, undefined, delta);
     const expected = 1 / (1 + 10 ** ((1200 - effective) / 400));
     assert.ok(Math.abs(updates[0].delta - 128 * expected) < 1e-9);
     assert.ok(Math.abs(updates[1].delta + 128 * expected) < 1e-9);
@@ -179,16 +220,17 @@ test('Elo uses only the hosted seat discount and floors only its effective Ratin
     );
     updates.length = 0;
   };
-  assert.equal(SIMPLE_AI_RATING_PENALTY, 400);
-  await check('normal', 1200);
-  await check('simple', 1200 - SIMPLE_AI_RATING_PENALTY);
+  const delta = 275;
+  await check(undefined, 1200);
+  await check(0, 1200);
+  await check(delta, 1200 - delta);
   assert.equal(ratings.get('hosted'), 1200);
-  ratings.set('hosted', SIMPLE_AI_RATING_PENALTY + 1);
-  await check('simple', 1);
-  ratings.set('hosted', SIMPLE_AI_RATING_PENALTY);
-  await check('simple', 0);
+  ratings.set('hosted', delta + 1);
+  await check(delta, 1);
+  ratings.set('hosted', delta);
+  await check(delta, 0);
   ratings.set('hosted', 50);
-  await check('simple', 0);
-  await check('normal', 50);
-  await check('simple', 50, [result[0], { uid: 'hosted', team: 2, rank: 2 }]);
+  await check(delta, 0);
+  await check(undefined, 50);
+  await check(delta, 50, [result[0], { uid: 'hosted', team: 2, rank: 2 }]);
 });

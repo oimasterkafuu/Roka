@@ -20,7 +20,7 @@ Roka 是一个实时方格领土战争游戏，玩法类似 generals.io。玩家
 - 对局回放观看、下载、本地上传，以及按用户和日期查询历史回放。
 - GitHub 绑定与 Star 金色前半名；关于页公开展示贡献者和全部 Star 支持者。
 - 可独立运行或由服务端托管的策略 Bot，协议说明见 `/develop/bot`。
-- 含官方托管 Bot 的房间可选择「正常」或「简单」AI 难度。
+- 官方托管 Bot 可授权所在房间使用「简单」AI 难度。
 - 首次访问介绍片、静态资源 CDN 与故障回源。
 
 ## 峡谷回廊
@@ -187,9 +187,11 @@ pnpm run test:mega-random
 
 ### AI 难度
 
-含官方托管 Bot 的房间中，房主可在开局前更改 `ai_difficulty`：`normal`（正常，默认）或 `simple`（简单）。所有托管模板均适用；房间重置后回到正常。简单模式只让官方托管席位的皇冠由每 Tick +1 改为偶数 Tick +1。普通地块的第 26–50 Tick 爆发、指挥所、人类和第三方 Bot 均不受影响。
+超级管理员可在「策略 Bot」的启动表单和运行列表中配置 `allowSimple`（允许简单模式）与 `simpleDeltaRating`（结算扣减）。`POST /api/admin/bots/start` 和 `POST /api/admin/bots/config` 均要求传入布尔值 `allowSimple` 与 `0`～`4000`（含）的整数 `simpleDeltaRating`。两项随 Bot 配置一起原子保存和恢复，缺少任一字段的旧记录按 `false` 和 `0` 恢复。
 
-每局按照开局时确定的难度和托管席位结算。简单局的 Elo 期望值使用官方托管 Bot 的有效 Rating「原始分减 400、最低 0」；档案只结算比赛本身的分差，排行榜不展示这个临时扣减。开局、重连和观战的 `init_map` 与原始 `RKL1` 回放都记录难度和托管席位（从 1 开始，对应 `player_ids`／`player_names` 的顺序）。构建后运行 `pnpm run test:ai-difficulty` 可验证引擎、房间、回放和 Rating；也可用 `pnpm run test:ai-difficulty-room` 单独验证房间流程。
+开局前，有官方托管 Bot 且已授权的房间可以请求 `ai_difficulty: 'simple'`。服务端使用公开 Rating 校验，严格低于 `Bot 公开 Rating − 扣减 / 2` 的请求者可以开启，达到或超过门槛的请求者默认被拒绝。此时只有当前房主可适用例外，且服务端须确认房内另有参赛用户（`team !== 0`，排除请求者和托管 Bot）的公开 Rating 严格低于 `Bot 公开 Rating − 扣减`。异常出现多个托管 Bot 时，须全部授权且公开 Rating 和扣减均一致。房主可切回 `normal`（默认），撤销许可或房间重置也会将待开局难度恢复为正常。
+
+简单模式下，官方托管席位的皇冠只在偶数 Tick 产兵。开局时冻结该局的扣减，结算时用 `max(0, Bot 原始 Rating − 扣减)` 作为该席位的 Elo 有效分。账号档案只计入对局产生的分差。`init_map` 和 `RKL1` 继续记录难度与托管席位（从 1 开始，对应 `player_ids`／`player_names` 的顺序），供对局显示与回放重建。构建后运行 `pnpm run test:ai-difficulty` 验证引擎、房间、回放和 Rating，运行 `pnpm run test:server-bot-config` 验证管理页、API 和配置恢复。
 
 ### 迷雾与回放
 

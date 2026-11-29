@@ -120,6 +120,7 @@ test(
     await store.ensureReady();
     await store.register(ADMIN, 'local-replay-pass');
     await store.register(BOT, 'local-replay-pass');
+    await store.applyRatingUpdates([{ username: BOT, delta: 0 }]);
     const adminSid = await store.rotateSession(ADMIN);
     const adminToken = jwt.sign({ sub: ADMIN, sid: adminSid }, SECRET, { expiresIn: '1h' });
     const port = await findPort();
@@ -173,6 +174,8 @@ test(
           allowTeam: false,
           allowFog: false,
           allowMultiLine: false,
+          allowSimple: true,
+          simpleDeltaRating: 200,
         });
         assert.equal(started.response.status, 200, started.text);
         assert.equal(started.data.bot.template, 'simple-strategy-bot');

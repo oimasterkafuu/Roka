@@ -1151,7 +1151,10 @@ socket.on('room_update', function (data) {
   setTabGroupReadonly('tabs-map-size', roomRunning || !isHost);
   setTabGroupReadonly('tabs-team-mode', roomRunning || !isHost || hasServerBotForbiddingTeam);
   setTabGroupReadonly('tabs-fog-mode', roomRunning || !isHost || hasBotForbiddingFog);
-  setTabGroupReadonly('tabs-ai-difficulty', roomRunning || !isHost || !hasServerBot);
+  setTabGroupReadonly('tabs-ai-difficulty', roomRunning || !hasServerBot);
+  $('#tabs-ai-difficulty .inline-button')
+    .first()
+    .toggleClass('readonly', roomRunning || !isHost);
   setTabGroupReadonly('tabs-multi-line-mode', roomRunning || !isHost || hasBotForbiddingMultiLine);
   $('#team-mode-bot-hint').css('display', hasServerBotForbiddingTeam ? '' : 'none');
   $('#fog-mode-bot-hint').css('display', hasBotForbiddingFog ? '' : 'none');
@@ -1355,12 +1358,17 @@ $(document).ready(function () {
       });
     }
   });
-  $('#tabs-ai-difficulty').each(function () {
-    for (var i = 1; i < this.children.length; i++) {
-      initTab(this, this.children[i], function () {
-        updateConfPatch({ ai_difficulty: getAiDifficultyCode() });
-      });
-    }
+  $('#tabs-ai-difficulty .inline-button').each(function () {
+    var $tab = $(this);
+    initTab(
+      this.parentElement,
+      this,
+      function (value) {
+        if ($tab.hasClass('readonly')) return;
+        updateConfPatch({ ai_difficulty: value === '简单' ? 'simple' : 'normal' });
+      },
+      false,
+    );
   });
   $('#tabs-multi-line-mode').each(function () {
     for (var i = 1; i < this.children.length; i++) {

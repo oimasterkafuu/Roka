@@ -328,6 +328,8 @@ async function main() {
     template: 'simple-strategy-bot',
     allowTeam: false,
     allowFog: false,
+    allowSimple: false,
+    simpleDeltaRating: 0,
   });
   if (started.status !== 200 || !started.data?.bot?.id) {
     return finish(1, `启动 bot 失败：HTTP ${started.status} ${JSON.stringify(started.data)}`);
@@ -369,6 +371,8 @@ async function main() {
     template: 'anti-human-bot',
     allowTeam: true,
     allowFog: true,
+    allowSimple: false,
+    simpleDeltaRating: 0,
   });
   if (antiStarted.status !== 200 || !antiStarted.data?.bot?.id) {
     return finish(
@@ -394,6 +398,8 @@ async function main() {
     room: ANTI_ROOM,
     template: 'anti-human-bot',
     allowTeam: false,
+    allowSimple: false,
+    simpleDeltaRating: 0,
   });
   if (antiDup.status !== 409) {
     return finish(1, `anti-human 校验失败：同一房间启动第二个 bot 返回 ${antiDup.status}（期望 409）`);
@@ -405,6 +411,8 @@ async function main() {
     room: 'othertplroom',
     template: 'random-patch-bot',
     allowTeam: false,
+    allowSimple: false,
+    simpleDeltaRating: 0,
   });
   if (badTpl.status !== 400) {
     return finish(1, `anti-human 校验失败：不可托管模板启动返回 ${badTpl.status}（期望 400）`);
@@ -589,6 +597,8 @@ async function main() {
     template: 'simple-strategy-bot',
     allowTeam: false,
     allowFog: false,
+    allowSimple: false,
+    simpleDeltaRating: 0,
   });
   if (started2.status !== 200 || !started2.data?.bot?.id) {
     return finish(1, `组队禁止校验失败：启动第二个 bot 出错（HTTP ${started2.status}）`);

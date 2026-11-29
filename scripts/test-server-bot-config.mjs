@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { chromium } from 'playwright';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(path.join(rootDir, 'package.json'));
@@ -99,6 +100,7 @@ async function prepareUsers() {
   for (const username of [adminUser, normalUser, 'yuelan', 'bot2_0', ...Object.values(hostUsers)]) {
     await store.register(username, 'config-test-pass');
   }
+  await store.applyRatingUpdates([{ username: 'yuelan', delta: 0 }]);
   const tokens = {};
   for (const username of [adminUser, normalUser, ...Object.values(hostUsers)]) {
     const sid = await store.rotateSession(username);
@@ -204,6 +206,8 @@ async function startBot(username, room, template) {
     allowTeam: false,
     allowFog: false,
     allowMultiLine: false,
+    allowSimple: false,
+    simpleDeltaRating: 0,
   });
   assert.equal(result.status, 200, JSON.stringify(result.data));
   const joined = waitRoomUpdate(
@@ -226,13 +230,67 @@ async function startBot(username, room, template) {
   return result.data.bot;
 }
 
-async function updateBot(id, allowTeam, allowFog, allowMultiLine) {
+async function updateBot(
+  id,
+  allowTeam,
+  allowFog,
+  allowMultiLine,
+  allowSimple = false,
+  simpleDeltaRating = 0,
+) {
   return api(adminToken, 'POST', '/api/admin/bots/config', {
     id,
     allowTeam,
     allowFog,
     allowMultiLine,
+    allowSimple,
+    simpleDeltaRating,
   });
+}
+
+async function checkBotPanel(bot) {
+  const browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] });
+  try {
+    const context = await browser.newContext();
+    await context.addCookies([{ name: 'auth_token', value: adminToken, url: baseUrl }]);
+    const page = await context.newPage();
+    await page.goto(`${baseUrl}/admin#bots`);
+    const startAllowance = page.getByLabel('允许简单模式', { exact: true });
+    const startDelta = page.getByLabel('简单模式 Rating 扣减', { exact: true });
+    await startDelta.waitFor();
+    assert.equal(await startAllowance.isChecked(), false);
+    assert.equal(await startDelta.inputValue(), '0');
+    await page.locator('#bot-username').fill(normalUser);
+    await page.locator('#bot-room').fill('simple-ui');
+    await page.locator('#bot-template option[value="simple-strategy-bot"]').waitFor({ state: 'attached' });
+    await page.locator('#bot-template').selectOption('simple-strategy-bot');
+    await startAllowance.check();
+    await startDelta.fill('4000');
+    await page.getByRole('button', { name: '启动', exact: true }).click();
+    const newBotDelta = page.getByLabel(`${normalUser} 简单模式 Rating 扣减`, { exact: true });
+    await newBotDelta.waitFor();
+    assert.equal(await newBotDelta.inputValue(), '4000');
+    assert.equal(await page.getByLabel(`${normalUser} 允许简单模式`, { exact: true }).isChecked(), true);
+    const newBot = await getBot(normalUser);
+    assert.equal(newBot.simpleDeltaRating, 4000);
+    assert.equal((await api(adminToken, 'POST', '/api/admin/bots/stop', { id: newBot.id })).status, 200);
+
+    const rowDelta = page.getByLabel(`${bot.username} 简单模式 Rating 扣减`, { exact: true });
+    const rowAllowance = page.getByLabel(`${bot.username} 允许简单模式`, { exact: true });
+    assert.equal(await rowAllowance.isChecked(), false);
+    assert.equal(await rowDelta.inputValue(), '0');
+    await rowAllowance.check();
+    await rowDelta.fill('321');
+    const saved = page.waitForResponse((response) => response.url().endsWith('/api/admin/bots/config'));
+    await rowDelta.locator('xpath=ancestor::tr').getByRole('button', { name: '保存配置' }).click();
+    assert.equal((await saved).status(), 200);
+    await page.reload();
+    await rowDelta.waitFor();
+    assert.equal(await rowAllowance.isChecked(), true);
+    assert.equal(await rowDelta.inputValue(), '321');
+  } finally {
+    await browser.close();
+  }
 }
 
 async function getBot(username) {
@@ -268,7 +326,7 @@ async function main() {
   });
   assert.equal(forbidden.status, 403, 'config API must require super admin');
 
-  await connectHost(yuelanRoom, tokens[hostUsers[yuelanRoom]]);
+  const yuelanHost = await connectHost(yuelanRoom, tokens[hostUsers[yuelanRoom]]);
   await connectHost(bot2Room, tokens[hostUsers[bot2Room]]);
   await setSwitches(yuelanRoom, true);
   await setSwitches(bot2Room, true);
@@ -286,14 +344,49 @@ async function main() {
     { id: yuelan.id, allowTeam: true, allowFog: true, allowMultiLine: null },
   ];
   for (const payload of invalidPayloads) {
-    const rejected = await api(adminToken, 'POST', '/api/admin/bots/config', payload);
+    const rejected = await api(adminToken, 'POST', '/api/admin/bots/config', {
+      allowSimple: false,
+      simpleDeltaRating: 0,
+      ...payload,
+    });
     assert.equal(rejected.status, 400, `non-boolean config must fail: ${JSON.stringify(payload)}`);
   }
+  for (const invalid of [
+    { allowSimple: undefined },
+    { allowSimple: null },
+    { allowSimple: 'true' },
+    { allowSimple: 1 },
+    ...[undefined, null, '0', -1, 0.5, 4001, true].map((simpleDeltaRating) => ({ simpleDeltaRating })),
+  ]) {
+    const config = {
+      allowTeam: true,
+      allowFog: true,
+      allowMultiLine: true,
+      allowSimple: true,
+      simpleDeltaRating: 0,
+    };
+    for (const [endpoint, fields] of [
+      ['start', { username: normalUser, room: 'bad-config', template: 'simple-strategy-bot' }],
+      ['config', { id: yuelan.id }],
+    ]) {
+      const rejected = await api(adminToken, 'POST', `/api/admin/bots/${endpoint}`, {
+        ...config,
+        ...fields,
+        ...invalid,
+      });
+      assert.equal(rejected.status, 400);
+      assert.match(rejected.data.error, /simpleDeltaRating/);
+    }
+  }
+  assert.equal(await getBot(normalUser), undefined);
+  assert.equal((await getBot('yuelan')).allowSimple, false);
+  assert.equal((await getBot('yuelan')).simpleDeltaRating, 0);
+  await checkBotPanel(yuelan);
   const missing = await updateBot('missing', true, true, true);
   assert.equal(missing.status, 404);
   assert.equal((await getBot('yuelan')).allowMultiLine, false, 'invalid edits must not change config');
 
-  const enabled = await updateBot(yuelan.id, true, true, true);
+  const enabled = await updateBot(yuelan.id, true, true, true, true, 321);
   assert.equal(enabled.status, 200, JSON.stringify(enabled.data));
   assert.equal(enabled.data.bot.id, yuelan.id, 'edit must not replace the bot');
   assert.equal(enabled.data.bot.startedAt, yuelan.startedAt, 'edit must not restart the bot');
@@ -313,20 +406,35 @@ async function main() {
   await unlocked;
   assert.equal(latestRooms.get(yuelanRoom).multi_line, false, 'unlock must not force multi_line on');
   await setSwitches(yuelanRoom, true);
+  const simple = waitRoomUpdate(yuelanRoom, (data) => data.ai_difficulty === 'simple', 'simple mode');
+  yuelanHost.emit('change_game_conf', { ai_difficulty: 'simple' });
+  await simple;
 
   const disabled = await updateBot(yuelan.id, false, false, false);
   assert.equal(disabled.status, 200, JSON.stringify(disabled.data));
   const locked = waitRoomUpdate(
     yuelanRoom,
-    (data) => data.allow_team === false && data.fog_mode === 'visible' && data.multi_line === false,
+    (data) =>
+      data.allow_team === false &&
+      data.fog_mode === 'visible' &&
+      data.multi_line === false &&
+      data.ai_difficulty === 'normal',
     'yuelan locks close room switches',
   );
   await locked;
   await assertSwitchesRejected(yuelanRoom);
 
-  assert.equal((await updateBot(yuelan.id, true, true, true)).status, 200);
+  assert.equal((await updateBot(yuelan.id, true, true, true, true, 333)).status, 200);
   await setSwitches(yuelanRoom, true);
+  const simpleBeforeFailure = waitRoomUpdate(
+    yuelanRoom,
+    (data) => data.ai_difficulty === 'simple',
+    'simple mode before failed write',
+  );
+  yuelanHost.emit('change_game_conf', { ai_difficulty: 'simple' });
+  await simpleBeforeFailure;
   const stateFile = path.join(dataDir, 'server-bots.json');
+  const stateBeforeFailure = fs.readFileSync(stateFile, 'utf8');
   const backupFile = `${stateFile}.test-backup`;
   fs.renameSync(stateFile, backupFile);
   fs.mkdirSync(stateFile);
@@ -344,7 +452,11 @@ async function main() {
   assert.equal(survivingYuelan.allowTeam, true);
   assert.equal(survivingYuelan.allowFog, true);
   assert.equal(survivingYuelan.allowMultiLine, true);
+  assert.equal(survivingYuelan.allowSimple, true);
+  assert.equal(survivingYuelan.simpleDeltaRating, 333);
+  assert.equal(fs.readFileSync(stateFile, 'utf8'), stateBeforeFailure);
   assert.equal(latestRooms.get(yuelanRoom).multi_line, true, 'failed edit must not change room config');
+  assert.equal(latestRooms.get(yuelanRoom).ai_difficulty, 'simple');
 
   const saved = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
   assert.equal(saved.length, 2);
@@ -357,12 +469,17 @@ async function main() {
       allowTeam: true,
       allowFog: true,
       allowMultiLine: true,
+      allowSimple: true,
+      simpleDeltaRating: 333,
     },
   );
   assert.equal(saved.find((item) => item.username === 'bot2_0').allowMultiLine, false);
 
   await stopServer();
-  saved.find((item) => item.username === 'bot2_0').template = 'bot-2.0';
+  const oldBot = saved.find((item) => item.username === 'bot2_0');
+  oldBot.template = 'bot-2.0';
+  delete oldBot.allowSimple;
+  delete oldBot.simpleDeltaRating;
   fs.writeFileSync(stateFile, JSON.stringify(saved));
   for (const socket of sockets) socket.disconnect();
   sockets.clear();
@@ -385,13 +502,24 @@ async function main() {
   assert.equal(restoredYuelan.allowTeam, true);
   assert.equal(restoredYuelan.allowFog, true);
   assert.equal(restoredYuelan.allowMultiLine, true, 'edited multi_line permission must survive restart');
+  assert.equal(restoredYuelan.allowSimple, true);
+  assert.equal(restoredYuelan.simpleDeltaRating, 333);
   assert.equal(restoredBot2.allowTeam, false);
   assert.equal(restoredBot2.allowFog, false);
   assert.equal(restoredBot2.allowMultiLine, false, 'bot2_0 must remain disallowed after restart');
+  assert.equal(restoredBot2.allowSimple, false);
+  assert.equal(restoredBot2.simpleDeltaRating, 0);
 
-  await connectHost(yuelanRoom, tokens[hostUsers[yuelanRoom]]);
+  const restoredHost = await connectHost(yuelanRoom, tokens[hostUsers[yuelanRoom]]);
   await connectHost(bot2Room, tokens[hostUsers[bot2Room]]);
   await setSwitches(yuelanRoom, true);
+  const restoredSimple = waitRoomUpdate(
+    yuelanRoom,
+    (data) => data.ai_difficulty === 'simple',
+    'restored simple mode',
+  );
+  restoredHost.emit('change_game_conf', { ai_difficulty: 'simple' });
+  await restoredSimple;
   await assertSwitchesRejected(bot2Room);
 
   for (const bot of [restoredYuelan, restoredBot2]) {
