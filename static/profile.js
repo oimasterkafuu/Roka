@@ -5,6 +5,7 @@ var profileUsername = '';
 var viewerGithubConfigured = false;
 var githubActionBusy = false;
 var githubCallbackMessage = '';
+var passwordChangeBusy = false;
 
 /* ---------- 基础工具 ---------- */
 
@@ -271,6 +272,72 @@ $('#github-unlink-btn').on('click', async function () {
   }
 });
 
+function setPasswordChangeStatus(message) {
+  $('#password-change-status').text(message || '');
+}
+
+function setPasswordChangeBusy(busy) {
+  passwordChangeBusy = busy;
+  $('#password-change-btn').prop('disabled', busy);
+}
+
+function renderPasswordChange() {
+  var own = isOwnProfile();
+  $('#password-change-card').toggle(own);
+  if (!own) {
+    setPasswordChangeBusy(false);
+    setPasswordChangeStatus('');
+  }
+}
+
+$('#password-change-form input').on('invalid', function (event) {
+  event.preventDefault();
+  if (this.id === 'new-password' || this.id === 'confirm-password') {
+    setPasswordChangeStatus('密码长度必须在 6 到 72 位之间。');
+  } else {
+    setPasswordChangeStatus('当前密码错误。');
+  }
+});
+
+$('#password-change-form').on('submit', async function (event) {
+  event.preventDefault();
+  if (passwordChangeBusy || !isOwnProfile()) {
+    return;
+  }
+
+  var currentPassword = $('#current-password').val();
+  var newPassword = $('#new-password').val();
+  var confirmPassword = $('#confirm-password').val();
+  if (newPassword.length < 6 || newPassword.length > 72) {
+    setPasswordChangeStatus('密码长度必须在 6 到 72 位之间。');
+    return;
+  }
+  if (newPassword !== confirmPassword) {
+    setPasswordChangeStatus('两次输入的新密码不一致。');
+    return;
+  }
+  if (newPassword === currentPassword) {
+    setPasswordChangeStatus('新密码不能与当前密码相同。');
+    return;
+  }
+
+  setPasswordChangeBusy(true);
+  setPasswordChangeStatus('正在修改密码…');
+  try {
+    await apiPost('/api/auth/change-password', {
+      currentPassword: currentPassword,
+      newPassword: newPassword,
+      confirmPassword: confirmPassword,
+    });
+    $('#current-password, #new-password, #confirm-password').val('');
+    setPasswordChangeStatus('密码修改成功。');
+  } catch (err) {
+    setPasswordChangeStatus(err.status ? err.message : '网络请求失败，请稍后重试。');
+  } finally {
+    setPasswordChangeBusy(false);
+  }
+});
+
 /* ---------- 顶部 chrome ---------- */
 
 async function loadViewer() {
@@ -343,6 +410,7 @@ async function loadProfile() {
   );
   $('#profile-main').show();
   renderGithubProfile(p.github);
+  renderPasswordChange();
   if (githubCallbackMessage) {
     if (isOwnProfile()) {
       setGithubActionStatus(githubCallbackMessage);
@@ -1034,6 +1102,11 @@ if (!profileUsername) {
 // rating 或身份外观变更后，重拉名字颜色及主页头衔。
 // query.home 标记为监听连接，服务端不会用它参与同账号连接互斥。
 var profileSocket = io({ query: { home: '1' } });
+profileSocket.on('force_logout', function (payload) {
+  if (!payload || payload.reason !== 'password-changed') return;
+  profileSocket.disconnect();
+  location.reload();
+});
 profileSocket.on('home_leaderboard', function () {
   usernameColorsInvalidate();
   loadProfile();

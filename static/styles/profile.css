@@ -103,6 +103,7 @@ body.profile .btn-sm {
 
 /* 输入框 */
 body.profile input[type='text'],
+body.profile input[type='password'],
 body.profile textarea {
   background-color: #ffffff;
   border: 1px solid #d5dce6 !important;
@@ -114,6 +115,7 @@ body.profile textarea {
   box-sizing: border-box;
 }
 body.profile input[type='text']:focus,
+body.profile input[type='password']:focus,
 body.profile textarea:focus {
   border-color: teal !important;
 }
@@ -180,6 +182,28 @@ body.profile .github-action-status {
   line-height: 1.5;
 }
 body.profile .github-action-status:empty {
+  display: none;
+}
+body.profile .password-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+body.profile .password-field label {
+  color: #6b7686;
+  font-size: 13px;
+}
+body.profile .password-field input {
+  width: 100%;
+}
+body.profile .password-change-status {
+  margin: 10px 0 0;
+  color: #6b7686;
+  font-size: 13px;
+  line-height: 1.5;
+}
+body.profile .password-change-status:empty {
   display: none;
 }
 body.profile .profile-stats {
