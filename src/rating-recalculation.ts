@@ -9,8 +9,9 @@ import { getReplayId } from './replay-store';
 import { decodeRpl, hasRplMagic } from './rpl';
 import type { GameResultEntry, ReplayActionData, ReplayListItem, UnratedReason } from './types';
 
-export const RATING_SYSTEM_VERSION = 2;
+export const RATING_RECALCULATION_VERSION = 2;
 export const RATING_HISTORY_MAX = 1000;
+export const legacyInitialRating = 1200;
 
 export interface RatingHistoryPoint {
   t: number;
@@ -118,7 +119,7 @@ function initialState(
     ? inflateDeviation(experienceDeviation, GLICKO2.initialVolatility, cutoff - last.t)
     : GLICKO2.maxDeviation;
   return {
-    rating: last?.r ?? GLICKO2.origin,
+    rating: last ? last.r + legacyInitialRating / 2 ** ratingGames : legacyInitialRating,
     ratingGames,
     lastPlayedAt: last?.t ?? 0,
     lastGameAt: last?.t ?? 0,
@@ -323,7 +324,10 @@ export async function recalculateRatings<Account extends RatingAccount>(
       const state = states.get(key)!;
       Object.assign(state, rating, { lastPlayedAt: at, lastGameAt: at, ratingDeviationAt: at });
       state.ratingGames++;
-      state.ratingHistory.push({ t: at, r: publicRating(rating.rating) });
+      state.ratingHistory.push({
+        t: at,
+        r: publicRating(rating.rating, state.ratingGames, legacyInitialRating),
+      });
       if (state.ratingHistory.length > RATING_HISTORY_MAX) {
         state.ratingHistory.shift();
         trimmedHistoryPoints++;

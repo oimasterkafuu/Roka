@@ -61,14 +61,16 @@ async function fallbackRedirect(requestedUrl) {
       return null;
     }
     var target = new URL(config.publicUrl);
+    var targetPort = String(config.originPort);
     if (
       target.protocol !== 'https:' ||
-      target.port ||
-      target.origin === WORKER_URL.origin ||
+      (target.port && target.port !== targetPort) ||
       (config.publicUrl !== target.origin && config.publicUrl !== target.origin + '/')
     ) {
       return null;
     }
+    target.port = targetPort;
+    if (target.origin === WORKER_URL.origin) return null;
     if (FALLBACK_PUBLIC_PATHS.has(requestedUrl.pathname)) target.pathname = requestedUrl.pathname;
     target.searchParams.set(FALLBACK_MARKER, '1');
     target.hash = '#';

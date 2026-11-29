@@ -479,7 +479,7 @@ export function createDirector(canvas, { assets = {}, plan, replays, scene } = {
       crown(ctx, W / 2, 230, 98);
       text(ctx, 'ROKA', W / 2, 338, 125, WHITE, 18, 'latin', true);
       text(ctx, '一格之间，改写天下。', W / 2, 535, 41, GOLD, 5, 'serif', true);
-      text(ctx, 'https://roka.oim.moe/', W / 2, 660, 42, WHITE, 1, 'sans', true);
+      text(ctx, 'https://roka.oim.moe:444/', W / 2, 660, 42, WHITE, 1, 'sans', true);
       if (assets.qr) {
         ctx.imageSmoothingEnabled = false;
         ctx.drawImage(assets.qr, W / 2 - 83, 764, 166, 166);

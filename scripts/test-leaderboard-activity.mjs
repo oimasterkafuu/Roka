@@ -30,6 +30,10 @@ try {
     lastSeenAt: now,
     rating: 1944,
     ratingGames: 273,
+    ratingDeviation: 100,
+    ratingVolatility: 0.06,
+    ratingDeviationAt: now,
+    lastPlayedAt: now - 10,
     points: 5,
     secretFixture: 'preserve',
     ratingHistory: [],
@@ -70,7 +74,15 @@ try {
       createdAt: i === 0 ? 0 : 1,
     })),
   ];
-  const data = { users, pointsMigrationVersion: 1, extra: { unchanged: true } };
+  const data = {
+    users,
+    pointsMigrationVersion: 1,
+    ratingSystemVersion: 3,
+    ratingMigratedAt: now,
+    ratingMigrationReport: { method: 'fresh-store' },
+    ratedGameIds: new Set(),
+    extra: { unchanged: true },
+  };
   const file = path.join(dir, 'users.bin');
   const bytes = encode(data);
   await writeFile(file, bytes);
@@ -135,8 +147,6 @@ try {
     'ok - injected atomic rename failure and corrupt input preserve original, retain backup, clean temporary files',
   );
 
-  // Runtime migrates independently, without requiring the offline script first.
-  await writeFile(file, bytes);
   let store = new UserStore(dir);
   await store.ensureReady();
   assert.equal(store.usersByKey.get('milkcat').lastGameAt, now - WEEK - 1);
@@ -178,6 +188,9 @@ try {
   assert.ok(store.getRatingRank('Milkcat'));
   assert.equal(store.getPublicProfile('Milkcat').ratingGames, 274);
   assert.equal(store.getPublicProfile('Milkcat').rating, 1944, 'equal-rating draw refreshes activity without changing R');
+  Object.assign(store.usersByKey.get('active_00'), { rating: 2200, ratingGames: 1 });
+  assert.equal(store.getPublicProfile('active_00').rating, 1450);
+  assert.equal(store.getRatingRank('active_00').rawRank, full.length + 1, 'rank follows display rather than internal R');
   console.log(
     'ok - runtime persistence, restart/login, seven-day boundary, bans, stable full ranking, top10/profile, rank11, draw settlement',
   );

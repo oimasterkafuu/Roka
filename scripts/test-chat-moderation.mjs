@@ -24,7 +24,7 @@ try {
     'https://example.xyz',
   ]);
   chat.begin('normal', 'normal', 'room');
-  chat.record('normal', '地图说明 https://roka.oim.moe/tutorial');
+  chat.record('normal', '地图说明 https://roka.oim.moe:444/tutorial');
   now += 16_000;
   chat.end('normal');
   assert.equal(chat.check('normal'), null, 'normal URL with continued presence is not restricted');

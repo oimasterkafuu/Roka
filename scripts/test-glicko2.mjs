@@ -6,7 +6,14 @@ import { test } from 'node:test';
 import { serialize } from 'node:v8';
 import { UserStore } from '../dist/auth-store.js';
 import { decodeBinary, encodeBinary } from '../dist/binary-store.js';
-import { compareTeams, GLICKO2, inflateDeviation, settleGlicko2, updateGlicko2 } from '../dist/glicko2.js';
+import {
+  compareTeams,
+  GLICKO2,
+  inflateDeviation,
+  publicRating,
+  settleGlicko2,
+  updateGlicko2,
+} from '../dist/glicko2.js';
 import { getReplayId } from '../dist/replay-store.js';
 import { encodeRpl } from '../dist/rpl.js';
 import { GameEngine } from '../dist/game-engine.js';
@@ -62,6 +69,16 @@ test('Glickman reference example and a single equal-strength opponent', () => {
   }
 });
 
+test('display rating uses game count independently of RD and clamps at zero', () => {
+  assert.deepEqual(
+    [0, 1, 2, 3, 20].map((games) => publicRating(1500, games)),
+    [0, 750, 1125, 1313, 1500],
+  );
+  assert.equal(publicRating(1200, 0, 1200), 0);
+  assert.equal(publicRating(1200, 2, 1200), 900);
+  assert.equal(publicRating(-400, 20), 0);
+});
+
 test('FFA uses pairwise scores and unequal teams use mean rating and independent RD', () => {
   const roster = [
     { ...result('one', 1, 1), ...state(1700, 90) },
@@ -95,10 +112,11 @@ test('settlement eligibility, queued atomic writes, idempotency and reload', asy
   await users.persist();
   const start = Date.now();
   assert.deepEqual(users.getRating('NewPlayer', start), {
-    ...state(0, 350),
+    ...state(1500, 350),
     ratingGames: 0,
     provisional: true,
   });
+  assert.equal(users.getDisplayRating('NewPlayer', start).rating, 0);
   await users.applyRatedGame(
     'ineligible',
     [
@@ -211,7 +229,7 @@ test('both personal duel previews agree with fixed-time settlement without mutat
   await users.ensureReady();
   const names = ['First', 'Second'];
   for (const name of names) await users.register(name, 'fixture-pass');
-  await seedRatings(users, { First: 1500.49, Second: 1240.6 }, now - day);
+  await seedRatings(users, { Second: 1240.6 }, now - day);
   const original = await readFile(join(dir, 'users.bin'));
   const inMemory = structuredClone(users.usersByKey);
   const seats = names.map((uid, index) => ({ uid, team: index + 1 }));
@@ -234,6 +252,8 @@ test('both personal duel previews agree with fixed-time settlement without mutat
     for (const name of names) {
       const delta = settled.getDisplayRating(name, now).rating - users.getDisplayRating(name, now).rating;
       assert.equal(delta, preview.get(name)[name === winner ? 'win' : 'loss']);
+      const { rating, ratingHistory } = settled.getPublicProfile(name);
+      assert.equal(ratingHistory.at(-1).r, rating);
     }
   }
 });
@@ -357,11 +377,11 @@ test('hybrid recalculation preserves Elo evidence and settles verified matches u
   assert.deepEqual(correctedAlice.github, alice.github);
   assert.equal(correctedAlice.points, alice.points);
   assert.deepEqual(correctedNew.extra, newUser.extra);
-  assert.equal(correctedIdle.rating, 0);
+  assert.equal(correctedIdle.rating, 1200);
   assert.equal(correctedIdle.ratingDeviation, 350);
   assert.equal(correctedIdle.lastGameAt, 0);
-  let left = state(321, inflateDeviation(100, 0.06, archivedAt - prefix.at(-1).t));
-  let right = state(0, 350);
+  let left = state(321 + 1200 / 2 ** 20, inflateDeviation(100, 0.06, archivedAt - prefix.at(-1).t));
+  let right = state(1200, 350);
   for (const [index, match] of ordered.entries()) {
     if (index) {
       left.ratingDeviation = inflateDeviation(left.ratingDeviation, left.ratingVolatility, 1);
@@ -372,6 +392,14 @@ test('hybrid recalculation preserves Elo evidence and settles verified matches u
       updateGlicko2(left, [{ ...right, score }]),
       updateGlicko2(right, [{ ...left, score: 1 - score }]),
     ];
+    assert.equal(
+      correctedAlice.ratingHistory[index + 2].r,
+      Math.max(0, Math.round(left.rating - 1200 / 2 ** (21 + index))),
+    );
+    assert.equal(
+      correctedNew.ratingHistory[index].r,
+      Math.max(0, Math.round(right.rating - 1200 / 2 ** (1 + index))),
+    );
   }
   for (const [actual, expected] of [
     [correctedAlice, left],
@@ -407,4 +435,190 @@ test('startup blocks old and erroneous rating stores without rewriting them', as
   await writeFile(file, valid);
   await new UserStore(dir).ensureReady(now);
   assert.deepEqual(await readFile(file), valid);
+});
+
+test('startup backs up and migrates v2 ratings and history once', async (context) => {
+  const dir = await temp(context);
+  const file = join(dir, 'users.bin');
+  const backup = `${file}.bak`;
+  const store = new UserStore(dir);
+  await store.ensureReady(now);
+  for (const name of ['Rated', 'Negative', 'Idle']) await store.register(name, 'fixture-pass');
+  const fixture = await decodeBinary(await readFile(file));
+  assert.equal(fixture.ratingSystemVersion, 3);
+  const [rated, negative, idle] = fixture.users;
+  Object.assign(rated, {
+    rating: 1420.75,
+    ratingGames: 2,
+    ratingDeviation: 80,
+    ratingVolatility: 0.051,
+    ratingDeviationAt: now - 1,
+    lastPlayedAt: now - 2,
+    lastGameAt: now - 3,
+    ratingHistory: [
+      { t: now - day, r: 1380 },
+      { t: now - 3, r: 1421 },
+    ],
+    points: 1234,
+    sessions: [{ sid: 'active-session', createdAt: now - 10, expiresAt: now + day }],
+    extra: { preserved: true },
+  });
+  Object.assign(negative, {
+    rating: -455.5,
+    ratingGames: 1,
+    ratingDeviation: 120,
+    ratingVolatility: 0.07,
+    ratingDeviationAt: now - 4,
+    lastPlayedAt: now - 4,
+    lastGameAt: now - 4,
+    ratingHistory: [{ t: now - 4, r: 0 }],
+    registeredIp: '192.0.2.1',
+  });
+  Object.assign(idle, { rating: -900, ratingHistory: [{ t: now - 9, r: -901 }] });
+  Object.assign(fixture, {
+    ratingSystemVersion: 2,
+    ratedGameIds: new Set(['already-rated']),
+    referralClicks: { rated: 19 },
+    extra: { metadata: 'preserved' },
+  });
+  const original = await encodeBinary(fixture);
+  await writeFile(file, original);
+  await rm(backup);
+  await mkdir(backup);
+  await assert.rejects(new UserStore(dir).ensureReady(now));
+  assert.deepEqual(await readFile(file), original);
+  await rm(backup, { recursive: true });
+
+  const upgraded = new UserStore(dir);
+  await upgraded.ensureReady(now);
+  const migrated = await readFile(file);
+  assert.deepEqual(await decodeBinary(migrated), {
+    ...fixture,
+    ratingSystemVersion: 3,
+    users: [
+      {
+        ...rated,
+        rating: 1720.75,
+        ratingHistory: [
+          { t: now - day, r: 1530 },
+          { t: now - 3, r: 1346 },
+        ],
+      },
+      { ...negative, rating: -155.5 },
+      { ...idle, rating: -600 },
+    ],
+  });
+  assert.deepEqual(await readFile(backup), original);
+  assert.equal(upgraded.getPublicProfile('Rated').rating, 1346);
+  assert.equal(upgraded.getPublicProfile('Rated').maxRating, 1530);
+  assert.equal(upgraded.getPublicProfile('Rated').provisional, false);
+  assert.equal(upgraded.getPublicProfile('Negative').rating, 0);
+  assert.equal(upgraded.getPublicProfile('Idle').rating, 0);
+  assert.deepEqual(
+    upgraded.listTopRated(10, now).map(({ username }) => username),
+    ['Rated', 'Negative'],
+  );
+
+  const restarted = new UserStore(dir);
+  await restarted.ensureReady(now);
+  assert.deepEqual(await readFile(file), migrated);
+  assert.deepEqual(await readFile(backup), original);
+  await restarted.applyRatedGame(
+    'already-rated',
+    [result('Rated', 1, 1), result('Negative', 2, 2)],
+    'normal',
+    now,
+  );
+  assert.deepEqual(await readFile(file), migrated);
+
+  await writeFile(file, Buffer.from('corrupt'));
+  const recovered = new UserStore(dir);
+  await recovered.ensureReady(now);
+  assert.deepEqual(await decodeBinary(await readFile(file)), await decodeBinary(migrated));
+  assert.deepEqual(await readFile(backup), original);
+  await recovered.register('Newbie', 'fixture-pass');
+  assert.equal(recovered.getRating('Newbie').rating, 1500);
+  assert.deepEqual(recovered.getDisplayRating('Newbie'), {
+    ...state(0, 350),
+    ratingGames: 0,
+    provisional: true,
+  });
+  assert.deepEqual(recovered.getPublicProfile('Newbie').ratingHistory, []);
+  assert.equal(recovered.getPublicProfile('Newbie').maxRating, 1500);
+  assert.equal(recovered.getPublicProfile('Newbie').ratingRawRank, null);
+  assert.equal((await decodeBinary(await readFile(file))).ratingSystemVersion, 3);
+});
+
+test('v2 history uses actual game counts after trimming and exact rounding at the last positive point', async (context) => {
+  const dir = await temp(context);
+  const file = join(dir, 'users.bin');
+  const store = new UserStore(dir);
+  await store.ensureReady(now);
+  for (const name of ['Single', 'Early', 'Trimmed']) await store.register(name, 'fixture-pass');
+  const fixture = await decodeBinary(await readFile(file));
+  fixture.ratingSystemVersion = 2;
+  const [single, early, trimmed] = fixture.users;
+  Object.assign(single, {
+    rating: 827,
+    ratingGames: 1,
+    ratingHistory: [{ t: now - 1, r: 227 }],
+  });
+  Object.assign(early, {
+    rating: 1180.75,
+    ratingGames: 3,
+    ratingHistory: [
+      { t: now - 3, r: 0 },
+      { t: now - 2, r: 1700 },
+      { t: now - 1, r: 1031 },
+    ],
+  });
+  Object.assign(trimmed, {
+    rating: 1000,
+    ratingGames: 1002,
+    ratingHistory: Array.from({ length: 1000 }, (_, index) => ({
+      t: now - 1000 + index,
+      r: index === 0 ? 1700 : 1000,
+    })),
+  });
+  await writeFile(file, await encodeBinary(fixture));
+  const upgraded = new UserStore(dir);
+  await upgraded.ensureReady(now);
+
+  const singleProfile = upgraded.getPublicProfile('Single');
+  assert.deepEqual(singleProfile.ratingHistory, [{ t: now - 1, r: 377 }]);
+  assert.equal(singleProfile.rating, 377);
+  assert.equal(singleProfile.maxRating, 1500);
+
+  const earlyProfile = upgraded.getPublicProfile('Early');
+  assert.deepEqual(earlyProfile.ratingHistory, [
+    { t: now - 3, r: 0 },
+    { t: now - 2, r: 1925 },
+    { t: now - 1, r: 1293 },
+  ]);
+  assert.equal(earlyProfile.rating, 1293);
+  assert.equal(earlyProfile.maxRating, 1925);
+
+  const trimmedProfile = upgraded.getPublicProfile('Trimmed');
+  assert.equal(trimmedProfile.ratingHistory.length, 1000);
+  assert.deepEqual(trimmedProfile.ratingHistory.slice(0, 2), [
+    { t: now - 1000, r: 1963 },
+    { t: now - 999, r: 1281 },
+  ]);
+  assert.deepEqual(trimmedProfile.ratingHistory.at(-1), { t: now - 1, r: 1300 });
+  assert.equal(trimmedProfile.rating, 1300);
+  assert.equal(trimmedProfile.maxRating, 1963);
+});
+
+test('profile peak uses the initial rating, current display and historical scores', async (context) => {
+  const users = new UserStore(await temp(context));
+  await users.ensureReady(now);
+  await users.register('Profile', 'fixture-pass');
+  const account = users.usersByKey.get('profile');
+  Object.assign(account, { rating: 1400, ratingGames: 1, ratingHistory: [{ t: now, r: 650 }] });
+  assert.equal(users.getPublicProfile('Profile').rating, 650);
+  assert.equal(users.getPublicProfile('Profile').maxRating, 1500);
+  Object.assign(account, { rating: 1900, ratingGames: 20 });
+  assert.equal(users.getPublicProfile('Profile').maxRating, 1900);
+  account.ratingHistory.push({ t: now + 1, r: 2000 });
+  assert.equal(users.getPublicProfile('Profile').maxRating, 2000);
 });

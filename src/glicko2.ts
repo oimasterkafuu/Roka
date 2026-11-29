@@ -2,7 +2,7 @@ import type { GameResultEntry } from './types';
 
 export const GLICKO2 = {
   scale: 173.7178,
-  origin: 0,
+  origin: 1500,
   tau: 0.5,
   initialVolatility: 0.06,
   minVolatility: 0.0001,
@@ -35,7 +35,11 @@ const clamp = (value: number, min: number, max: number): number => Math.min(max,
 
 export const isProvisionalRating = (deviation: number): boolean => deviation > GLICKO2.provisionalDeviation;
 
-export const publicRating = (rating: number): number => Math.round(rating) || 0;
+export const publicRating = (
+  rating: number,
+  ratingGames: number,
+  initialRating: number = GLICKO2.origin,
+): number => Math.max(0, Math.round(rating - initialRating / 2 ** ratingGames));
 
 export const inflateDeviation = (deviation: number, volatility: number, elapsedMs: number): number =>
   clamp(

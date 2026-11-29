@@ -390,7 +390,7 @@ async function loadProfile() {
   $('#p-name').attr('data-username', p.username).text(p.username);
   usernameRefreshRendered();
   $('#p-title').text(p.banned ? '' : p.title || '');
-  $('#p-max-rating').text(Math.round(getMaxRating(p.ratingHistory || [], p.rating)));
+  $('#p-max-rating').text(p.maxRating);
   setRatingWithProvisional($('#p-rating'), p.rating, p.provisional);
   $('#p-rating-confidence')
     .text(`评级偏差 RD ${p.ratingDeviation.toFixed(1)}${p.provisional ? ' · 成绩暂定' : ''}`)
@@ -471,17 +471,6 @@ function setRatingWithProvisional($el, rating, provisional) {
   if (provisional === true) {
     $('<span class="rating-provisional">?</span>').attr('title', '评级偏差较高，成绩暂定').appendTo($el);
   }
-}
-
-// 最高 Rating：历史记录与当前显示分取最大值；无历史时即当前分。
-function getMaxRating(history, currentRating) {
-  var max = Number.isFinite(currentRating) ? currentRating : 0;
-  (Array.isArray(history) ? history : []).forEach(function (point) {
-    if (Number.isFinite(point.r) && point.r > max) {
-      max = point.r;
-    }
-  });
-  return max;
 }
 
 // 最近 6 局 Rating 变更：相邻历史点差值，带符号着色与相对时间。

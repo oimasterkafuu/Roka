@@ -29,7 +29,7 @@ src/game-engine.ts ── 对局核心（Tick 循环、战斗、连通、投降�
 
 关键事实：
 
-- 生产入口 `https://roka.oim.moe/` 由 Nginx 提供。HTTP 80 跳转到 HTTPS 443，443 终止 TLS 并反代 `http://127.0.0.1:23333`。`/socket.io/` 通过 HTTP/1.1 和 `Upgrade`、`Connection` 头支持 WebSocket。GitHub webhook 使用 `https://roka.oim.moe/postreceive`。
+- 生产入口 `https://roka.oim.moe:444/` 使用 Cloudflare 仅 DNS（`proxied=false`）直连 Nginx。Nginx 的公网入口仅监听 444，终止 TLS 并反代 `http://127.0.0.1:23333`。`/socket.io/` 通过 HTTP/1.1 和 `Upgrade`、`Connection` 头支持 WebSocket。GitHub webhook 使用 `https://roka.oim.moe:444/postreceive`。
 - 后端 TypeScript（`src/`）经 `pnpm run build` 编译到 `dist/` 运行；`dist/` 不手工编辑。
 - 前端主体使用原生 JS，`static/` 基本原样下发；`scripts/build-pages.mjs` 在 `pnpm run build` 最前自动枚举 `views/` 的同名 Pug 模板并渲染全部 13 个 `static/*.html`（生成 HTML 入库，不手工维护），介绍片由 `scripts/intro/build-intro.mjs` 单独打包至 `static/intro/player.js`；含 `{{V}}` 占位符的文件（全部 HTML、`main.css`、`main.js`、`sw.js`、`sw-register.js`）由服务端替换为 package.json 版本号后发出（静态资源版本号注入，防浏览器缓存旧版 JS/CSS），协议/格式改动需前后端同步（见文末速查表）。
 - 静态资源发布：`src/server/static-assets.ts` 启动时批量读取 Git 历史，按文件最后修改 SHA 改写 HTML/preload/Worker，CDN 去除整站 v；注入 `static/asset-runtime.js` 处理逐文件 URL、有序脚本、完整性校验与 CDN 回退，并递归下载 CSS/字体/图片为 blob，避免依赖继承父文件 SHA；首屏内联加载提示等待样式，CSS 图超过 4 秒改用同源原生样式（再等最多 8 秒），默认独立 CDN 优先。未知文件单独回源，ROKA_STATIC_COMMIT 可全文件覆盖。动态接口不经 CDN。
@@ -72,7 +72,7 @@ src/game-engine.ts ── 对局核心（Tick 循环、战斗、连通、投降�
 │   ├── username.js         # 统一用户名组件：rating 颜色 + 点击跳主页 + 颜色全局缓存
 │   ├── mention-autocomplete.js  # @提及输入补全（data-mention 输入框，候选下拉）
 │   ├── sw-register.js      # SW 注册（首页/对局页加载，注册 URL 带 ?v={{V}}）+ sw.js 部署更新兜底 SW
-│   ├── sw-fallback.json    # originPort=443，先发布配置再更新 sw.js 的 CDN 固定提交，updating.html 为最终兜底页
+│   ├── sw-fallback.json    # originPort=444，校验或补齐 publicUrl 端口，updating.html 为最终兜底页
 │   ├── profile.html|.js    # 个人主页（含推广大使徽章与邀请分享）
 │   ├── ambassadors.html|.js # 独立推广大使感谢墙与转化聚合
 │   ├── admin.html|.js      # 后台管理页（用户列表/封禁/权限分配）
@@ -227,7 +227,7 @@ _一句话：存储底座：统一编码、.bak 备份回退、合并写盘。_
 **src/auth-store.ts** — 用户/会话/Rating/积分存储（`data/users.bin`，v8 serialize + brotli，经 binary-store 底座）。
 密码使用 scrypt 加盐与 `timingSafeEqual` 校验。首个注册用户为唯一超级管理员（`isSuperAdmin`，不可剥夺、不可封禁，同时拥有 admin），旧数据由 `migrateRoles` 初始化超管。超管可用 `setAdmin` 授予或撤销普通管理员权限。`bannedUntil` 为毫秒时间戳，-1 表示永久封禁，缺省表示未封禁。`getBanStatus` 惰性判断到期，`banUser`/`unbanUser` 修改封禁，`listUsersForAdmin` 供后台读取。
 
-Glicko-2 新账号从 `R=0, RD=350, σ=0.06` 开始。`getDisplayRating` 将 R 取整，`ratingHistory` 由窗口前的 Elo 历史与后续实际计分局组成（上限 1000 点）。`getRatingRank` 与榜单共用有效封禁、计分局数与 7 天计分活跃候选集，按显示 Rating、注册时间、用户名稳定排序。`displayRatingRank` 生成个人页分段名次。
+Glicko-2 新账号从内部 `R=1500, RD=350, σ=0.06` 开始。`UserStore.ensureReady` 将版本 2 原子备份并升级为版本 3，给内部 R 加 300，并根据 `ratingGames - history.length + i + 1` 换算历史正分点。末个历史点为正分时用精确内部 R 计算，原零分点保留 0。`getDisplayRating` 使用 `max(0, round(R - 1500 / 2 ** ratingGames))`，新账号显示 0，RD 与公式无关。`ratingHistory` 存储窗口前的 Elo 显示分和后续实际计分局的显示分（上限 1000 点）。`getRatingRank` 与榜单共用有效封禁、计分局数与 7 天计分活跃候选集，按显示 Rating、注册时间、用户名稳定排序。`displayRatingRank` 生成个人页分段名次。
 
 积分逻辑集中于 `getGamePoints` 和 `calculateHistoricalPoints`，每局 40 基础分加 40～100 排名分，动态奖励为发帖 30、获得互动 10、点赞他人 10、评论 20。`applyPointsUpdates` 支持正负更新并限制最低为 0。`initializeHistoricalPoints` 依据独立的 `UserFile.pointsMigrationVersion` 一次重建旧积分，避免重复叠加旧奖励。`lastSeenAt` 记录最近一次有效请求或操作，由 presence-service 节流调用 `setLastSeenAt` 写入。`listLastSeen` 供启动时加载在线记录，`resolveUsername` 和 `searchUsernames` 供用户名解析和前缀搜索使用。
 可选 IP 字段 `registeredIp` / `lastIp` / `lastIpAt` / `ipHistory` 向后兼容旧 users.bin；注册与登录立即记录，已认证 HTTP 活动按用户+IP 至少 5 分钟节流。历史最多 20 个规范化 IPv4/IPv6，重复 IP 合并时间，超出淘汰最久未活动项；不改变 presence 语义。IP 与历史只由 `listUsersForAdmin` 输出，公开 DTO 不携带。
@@ -520,8 +520,8 @@ _一句话：Notification 权限引导 + 后台去重弹通知。_
 
 - `src/glicko2.ts` 实现 Glickman 的波动率求根、逐日 RD 膨胀、暂定资格和逐队比较。`src/auth-store.ts` 排除有效封禁账号，以共用的计算入口执行 1v1 试算和正式结算。正式结算串行原子写入 Rating、RD、σ、比赛时间和曲线点，以每局独立 ID 持久去重。大厅等结算完成才通知首页和部署更新器，结算失败写服务日志。
 - `src/rating-eligibility.ts` 为结算、终局帧、回放索引及迁移统一判定 `simple_mode`、`very_easy_mode` 与 `unequal_team_sizes`。`src/replay-store.ts` 将 `unrated_reason` 存入索引，`/replays/:id` 将原因提供给回放页，终局弹窗读取终局 `update` 的原因。`src/server/lobby-service.ts` 通过个人 socket 下发开局试算或原因。该通道只发当前房间参赛者，并且绕过跨房转发与审计。托管 Bot 聊天同样只在房内显示。
-- `src/rating-recalculation.ts` 以规范化用户名合并旧 Elo 窗口前缀和当前账号，按回放验证结果推进 Glicko-2，重建 ID 去重集合和计分活跃时间。`GameEngine.verifyReplayResult` 与在线播放器共用逐 Tick 重放及终局校验。`UserStore` 加载版本 2 的评级快照，遇到旧评级库时启动失败。
-- `/api/profile/:username`、`/api/leaderboard` 和 `/api/auth/me` 返回 RD、σ 与 `provisional`。`views/profile.pug` / `static/profile.js` 显示 RD、暂定状态及悬停波动率。公开 R 用于段位颜色及简单和极易的开启门槛。三档难度均须由房主操作，其他成员的提交收到当前 `room_update`。
+- `src/rating-recalculation.ts` 以规范化用户名保留旧 Elo 显示分前缀，用旧初始值 1200 从末点恢复窗口起始内部 R，无前缀账号从内部 1200 起步。重算按验证过的回放推进 Glicko-2，以 1200 为初始值写入新的显示分历史，并重建 ID 去重集合和计分活跃时间。`GameEngine.verifyReplayResult` 与在线播放器共用逐 Tick 重放及终局校验。旧 Elo 或版本 1 库经离线纠正生成版本 2 快照，`UserStore` 启动时再升级至版本 3。
+- `/api/profile/:username`、`/api/leaderboard` 和 `/api/auth/me` 返回显示分、RD、σ 与 `provisional`。个人页 API 另返回 `maxRating`，取 1500、当前显示分和历史显示分的最大值。`views/profile.pug` / `static/profile.js` 显示 RD、暂定状态及悬停波动率。显示分用于段位颜色及简单和极易的开启门槛。三档难度均须由房主操作，其他成员的提交收到当前 `room_update`。
 
 - `src/auth-store.ts` 的 `getRatingCandidates(now)` 是排行榜和个人主页排名的唯一完整候选集：计分局数 > 0、未有效封禁、有效非零 `lastGameAt` 且距今严格小于 7 天；按显示分降序、注册时间升序、用户名升序排列。top10 截取前十，个人排名使用全集并保留原名次分段。无资格时 API `ratingRawRank: null`、`ratingDisplayRank: '-'`；`static/profile.js` 对 null/0 同样显示 `-`，分数、段位、历史与局数不受下榜影响。
 - `src/rating-activity.js` 校验榜单活跃时间，也供离线活跃时间脚本从有效历史点恢复活动时间。新账号初始时间为 0，计分结算（含 R 不变的平局）刷新比赛时间。

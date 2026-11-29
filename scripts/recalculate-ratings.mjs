@@ -5,8 +5,12 @@ import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { deserialize } from 'node:v8';
 import { decodeBinary, encodeBinary } from '../dist/binary-store.js';
-import { publicRating, ratingUsernameKey } from '../dist/glicko2.js';
-import { RATING_SYSTEM_VERSION, recalculateRatings } from '../dist/rating-recalculation.js';
+import { GLICKO2, publicRating, ratingUsernameKey } from '../dist/glicko2.js';
+import {
+  legacyInitialRating,
+  RATING_RECALCULATION_VERSION,
+  recalculateRatings,
+} from '../dist/rating-recalculation.js';
 import { loadHistoricalArchiveVerifier } from './verify-historical-rating-replay.mjs';
 
 const { values } = parseArgs({
@@ -64,7 +68,7 @@ assert.equal(summary.read, window.expectedReplays);
 const corrected = {
   ...current,
   users,
-  ratingSystemVersion: RATING_SYSTEM_VERSION,
+  ratingSystemVersion: RATING_RECALCULATION_VERSION,
   ratingMigratedAt: window.stoppedAt,
   ratingMigrationReport: summary,
   ratedGameIds,
@@ -115,10 +119,20 @@ function isSameValue(first, second) {
 const rows = users
   .map((user, index) => {
     const key = ratingUsernameKey(user.username);
+    const previous = current.users[index];
+    const oldInternalRating = previous.rating ?? legacyInitialRating;
+    const migratedInternalRating = user.rating + (GLICKO2.origin - legacyInitialRating);
     return {
       username: user.username,
-      oldPublicRating: publicRating(current.users[index].rating ?? 0),
-      newPublicRating: publicRating(user.rating),
+      oldInternalRating,
+      oldPublicRating:
+        current.ratingSystemVersion === 1
+          ? Math.round(oldInternalRating)
+          : publicRating(oldInternalRating, previous.ratingGames ?? 0, legacyInitialRating),
+      correctedInternalRating: user.rating,
+      correctedPublicRating: publicRating(user.rating, user.ratingGames, legacyInitialRating),
+      migratedInternalRating,
+      migratedPublicRating: publicRating(migratedInternalRating, user.ratingGames),
       windowRatedGames: encounters.get(key) ?? 0,
       ratingGames: user.ratingGames,
       ratingDeviation: user.ratingDeviation,
@@ -152,6 +166,9 @@ if (current.ratingSystemVersion === 1 && Number.isSafeInteger(current.ratingMigr
 }
 const details = {
   ...summary,
+  ratingSystemVersion: RATING_RECALCULATION_VERSION,
+  legacyInitialRating,
+  productionInitialRating: GLICKO2.origin,
   stopSource: values['stop-source'],
   sha256: hash,
   newAccounts: newAccounts.length,
@@ -172,8 +189,12 @@ const details = {
 const csv = (value) => `"${String(value).replaceAll('"', '""')}"`;
 const columns = [
   'username',
+  'oldInternalRating',
   'oldPublicRating',
-  'newPublicRating',
+  'correctedInternalRating',
+  'correctedPublicRating',
+  'migratedInternalRating',
+  'migratedPublicRating',
   'windowRatedGames',
   'ratingGames',
   'ratingDeviation',
@@ -189,7 +210,7 @@ const reasonRows = (reasons) =>
     .map(([reason, count]) => `| \`${reason}\` | ${count} |`)
     .join('\n');
 const accountRow = (row) =>
-  `| ${row.username} | ${row.oldPublicRating} | ${row.newPublicRating} | ${row.windowRatedGames} | ${row.ratingGames} | ${row.ratingDeviation.toFixed(4)} | ${row.ratingVolatility.toFixed(8)} | ${row.historyPoints} |`;
+  `| ${row.username} | ${row.oldInternalRating.toFixed(2)} | ${row.oldPublicRating} | ${row.correctedInternalRating.toFixed(2)} | ${row.correctedPublicRating} | ${row.migratedInternalRating.toFixed(2)} | ${row.migratedPublicRating} | ${row.windowRatedGames} | ${row.ratingGames} | ${row.ratingDeviation.toFixed(4)} | ${row.ratingVolatility.toFixed(8)} | ${row.historyPoints} |`;
 const shanghai = (at) => new Date(at + 8 * 3_600_000).toISOString().replace('Z', '+08:00');
 const report = `# Roka 评级混合重算报告
 
@@ -227,12 +248,14 @@ ${Object.entries(summary.verifiedSources)
   .map(([source, count]) => `| \`${source}\` | ${count} | ${summary.ratedSources[source] ?? 0} |`)
   .join('\n')}
 
-窗口前 Elo 公开历史逐点保留，最多保留最近 1,000 点。没有可验证 Elo 前缀的账号从公开分 0、RD 350 起步，起始经验按旧备份场数减去窗口内历史点数。窗口内同秒按回放 ID 排序，必要时在该秒内递增毫秒。${shanghai(window.unratedFrom)} 起简单／极易与人数不等组队整局不计分。\`ratedGameIds\` 仅记录实际完成结算的回放。
+窗口前 Elo 显示历史逐点保留，最多保留最近 1,000 点。以最后一个前缀显示分加上 \`1200 / 2 ** ratingGames\` 得到窗口起始内部 Rating。没有可验证 Elo 前缀的账号从内部 1200、RD 350 起步。起始场数按旧备份场数减去窗口内历史点数。窗口内新增历史点按旧初始值 1200 计算显示分，同秒按回放 ID 排序，必要时在该秒内递增毫秒。${shanghai(window.unratedFrom)} 起简单／极易与人数不等组队整局不计分。\`ratedGameIds\` 仅记录实际完成结算的回放。
 
 ## 账号核对
 
-| 账号 | 原公开分 | 新公开分 | 窗口计分 | 总计分 | RD | σ | 历史点 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+原显示分沿用输入库版本的显示规则。输出二进制为版本 2，使用初始值 1200 算显示分。生产启动升至版本 3 后，内部 Rating 加 300，显示分以初始值 1500 计算。历史正分点按 \`n = ratingGames - history.length + i + 1\` 恢复当时局数，再换算为 \`max(0, round(r + 300 * (1 - 2 ** -n)))\`。末个历史点为正分时用迁移后的精确内部 Rating 直接计算。原零分点保留 0，历史点时间保留。
+
+| 账号 | 原内部 | 原显示 | v2 内部 | v2 显示 | v3 内部 | v3 显示 | 窗口计分 | 总计分 | RD | σ | 历史点 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 ${[yuelan, ...newExamples].filter(Boolean).map(accountRow).join('\n')}
 
 yuelan 有 ${yuelanUnrated.length} 场经验证且整局不计分，原因分布为 ${JSON.stringify(Object.fromEntries([...new Set(yuelanUnrated.map(({ reason }) => reason))].map((reason) => [reason, yuelanUnrated.filter((match) => match.reason === reason).length])))}。

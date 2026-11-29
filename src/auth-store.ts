@@ -1,6 +1,6 @@
 import { isValidLastGameAt } from './rating-activity';
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { serialize } from 'node:v8';
 import type { DisciplineType } from './server/auto-ban-policy';
@@ -8,16 +8,18 @@ import type { AiDifficulty, FeedPost, GameResultEntry, ReplayListItem, UnratedRe
 import { getMatchUnratedReason } from './rating-eligibility';
 import { GLICKO2, inflateDeviation, isProvisionalRating, publicRating, settleGlicko2 } from './glicko2';
 import type { RatingView } from './glicko2';
-import { RATING_HISTORY_MAX, RATING_SYSTEM_VERSION } from './rating-recalculation';
+import { RATING_HISTORY_MAX, RATING_RECALCULATION_VERSION } from './rating-recalculation';
 import type { RatingHistoryPoint } from './rating-recalculation';
 import { normalizeIpToken } from './server/client-ip';
 import { IP_ACTIVITY_WRITE_THROTTLE_MS, IP_HISTORY_MAX } from './server/security-audit';
 import {
   CoalescingFileWriter,
   decodeBinary,
+  encodeBinary,
   encodeRawBinary,
   isMissingFileError,
   readFileWithBackup,
+  writeFileAtomicWithBackup,
 } from './binary-store';
 
 export interface BanRecord {
@@ -156,6 +158,7 @@ export interface StoredUser {
 
 export interface PublicProfile extends RatingView {
   username: string;
+  maxRating: number;
   points: number;
   level: UserLevelProgress;
   ratingRawRank: number | null;
@@ -236,6 +239,9 @@ type RatingMetadata = Pick<
   UserFile,
   'ratingSystemVersion' | 'ratingMigratedAt' | 'ratingMigrationReport' | 'ratedGameIds'
 >;
+
+const RATING_SYSTEM_VERSION = 3;
+const RATING_SCALE_INCREASE = 300;
 
 export const GAME_BASE_POINTS = 40;
 export const RANK_BONUS_MIN = 40;
@@ -641,7 +647,7 @@ const parseUserFile = (value: unknown): UserFile => {
   }
   const ratingSystemVersion = value.ratingSystemVersion;
   if (
-    ratingSystemVersion === RATING_SYSTEM_VERSION &&
+    (ratingSystemVersion === RATING_SYSTEM_VERSION || ratingSystemVersion === RATING_RECALCULATION_VERSION) &&
     (!Number.isFinite(value.ratingMigratedAt) ||
       !isRecord(value.ratingMigrationReport) ||
       !['hybrid-recalculation', 'fresh-store'].includes(String(value.ratingMigrationReport.method)) ||
@@ -677,6 +683,29 @@ const parseUserFile = (value: unknown): UserFile => {
 const isBanActive = (deadline: number | undefined, now: number): boolean =>
   deadline !== undefined && (deadline < 0 || deadline > now);
 
+const migrateRatingScale = (source: UserFile): UserFile => ({
+  ...source,
+  ratingSystemVersion: RATING_SYSTEM_VERSION,
+  users: source.users.map((user) => {
+    if (user.rating === undefined) throw new Error('已持久化的 Glicko-2 数据不完整。');
+    const rating = user.rating + RATING_SCALE_INCREASE;
+    const history = user.ratingHistory;
+    if (!Array.isArray(history) || history.length === 0) return { ...user, rating };
+
+    const ratingGames = user.ratingGames ?? 0;
+    const ratingHistory = history.map((point, index) => {
+      const gamesAtPoint = ratingGames - history.length + index + 1;
+      if (!(gamesAtPoint >= 1) || !Number.isFinite(point?.r) || point.r <= 0) return point;
+      const displayRating =
+        index === history.length - 1
+          ? publicRating(rating, ratingGames)
+          : Math.max(0, Math.round(point.r + RATING_SCALE_INCREASE * (1 - 2 ** -gamesAtPoint)));
+      return { ...point, r: displayRating };
+    });
+    return { ...user, rating, ratingHistory };
+  }),
+});
+
 export class UserStore {
   private readonly binaryFilePath: string;
 
@@ -705,8 +734,18 @@ export class UserStore {
   async ensureReady(now = Date.now()): Promise<void> {
     await mkdir(path.dirname(this.binaryFilePath), { recursive: true });
     let userFile: UserFile;
+    let ratingUpgrade: { source: Buffer; updated: UserFile } | undefined;
     try {
-      userFile = await this.loadFromBinary();
+      const { snapshot, bytes } = await readFileWithBackup(this.binaryFilePath, async (bytes) => ({
+        snapshot: await decodeBinary<UserFile>(bytes),
+        bytes,
+      }));
+      userFile = parseUserFile(snapshot);
+      if (userFile.ratingSystemVersion === RATING_RECALCULATION_VERSION) {
+        const updated = migrateRatingScale(snapshot);
+        userFile = parseUserFile(updated);
+        ratingUpgrade = { source: bytes, updated };
+      }
     } catch (error) {
       if (!isMissingFileError(error)) throw new Error('users.bin 解析失败。', { cause: error });
       userFile = { users: [] };
@@ -760,7 +799,13 @@ export class UserStore {
         ratingMigrationReport: userFile.ratingMigrationReport,
         ratedGameIds: userFile.ratedGameIds,
       };
-      if (migrated) await this.persist();
+      if (ratingUpgrade) {
+        await writeFileAtomicWithBackup(
+          this.binaryFilePath,
+          await encodeBinary(ratingUpgrade.updated),
+          ratingUpgrade.source,
+        );
+      } else if (migrated) await this.persist();
     }
   }
 
@@ -1144,7 +1189,7 @@ export class UserStore {
     const view = this.getRating(usernameInput, now);
     return {
       ...view,
-      rating: publicRating(view.rating),
+      rating: publicRating(view.rating, view.ratingGames),
     };
   }
 
@@ -1253,15 +1298,17 @@ export class UserStore {
       for (const [key, rating] of updates) {
         const user = this.usersByKey.get(key)!;
         const at = Math.max(now, (user.lastPlayedAt ?? 0) + 1, user.ratingDeviationAt ?? 0);
+        const ratingGames = (user.ratingGames ?? 0) + 1;
         changes.set(user, {
           ...rating,
-          ratingGames: (user.ratingGames ?? 0) + 1,
+          ratingGames,
           lastPlayedAt: at,
           lastGameAt: at,
           ratingDeviationAt: at,
-          ratingHistory: [...(user.ratingHistory ?? []), { t: at, r: publicRating(rating.rating) }].slice(
-            -RATING_HISTORY_MAX,
-          ),
+          ratingHistory: [
+            ...(user.ratingHistory ?? []),
+            { t: at, r: publicRating(rating.rating, ratingGames) },
+          ].slice(-RATING_HISTORY_MAX),
         });
       }
       return this.encodeSnapshot(
@@ -1298,10 +1345,10 @@ export class UserStore {
       const win = (index === 0 ? firstWins : secondWins).get(key);
       const loss = (index === 0 ? secondWins : firstWins).get(key);
       if (!win || !loss) continue;
-      const current = this.getDisplayRating(seat.uid, now).rating;
+      const { rating: current, ratingGames } = this.getDisplayRating(seat.uid, now);
       previews.set(seat.uid, {
-        win: publicRating(win.rating) - current,
-        loss: publicRating(loss.rating) - current,
+        win: publicRating(win.rating, ratingGames + 1) - current,
+        loss: publicRating(loss.rating, ratingGames + 1) - current,
       });
     }
     return previews;
@@ -1505,16 +1552,22 @@ export class UserStore {
     }
     const points = this.getPoints(user.username);
     const ratingRank = this.getRatingRank(user.username);
+    const ratingView = this.getDisplayRating(user.username);
+    const ratingHistory = user.ratingHistory ?? [];
     return {
       username: user.username,
-      ...this.getDisplayRating(user.username),
+      ...ratingView,
+      maxRating: ratingHistory.reduce(
+        (max, point) => Math.max(max, point.r),
+        Math.max(GLICKO2.origin, ratingView.rating),
+      ),
       points,
       level: getUserLevelProgress(points),
       ratingRawRank: ratingRank?.rawRank ?? null,
       ratingDisplayRank: ratingRank?.displayRank ?? '-',
       createdAt: user.createdAt,
       isAdmin: user.isAdmin === true,
-      ratingHistory: Array.isArray(user.ratingHistory) ? [...user.ratingHistory] : [],
+      ratingHistory: [...ratingHistory],
       github: user.github ? toGithubPublicProfile(user.github, Date.now()) : undefined,
       ambassador: this.getAmbassadorSummary(user.username),
     };
@@ -1567,7 +1620,8 @@ export class UserStore {
       )
       .sort((a, b) => {
         const ratingDiff =
-          publicRating(b.rating ?? GLICKO2.origin) - publicRating(a.rating ?? GLICKO2.origin);
+          publicRating(b.rating ?? GLICKO2.origin, b.ratingGames ?? 0) -
+          publicRating(a.rating ?? GLICKO2.origin, a.ratingGames ?? 0);
         return ratingDiff || a.createdAt - b.createdAt || a.username.localeCompare(b.username);
       });
   }
@@ -1671,18 +1725,6 @@ export class UserStore {
       }
       this.usersByGithubId.set(user.github.id, user);
     }
-  }
-
-  private async loadFromBinary(): Promise<UserFile> {
-    const parsed = await readFile(this.binaryFilePath)
-      .then((content) => decodeBinary<unknown>(content))
-      .catch(async () => {
-        const backup = await readFileWithBackup(this.binaryFilePath, (content) =>
-          decodeBinary<unknown>(content),
-        );
-        return backup;
-      });
-    return parseUserFile(parsed);
   }
 
   private hashPassword(password: string, salt: string): string {

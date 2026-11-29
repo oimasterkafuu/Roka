@@ -128,7 +128,7 @@ try {
   assert.equal((await audit('?candidates=1'))[0].reviewedBy, 'chat_admin');
   const normal = await connect('chat_normal', 'normal-room');
   let accepted = once(normal, 'chat_message');
-  normal.emit('send_message', { text: '玩法说明 https://roka.oim.moe/tutorial', team: false });
+  normal.emit('send_message', { text: '玩法说明 https://roka.oim.moe:444/tutorial', team: false });
   await accepted;
   accepted = once(normal, 'chat_message');
   normal.emit('send_message', { text: '下一局先占城再支援队友', team: false });

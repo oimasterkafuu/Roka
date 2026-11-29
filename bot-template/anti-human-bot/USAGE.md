@@ -7,7 +7,7 @@
 ```sh
 pnpm install --frozen-lockfile
 pnpm test                      # node --test test/*.test.cjs training/arena.test.cjs
-BOT_TOKEN='你的令牌' pnpm start        # 默认连接 https://roka.oim.moe/，房间 bot
+BOT_TOKEN='你的令牌' pnpm start        # 默认连接 https://roka.oim.moe:444/，房间 bot
 BOT_TOKEN='你的令牌' node bot.cjs --room=abc
 ```
 

@@ -183,6 +183,8 @@ try {
   assert.equal((await fetch(base + '/sw-fallback.json', { method: 'HEAD', redirect: 'manual' })).status, 200);
   const fallbackConfig = await originConfig.json();
   assert.deepEqual(fallbackConfig, JSON.parse(await readFile('static/sw-fallback.json', 'utf8')));
+  assert.equal(fallbackConfig.originPort, 444);
+  assert.equal(fallbackConfig.publicUrl, 'https://roka.oim.moe:444/');
   for (const [pathname, method] of [
     ['/intro/assets/plan.json', 'GET'],
     ['/intro/assets/plan.json', 'HEAD'],

@@ -46,9 +46,9 @@ Roka 是一个实时方格领土战争游戏，玩法类似 generals.io。玩家
 
 ## 生产入口
 
-正式站点为 `https://roka.oim.moe/`。生产 Nginx 将 HTTP 80 重定向到 HTTPS 443，在 443 终止 TLS 并反代 `http://127.0.0.1:23333`。Socket.IO 路径 `/socket.io/` 使用 `proxy_http_version 1.1` 并转发 `Upgrade` 与 `Connection` 握手头，以支持 WebSocket 升级。
+正式站点为 `https://roka.oim.moe:444/`。Cloudflare DNS 记录设为仅 DNS（`proxied=false`），客户端直连生产 Nginx。Nginx 的公网入口仅监听 444，在该端口终止 TLS 并反代 `http://127.0.0.1:23333`。Socket.IO 路径 `/socket.io/` 使用 `proxy_http_version 1.1` 并转发 `Upgrade` 与 `Connection` 握手头，以支持 WebSocket 升级。
 
-GitHub webhook 的 Payload URL 为 `https://roka.oim.moe/postreceive`。GitHub 推送触发的自动部署在构建成功后重启服务。
+GitHub webhook 的 Payload URL 为 `https://roka.oim.moe:444/postreceive`。GitHub 推送触发的自动部署在构建成功后重启服务。
 
 ## 本地开发
 
@@ -84,7 +84,7 @@ pnpm run start
 
 同源 GET 页面导航遇到网络错误或 HTTP 5xx 时，Service Worker 按 `static/sw.js` 中写死的 GitHub CDN 提交 URL 读取 `static/sw-fallback.json`，超时为 2.5 秒，且拒绝 CDN 重定向。此 URL 独立于静态资源 CDN 开关。配置验证通过后，浏览器最多执行一次 HTTP 301 重定向。重定向仅保留固定公开页面的路径，丢弃原查询参数与片段，其余路径回到目标首页。配置不可用、目标与当前源相同或导航已带重定向标记时，显示缓存的更新页，待服务恢复后自动刷新。
 
-`static/sw-fallback.json` 的 `originPort` 为 `443`，仅供运维查看。Worker 按 `publicUrl` 跳转到 `https://roka.oim.moe/`。入口或回源端口变更时，先发布新版 JSON，再将 `static/sw.js` 的配置 URL 和 SW 测试中的固定提交改为已发布 JSON 的提交 SHA。在新 pin 发布并且 Worker 更新前，已安装的 Worker 继续读取原 pin，该配置的 `publicUrl` 已使用标准入口。
+`static/sw-fallback.json` 的 `originPort` 为 `444`，`publicUrl` 为 `https://roka.oim.moe:444/`。Worker 校验显式端口与 `originPort` 一致，并为省略端口的 `publicUrl` 补上 `originPort`。现有固定提交的配置也解析到 `:444`。入口变更时，先发布新版 JSON，再将 `static/sw.js` 的配置 URL 和 SW 测试中的固定提交改为已发布 JSON 的提交 SHA。
 
 ## GitHub Star 与支持者墙
 
@@ -207,15 +207,17 @@ pnpm run test:mega-random
 
 ### Glicko-2 评级
 
-Rating 采用浮点数存储、公开显示取整。新账号从 `R=0, RD=350, σ=0.06` 起算，所有账号统一使用比例 `173.7178`、波动率约束 `τ=0.5`。公开刻度原点为 0，整体平移不改变 Glicko-2 的分差计算。每过 24 小时增加一个不活跃周期，按实际经过的时间连续计算 `RD² + (173.7178σ)² × 周期数`，只增加 RD。结算时先纳入不活跃膨胀，再执行一次标准活跃周期更新。RD 限制在 30～350，σ 限制在 0.0001～0.2。
+Glicko-2 使用浮点内部 Rating `R` 结算。新账号从 `R=1500, RD=350, σ=0.06` 起算，比例为 `173.7178`，波动率约束为 `τ=0.5`。API、榜单、用户名颜色和新写入的历史点使用显示分 `max(0, round(R - 1500 / 2 ** ratingGames))`。新账号显示 0，扣减量随计分场数增加而减半，与 RD 无关。个人页最高 Rating 取 1500、当前显示分和历史显示分的最大值。每过 24 小时增加一个不活跃周期，按实际经过的时间连续计算 `RD² + (173.7178σ)² × 周期数`，只增加 RD。结算时先纳入不活跃膨胀，再执行一次标准活跃周期更新。RD 限制在 30～350，σ 限制在 0.0001～0.2。
+
+版本 `3.14.2` 启动时将 `ratingSystemVersion=2` 的 `users.bin` 原子备份到 `users.bin.bak`，再原子写入版本 3。所有账号（含零局）的内部 Rating 加 300。历史点按 `n = ratingGames - history.length + i + 1` 恢复当时的计分场数。正分点换算为 `max(0, round(r + 300 * (1 - 2 ** -n)))`，末个历史点为正分时直接用迁移后的内部 Rating 计算，以消除二次取整误差。原零分点保留 0。迁移保留历史点时间、RD、σ、场数、计分时间和非评级字段。后续启动直接加载版本 3。
 
 每局按队伍最好名次对其他队伍做胜／平／负逐队比较（1／0.5／0），同场比较一起参与一次更新。对手队伍的分取算术平均，RD 为 `√ΣRD² / n`。账号须是有效参赛者且未有效封禁，`RD > 110` 的暂定成绩只有在另一队至少有一个非暂定参赛者时才更新。只有暂定账号的对局不产生评级。结算以每局独立 ID 去重，评级、场数、时间和历史一起写盘。个人页与榜单 API 返回 `ratingDeviation`、`ratingVolatility` 和 `provisional`，个人页展示 RD 与暂定状态，悬停可看 σ。
 
 简单、极易和实际队伍人数不一致的对局整场不计 Rating，任何参赛者的 R、RD、σ、计分场数、最后计分时间和评级曲线均不变。中等难度的等人数对局按资格计分，包含有 Bot 的对局。开局时，计分 1v1 的玩家各自在左下角收到自己的预计胜负分差。简单、极易和人数不等的对局在开局、终局和在线回放页显示不计分原因。开局消息仅发到本房参赛者，不进入后台审计、动态或回放原档。托管 Bot 的聊天仅在本房发送，不落后台。
 
-3.14.1 的评级纠正离线执行。曲线保留北京时间 2026 年 11 月 22 日 21:16:41.960 以前的 Elo 历史，之后按归档时间和回放 ID 顺序重算 Glicko-2，整条曲线保留最近 1,000 点。以窗口前最后公开分开始，经验按旧备份的总场数减去窗口内历史点数计算。没有窗口前历史的账号从公开分 0、RD 350 起步。离线重算允许全暂定席位的已验证对局建立评级。北京时间 2026 年 11 月 29 日起归档的简单、极易及人数不等组队赛整局不计分，旧简单赛可通过核验计分。最终以指定停服时间结转 RD。
+混合评级纠正离线执行。曲线保留北京时间 2026 年 11 月 22 日 21:16:41.960 以前的 Elo 历史，之后按归档时间和回放 ID 顺序重算 Glicko-2，整条曲线保留最近 1,000 点。起始计分场数为旧备份总场数减去窗口内历史点数，下限为 0。窗口起始内部 Rating 由末个前缀显示点加 `1200 / 2 ** ratingGames` 获得。没有窗口前历史的账号以内部 1200、RD 350 起步。新增历史点使用初始值 1200 计算显示分。离线重算允许全暂定席位的已验证对局建立评级。北京时间 2026 年 11 月 29 日起归档的简单、极易及人数不等组队赛整局不计分，旧简单赛可通过核验计分。最终以指定停服时间结转 RD。
 
-构建后执行 `node scripts/recalculate-ratings.mjs --current <当前用户库> --legacy <Elo备份> --replays <窗口回放目录> --output <输出目录> --cutoff 1795353401960 --unrated-from 2026-11-29T00:00:00+08:00 --stopped-at <停服时间> --expected 1502 --stop-source <时间依据>`。对历史操作档，`--historical-engines <目录>` 提供 `scripts/verify-historical-rating-replay.mjs` 所列的本地历史引擎。可用 `git archive <版本> src` 解出对应源码，再用 `pnpm exec esbuild <路径>/src/game-engine.ts --bundle --platform=node --format=cjs --outfile=<目录>/<版本>/engine.cjs` 构建。脚本核对所有窗口文件和索引、验证档案结果、生成版本 2 的 `corrected-users.bin`、JSON、账号 CSV 与 Markdown 报告。生产启动时已验收的快照作为 `users.bin` 加载，遇到旧版本用户库会中止启动。构建后运行 `pnpm run test:rating` 验证结算与混合重算。
+构建后执行 `node scripts/recalculate-ratings.mjs --current <当前用户库> --legacy <Elo备份> --replays <窗口回放目录> --output <输出目录> --cutoff 1795353401960 --unrated-from 2026-11-29T00:00:00+08:00 --stopped-at <停服时间> --expected 1502 --stop-source <时间依据>`。对历史操作档，`--historical-engines <目录>` 提供 `scripts/verify-historical-rating-replay.mjs` 所列的本地历史引擎。可用 `git archive <版本> src` 解出对应源码，再用 `pnpm exec esbuild <路径>/src/game-engine.ts --bundle --platform=node --format=cjs --outfile=<目录>/<版本>/engine.cjs` 构建。脚本核对所有窗口文件和索引、验证档案结果、生成版本 2 的 `corrected-users.bin`、JSON、账号 CSV 与 Markdown 报告。无版本或版本 1 的旧库依旧通过离线纠正得到版本 2 快照。将已验收的快照作为 `users.bin` 加载后，启动迁移会将它升级至版本 3。构建后运行 `pnpm run test:rating` 验证结算、版本迁移与混合重算。
 
 ### 迷雾与回放
 

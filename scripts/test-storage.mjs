@@ -111,7 +111,7 @@ async function scenarioLegacyCompat() {
         users: [
           {
             ...legacyUser,
-            rating: 0,
+            rating: 1200,
             ratingDeviation: 350,
             ratingVolatility: 0.06,
             ratingDeviationAt: 1,
@@ -125,7 +125,9 @@ async function scenarioLegacyCompat() {
       }),
     );
     await users.ensureReady();
-    check('新评级版本使用兼容的二进制编码', users.getPublicProfile('legacy_user') !== null);
+    check('离线纠正后的版本 2 自动升到版本 3', (await decodeLegacy(usersFile)).ratingSystemVersion === 3);
+    check('未计分的旧账号内部 1500，显示 0', users.getRating('legacy_user').rating === 1500 && users.getPublicProfile('legacy_user')?.rating === 0);
+    check('版本 2 快照保留在备份中', (await decodeLegacy(`${usersFile}.bak`)).ratingSystemVersion === 2);
 
     const feeds = new FeedStore(dataDir);
     await feeds.ensureReady();

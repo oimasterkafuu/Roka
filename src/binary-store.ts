@@ -1,4 +1,4 @@
-import { copyFile, readFile, rename, writeFile } from 'node:fs/promises';
+import { copyFile, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
 import { deserialize, serialize } from 'node:v8';
@@ -40,23 +40,35 @@ export const decodeBinary = async <T>(content: Buffer): Promise<T> => {
 const backupPathOf = (filePath: string): string => `${filePath}.bak`;
 
 /**
- * 原子写入（临时文件 + rename），并在替换前把当前文件复制为 `.bak` 备份：
+ * 原子写入（临时文件 + rename），并在替换前将当前文件或已读出的快照原子写入 `.bak`。
  * 新文件写入/传输损坏或进程崩溃时，下次启动可回退到上一份完好数据。
  */
 export const writeFileAtomicWithBackup = async (
   filePath: string,
   content: Buffer | string,
+  backupContent?: Buffer,
 ): Promise<void> => {
   const tmpPath = `${filePath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-  await writeFile(tmpPath, content);
+  const backupTmpPath = `${tmpPath}.bak`;
   try {
-    await copyFile(filePath, backupPathOf(filePath));
-  } catch (error) {
-    if (!isMissingFileError(error)) {
-      throw error;
+    await writeFile(tmpPath, content);
+    if (backupContent !== undefined) {
+      await writeFile(backupTmpPath, backupContent);
+      await rename(backupTmpPath, backupPathOf(filePath));
+    } else {
+      const copied = await copyFile(filePath, backupTmpPath).then(
+        () => true,
+        (error) => {
+          if (!isMissingFileError(error)) throw error;
+          return false;
+        },
+      );
+      if (copied) await rename(backupTmpPath, backupPathOf(filePath));
     }
+    await rename(tmpPath, filePath);
+  } finally {
+    await Promise.allSettled([rm(tmpPath, { force: true }), rm(backupTmpPath, { force: true })]);
   }
-  await rename(tmpPath, filePath);
 };
 
 /**

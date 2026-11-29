@@ -78,8 +78,8 @@ function runWorker(workerOrigin = origin) {
 assert.deepEqual(config, {
   version: 1,
   enabled: true,
-  originPort: 443,
-  publicUrl: 'https://roka.oim.moe/',
+  originPort: 444,
+  publicUrl: 'https://roka.oim.moe:444/',
 });
 
 {
@@ -103,11 +103,11 @@ console.log('Pass-through verified for successful, 3xx, 4xx and untouched reques
   const { worker, calls, navigate } = runWorker();
   const failure = await navigate(`${origin}/about?access_token=secret#private`);
   assert.equal(failure.status, 301);
-  assert.equal(failure.headers.get('Location'), 'https://roka.oim.moe/about?__roka_sw_fallback=1#');
+  assert.equal(failure.headers.get('Location'), 'https://roka.oim.moe:444/about?__roka_sw_fallback=1#');
   assert.equal(failure.headers.get('Referrer-Policy'), 'no-referrer');
 
   worker.navigation = () => new Response(null, { status: 500 });
-  worker.config = () => Response.json({ ...config, originPort: 80, publicUrl: 'https://next.example' });
+  worker.config = () => Response.json({ ...config, originPort: 443, publicUrl: 'https://next.example' });
   const changed = await navigate(
     'https://name:password@previous.example/private/reset-token?x=secret#private',
   );
@@ -130,18 +130,23 @@ console.log('Pass-through verified for successful, 3xx, 4xx and untouched reques
 console.log('HTTP 301 verified for network and 5xx failures with valid config at the exact pinned URL.');
 
 {
-  const previousOrigin = 'https://roka.oim.moe:444';
+  const previousOrigin = 'https://roka.oim.moe';
+  const currentOrigin = 'https://roka.oim.moe:444';
+  const pinnedPayload = { ...config, publicUrl: `${previousOrigin}/` };
   const previousWorker = runWorker(previousOrigin);
+  previousWorker.worker.config = () => Response.json(pinnedPayload);
   const redirect = await previousWorker.navigate(`${previousOrigin}/develop/bot?private=1`);
-  const destination = 'https://roka.oim.moe/develop/bot?__roka_sw_fallback=1#';
+  const destination = `${currentOrigin}/develop/bot?__roka_sw_fallback=1#`;
   assert.equal(redirect.status, 301);
   assert.equal(redirect.headers.get('Location'), destination);
 
-  const currentWorker = runWorker('https://roka.oim.moe');
+  const currentWorker = runWorker(currentOrigin);
+  assert.equal(await currentWorker.navigate(), currentWorker.updating);
+  currentWorker.worker.config = () => Response.json(pinnedPayload);
   assert.equal(await currentWorker.navigate(), currentWorker.updating);
   assert.equal(await currentWorker.navigate(destination), currentWorker.updating);
   assert.equal(
-    currentWorker.navigate('https://roka.oim.moe/postreceive', { method: 'POST', mode: 'cors' }),
+    currentWorker.navigate(`${currentOrigin}/postreceive`, { method: 'POST', mode: 'cors' }),
     undefined,
   );
 }
@@ -164,8 +169,8 @@ console.log('HTTP 301 verified for network and 5xx failures with valid config at
     { ...config, publicUrl: '//roka.oim.moe/' },
     { ...config, publicUrl: 'http://roka.oim.moe/' },
     { ...config, publicUrl: 'javascript:alert(1)' },
-    { ...config, publicUrl: origin },
-    { ...config, publicUrl: 'https://roka.oim.moe:444/' },
+    { ...config, originPort: 443, publicUrl: origin },
+    { ...config, publicUrl: 'https://roka.oim.moe:8443/' },
     { ...config, publicUrl: 'https://roka.oim.moe:443/' },
     { ...config, publicUrl: 'https://name:password@roka.oim.moe/' },
     { ...config, publicUrl: 'https://roka.oim.moe/redirect' },

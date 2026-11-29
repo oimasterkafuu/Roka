@@ -19,7 +19,7 @@ const digest = require('node:crypto').createHash('sha256').update(JSON.stringify
 console.log(`[策略] 参数版本=${digest} 来源=${fs.existsSync(parameterFile) ? parameterFile : '默认'} 参数=${JSON.stringify(params)}`);
 const token = process.env.BOT_TOKEN;
 if (!token) throw new Error('请通过 BOT_TOKEN 环境变量提供鉴权令牌');
-const socket = io(process.env.BOT_SERVER || 'https://roka.oim.moe/', {
+const socket = io(process.env.BOT_SERVER || 'https://roka.oim.moe:444/', {
   autoConnect: false, transports: ['websocket', 'polling'], auth: { token }, reconnection: true,
 });
 const bot = attachBot(socket, {
