@@ -230,14 +230,7 @@ export class GameEngine {
 
   private readonly spec: boolean[];
 
-  private readonly gridTypeLast: number[][];
-
-  private readonly armyCntLast: number[][];
-
-  private readonly isolatedLast: number[][];
-
-  /** 迷雾帧 diff 基线（仅迷雾对局使用），与 gridTypeLast 平行按玩家维护。 */
-  private readonly fogLast: number[][];
+  private readonly playerSnapshotLast: (VisionSnapshot | undefined)[];
 
   private readonly deadOrder: number[];
 
@@ -383,10 +376,7 @@ export class GameEngine {
     this.lstMoves = Array.from({ length: pcnt }, () => [] as number[]);
     this.watching = Array.from({ length: pcnt }, () => true);
     this.spec = Array.from({ length: pcnt }, () => false);
-    this.gridTypeLast = Array.from({ length: pcnt }, () => []);
-    this.armyCntLast = Array.from({ length: pcnt }, () => []);
-    this.isolatedLast = Array.from({ length: pcnt }, () => []);
-    this.fogLast = Array.from({ length: pcnt }, () => []);
+    this.playerSnapshotLast = Array.from({ length: pcnt });
     this.deadOrder = Array.from({ length: pcnt }, () => 0);
     this.replayOps = Array.from({ length: pcnt }, () => []);
     this.lastActionTick = Array(pcnt).fill(0);
@@ -880,6 +870,26 @@ export class GameEngine {
     return this.fogVision?.snapshot(team, full) ?? { ...full, fog: null };
   }
 
+  private snapshotFields(snapshot: VisionSnapshot, previous?: VisionSnapshot) {
+    const baseline = snapshot.fog_color && !previous?.fog_color ? undefined : previous;
+    const fields: Pick<
+      UpdatePayload,
+      'grid_type' | 'army_cnt' | 'isolated' | 'fog' | 'fog_color' | 'is_diff'
+    > = {
+      grid_type: baseline ? getDiff(snapshot.grid_type, baseline.grid_type) : snapshot.grid_type,
+      army_cnt: baseline ? getDiff(snapshot.army_cnt, baseline.army_cnt) : snapshot.army_cnt,
+      isolated: baseline ? getDiff(snapshot.isolated, baseline.isolated) : snapshot.isolated,
+      is_diff: Boolean(baseline),
+    };
+    if (snapshot.fog) fields.fog = baseline?.fog ? getDiff(snapshot.fog, baseline.fog) : snapshot.fog;
+    if (snapshot.fog_color) {
+      fields.fog_color = baseline?.fog_color
+        ? getDiff(snapshot.fog_color, baseline.fog_color)
+        : snapshot.fog_color;
+    }
+    return fields;
+  }
+
   private async sendMap(stat: boolean): Promise<void> {
     let historyHash: string | undefined;
 
@@ -901,45 +911,21 @@ export class GameEngine {
 
       const fullSnapshot = stat || p === -1 || this.turn % 50 === 0 || randomInt(51) === 0;
 
-      const payload: UpdatePayload = fullSnapshot
-        ? {
-            grid_type: snapshot.grid_type,
-            army_cnt: snapshot.army_cnt,
-            isolated: snapshot.isolated,
-            lst_moves: p === -1 ? [] : [...this.lstMoves[p]],
-            leaderboard,
-            turn: this.turn,
-            kills,
-            game_end: stat,
-            is_diff: false,
-          }
-        : {
-            grid_type: getDiff(snapshot.grid_type, this.gridTypeLast[p]),
-            army_cnt: getDiff(snapshot.army_cnt, this.armyCntLast[p]),
-            isolated: getDiff(snapshot.isolated, this.isolatedLast[p]),
-            lst_moves: p === -1 ? [] : [...this.lstMoves[p]],
-            leaderboard,
-            turn: this.turn,
-            kills,
-            game_end: stat,
-            is_diff: true,
-          };
-
-      if (snapshot.fog) {
-        payload.fog = fullSnapshot ? snapshot.fog : getDiff(snapshot.fog, this.fogLast[p]);
-      }
+      const payload: UpdatePayload = {
+        ...this.snapshotFields(snapshot, fullSnapshot ? undefined : this.playerSnapshotLast[p]),
+        lst_moves: p === -1 ? [] : [...this.lstMoves[p]],
+        leaderboard,
+        turn: this.turn,
+        kills,
+        game_end: stat,
+      };
 
       if (historyHash) {
         payload.replay = historyHash;
       }
 
       if (p !== -1) {
-        this.gridTypeLast[p] = snapshot.grid_type;
-        this.armyCntLast[p] = snapshot.army_cnt;
-        this.isolatedLast[p] = snapshot.isolated;
-        if (snapshot.fog) {
-          this.fogLast[p] = snapshot.fog;
-        }
+        this.playerSnapshotLast[p] = snapshot;
         this.lstMove[p] = null;
         this.lstMoves[p] = [];
         this.update(this.playerSids[p], payload);
@@ -954,29 +940,14 @@ export class GameEngine {
           const povTeam = this.fogVision ? this.spectatorPovTeam(spectatorSid) : 0;
           const spectatorSnapshot = this.buildSnapshotFor(-1, povTeam);
           const previous = this.spectatorSnapshotLast.get(spectatorSid);
-          const full = stat || !previous;
           const spectatorPayload: UpdatePayload = {
-            grid_type: full
-              ? spectatorSnapshot.grid_type
-              : getDiff(spectatorSnapshot.grid_type, previous.grid_type),
-            army_cnt: full
-              ? spectatorSnapshot.army_cnt
-              : getDiff(spectatorSnapshot.army_cnt, previous.army_cnt),
-            isolated: full
-              ? spectatorSnapshot.isolated
-              : getDiff(spectatorSnapshot.isolated, previous.isolated),
+            ...this.snapshotFields(spectatorSnapshot, stat ? undefined : previous),
             lst_moves: [],
             leaderboard,
             turn: this.turn,
             kills,
             game_end: stat,
-            is_diff: !full,
           };
-          if (spectatorSnapshot.fog) {
-            spectatorPayload.fog = full
-              ? spectatorSnapshot.fog
-              : getDiff(spectatorSnapshot.fog, previous.fog ?? []);
-          }
           if (historyHash) spectatorPayload.replay = historyHash;
           this.spectatorSnapshotLast.set(spectatorSid, spectatorSnapshot);
           this.update(spectatorSid, spectatorPayload);
@@ -993,21 +964,14 @@ export class GameEngine {
   private fullFrameFromSnapshot(snapshot: VisionSnapshot, gameEnd: boolean): UpdatePayload {
     const leaderboard = this.buildLeaderboard();
     this.annotateLeaderboard(leaderboard);
-    const payload: UpdatePayload = {
-      grid_type: snapshot.grid_type,
-      army_cnt: snapshot.army_cnt,
-      isolated: snapshot.isolated,
+    return {
+      ...this.snapshotFields(snapshot),
       lst_moves: [],
       leaderboard,
       turn: this.turn,
       kills: {},
       game_end: gameEnd,
-      is_diff: false,
     };
-    if (snapshot.fog) {
-      payload.fog = snapshot.fog;
-    }
-    return payload;
   }
 
   /**
@@ -1096,12 +1060,7 @@ export class GameEngine {
     // 基线 = 最后实际下发的快照；视角切换后下一帧从新视野全量开始。
     const idx = this.playerSidToIndex.get(sid);
     if (idx !== undefined) {
-      this.gridTypeLast[idx] = snapshot.grid_type;
-      this.armyCntLast[idx] = snapshot.army_cnt;
-      this.isolatedLast[idx] = snapshot.isolated;
-      if (snapshot.fog) {
-        this.fogLast[idx] = snapshot.fog;
-      }
+      this.playerSnapshotLast[idx] = snapshot;
     }
     if (this.externalSpectatorSids.has(sid)) {
       this.spectatorSnapshotLast.set(sid, snapshot);
@@ -1192,12 +1151,7 @@ export class GameEngine {
     // 换绑后补发全量帧：保留观战席/已战败玩家已选的观战视角；同时把 diff 基线
     // 对齐到本次补发的快照（客户端 init_map 已重置棋盘，后续 diff 以此为准）。
     const snapshot = this.buildSnapshotFor(id, povTeam);
-    this.gridTypeLast[id] = snapshot.grid_type;
-    this.armyCntLast[id] = snapshot.army_cnt;
-    this.isolatedLast[id] = snapshot.isolated;
-    if (snapshot.fog) {
-      this.fogLast[id] = snapshot.fog;
-    }
+    this.playerSnapshotLast[id] = snapshot;
     this.update(newSid, this.fullFrameFromSnapshot(snapshot, false));
     return true;
   }

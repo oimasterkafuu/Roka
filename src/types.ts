@@ -165,6 +165,8 @@ export interface UpdatePayload {
    * diff 帧与 grid_type 一样以 [index, value] 对编码。
    */
   fog?: number[];
+  /** 当前可见或最后所见的玩家颜色（0 无归属）；仅过滤视角下发，编码同 fog。 */
+  fog_color?: number[];
   lst_moves: number[];
   leaderboard: LeaderboardEntry[];
   turn: number;
@@ -212,6 +214,7 @@ export interface ReplayTeamVision {
   omniscientFrom: number | null;
   cells: Map<number, number[]>;
   buildings: Map<number, number[]>;
+  colors: Map<number, number[]>;
 }
 
 export interface GameConfig extends LobbyConfig {

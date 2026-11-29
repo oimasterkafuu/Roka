@@ -296,6 +296,7 @@ function createBrowserRenderer(n, m, multiLine) {
     army_cnt: Array.from({ length: n }, () => Array(m)),
     isolated: Array.from({ length: n }, () => Array(m).fill(0)),
     fog: Array.from({ length: n }, () => Array(m).fill(0)),
+    fog_color: null,
     cell_elems: cells,
     extra_selected_cells: [],
     control_group_labels: new Map(),
@@ -339,6 +340,7 @@ function createBrowserRenderer(n, m, multiLine) {
       }
     },
     flat(key) {
+      if (key === 'fog_color') return Array.from(context.fog_color ?? new Uint8Array(n * m));
       return context[key].flat();
     },
     cells,
@@ -348,7 +350,7 @@ function createBrowserRenderer(n, m, multiLine) {
 function assertBrowserBoard(client, label) {
   if (client.browserError) throw client.browserError;
   assert(client.browser, `${client.name}：缺少真实客户端渲染器`);
-  for (const key of ['grid_type', 'army_cnt', 'fog']) {
+  for (const key of ['grid_type', 'army_cnt', 'fog', 'fog_color']) {
     assert.deepEqual(
       client.browser.flat(key),
       client.board[key],
@@ -519,6 +521,7 @@ function createGameClient(baseUrl, { cookie, room, name, autoReady = true, botTo
       army_cnt: new Array(data.n * data.m).fill(0),
       isolated: new Array(data.n * data.m).fill(0),
       fog: new Array(data.n * data.m).fill(0),
+      fog_color: new Array(data.n * data.m).fill(0),
       fogFieldSeen: false,
       fogFieldAbsent: false,
     };
@@ -550,6 +553,12 @@ function createGameClient(baseUrl, { cookie, room, name, autoReady = true, botTo
     merge('army_cnt', data.army_cnt);
     merge('isolated', data.isolated);
     merge('fog', data.fog);
+    if (data.fog_color === undefined) client.board.fog_color.fill(0);
+    else {
+      if (data.is_diff) assert.equal(data.fog_color.length % 2, 0);
+      else assert.equal(data.fog_color.length, client.n * client.m);
+      merge('fog_color', data.fog_color);
+    }
     if (client.browser && !client.browserError) {
       try {
         client.browser.update(data);
@@ -593,14 +602,21 @@ function assertFogInvariants(client) {
   if (!board.fogFieldSeen) {
     throw new Error(`${client.name}：迷雾对局的 update 帧缺少 fog 字段`);
   }
+  assert.ok(Array.isArray(client.updates.at(-1).fog_color), '队伍视角必须收到领土颜色数组');
   let foggedCells = 0;
   for (let idx = 0; idx < n * m; idx++) {
     const code = board.grid_type[idx];
     const fog = board.fog[idx];
     assert.ok([0, 1, 2].includes(fog));
-    if (!fog) continue;
+    if (!fog) {
+      assert.equal(board.fog_color[idx], code < 200 ? code % 50 : 0);
+      continue;
+    }
     foggedCells += 1;
-    if (fog === 2) assert.equal(code, 200, '从未探索不得泄露地形或建筑');
+    if (fog === 2) {
+      assert.equal(code, 200, '从未探索不得泄露地形或建筑');
+      assert.equal(board.fog_color[idx], 0, '从未探索不得泄露颜色');
+    }
     assert.equal(board.isolated[idx], 0, '迷雾不得泄露断联状态');
     const rememberedBuilding = code >= 51 && code < 150 && code % 50 > 0;
     if (!rememberedBuilding && code !== 200 && code !== 201 && code !== 204) {
@@ -625,6 +641,7 @@ async function testEliminatedSpectatorView() {
   const { GameEngine } = await import(pathToFileURL(path.join(rootDir, 'dist', 'game-engine.js')).href);
   let browser = null;
   const frames = [];
+  let reboundFrame;
   const engine = await GameEngine.create(
     {
       speed: 1,
@@ -645,6 +662,7 @@ async function testEliminatedSpectatorView() {
     'eliminated-spectator-view',
     {
       update: (sid, frame) => {
+        if (sid === 'sid-b-reconnected') reboundFrame = frame;
         if (sid !== 'spectator' && sid !== 'early-spectator') return;
         frames.push(frame);
         if (sid === 'spectator') browser?.update(frame);
@@ -670,6 +688,9 @@ async function testEliminatedSpectatorView() {
     engine.gridType[0][player] = -2;
     engine.armyCnt[0][player] = 10;
   }
+  const target = engine.m + 2;
+  engine.owner[1][2] = 3;
+  engine.armyCnt[1][2] = 20;
   engine.advanceVision();
   engine.addSpectator('spectator');
   engine.setSpectatorView('spectator', 2);
@@ -681,6 +702,35 @@ async function testEliminatedSpectatorView() {
   );
   assert(aliveFrame.grid_type.includes(102), '存活队伍必须看到自己的主城');
   assert(browser.cells[0][2].className.includes('general'), '存活队伍主城必须实际渲染');
+  assert.equal(aliveFrame.fog_color[target], 3);
+  engine.owner[1][2] = 1;
+  engine.advanceVision();
+  await engine.sendMap(false);
+  assert.equal(frames.at(-1).is_diff, true);
+  assert.deepEqual(frames.at(-1).fog_color, [target, 1]);
+  assert.equal(browser.flat('fog_color')[target], 1);
+
+  engine.isolated[0][2] = true;
+  engine.isolated[1][2] = true;
+  engine.advanceVision();
+  await engine.sendMap(false);
+  assert.equal(browser.flat('grid_type')[target], 200);
+  assert.match(browser.cells[1][2].className, /\bc1 fog fog-color-memory\b/);
+  assert.equal(browser.cells[1][2].innerHTML, '');
+  engine.owner[1][2] = 3;
+  engine.gridType[1][2] = -1;
+  engine.armyCnt[1][2] = 99;
+  engine.advanceVision();
+  await engine.sendMap(false);
+  assert.deepEqual(frames.at(-1).fog_color, []);
+  assert.match(browser.cells[1][2].className, /\bc1 fog fog-color-memory\b/);
+  assert.equal(engine.rebindPlayer('sid-b', 'sid-b-reconnected'), true);
+  assert.equal(reboundFrame.is_diff, false);
+  assert.equal(reboundFrame.fog_color[target], 1);
+  assert.equal(reboundFrame.fog[target], 1);
+  assert.equal(reboundFrame.grid_type[target], 200);
+  assert.equal(reboundFrame.army_cnt[target], 0);
+  assert.equal(reboundFrame.isolated[target], 0);
 
   engine.markEliminated(1);
   for (let i = 0; i < engine.n; i++) {
@@ -696,6 +746,8 @@ async function testEliminatedSpectatorView() {
   await engine.sendMap(false);
   const automaticFallback = frames.at(-1);
   assert.equal(automaticFallback.is_diff, true, '已选队伍淘汰后的自动回退应保持差分广播');
+  assert.equal(Object.hasOwn(automaticFallback, 'fog_color'), false);
+  assert.ok(browser.flat('fog_color').every((color) => color === 0));
   assert(
     browser.flat('fog').every((value) => value === 0),
     '已选队伍淘汰后不得继续发送全 fog 视野',
@@ -743,7 +795,7 @@ async function testEliminatedSpectatorView() {
   );
   assert.deepEqual(earlyFrame.grid_type.slice(1, 4), [101, 102, 103], '空视野保留旧主城，不显示新指挥所');
   assert(earlyFrame.army_cnt.every((army) => army === 0), '空视野不得泄露当前兵力');
-  log('场景 4 通过：淘汰队伍回退全图，存活但无领土队伍不泄露全图');
+  log('场景 4 通过：观战颜色差分、重连记忆、淘汰队伍回退全图与空视野过滤');
 }
 
 async function main() {
@@ -836,6 +888,7 @@ async function main() {
     throw new Error('观战者默认应为全图视野（fog 全 0、双方主城可见）');
   }
   assertBrowserBoard(s, '初始全图及后续差分');
+  assert.ok(s.updates.every((frame) => !Object.hasOwn(frame, 'fog_color')));
 
   async function switchSpectatorView(team, label) {
     const start = s.updates.length;
@@ -846,12 +899,16 @@ async function main() {
     for (const key of ['grid_type', 'army_cnt', 'isolated', 'fog']) {
       assert.equal(full?.[key]?.length, s.n * s.m, `${label}全量帧 ${key} 长度无效`);
     }
+    if (team) assert.equal(full.fog_color.length, s.n * s.m);
+    else assert.equal(Object.hasOwn(full, 'fog_color'), false);
     assertBrowserBoard(s, label);
     await waitFor(
       () => s.updates.slice(start + 1).some((frame) => frame.is_diff === true),
       10_000,
       `${label}后续差分帧`,
     );
+    const diff = s.updates.slice(start + 1).find((frame) => frame.is_diff);
+    assert.equal(Object.hasOwn(diff, 'fog_color'), team > 0);
     assertBrowserBoard(s, `${label}后续差分`);
   }
 
@@ -942,7 +999,8 @@ async function main() {
   if (c.board.fogFieldSeen || d.board.fogFieldSeen) {
     throw new Error('未开启迷雾的对局出现了 fog 字段');
   }
-  log('场景 2 通过：普通对局协议不变（无 fog 字段）');
+  assert.ok([...c.updates, ...d.updates].every((frame) => !Object.hasOwn(frame, 'fog_color')));
+  log('场景 2 通过：普通对局无 fog 或 fog_color 字段');
 
   // 场景 3：Bot 房间强制禁用迷雾（issue #51）
   log('场景 3：Bot 进房强制关闭迷雾');

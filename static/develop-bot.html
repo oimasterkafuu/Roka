@@ -408,8 +408,8 @@ socket.on('set_id', (id) =&gt; {
               <th>整体结构</th>
               <td>
                 <code
-                  >{ grid_type, army_cnt, isolated, fog?, lst_moves, leaderboard, turn, kills, game_end,
-                  is_diff, replay? }</code
+                  >{ grid_type, army_cnt, isolated, fog?, fog_color?, lst_moves, leaderboard, turn, kills,
+                  game_end, is_diff, replay? }</code
                 >
               </td>
             </tr>
@@ -423,14 +423,14 @@ socket.on('set_id', (id) =&gt; {
             <tr>
               <th><code>is_diff = false</code></th>
               <td>
-                &#32;全量帧，三个地图数组长度均为&#32;<code>n*m</code>。开局、每 50
+                &#32;全量帧，所有下发的地图数组长度均为&#32;<code>n*m</code>。开局、每 50
                 Tick、随机补发、终局、重连与观战视角切换时会发送；中途进房的观战者首帧也是全量帧。&#32;
               </td>
             </tr>
             <tr>
               <th><code>is_diff = true</code></th>
               <td>
-                &#32;差分帧，<code>grid_type</code>、<code>army_cnt</code>、<code>isolated</code>&#32;与可选&#32;<code>fog</code>&#32;都编码为&#32;<code
+                &#32;差分帧，<code>grid_type</code>、<code>army_cnt</code>、<code>isolated</code>&#32;与可选&#32;<code>fog</code>、<code>fog_color</code>&#32;都编码为&#32;<code
                   >[idx0, val0, idx1, val1, ...]</code
                 >。bot 应维护全量缓存并逐对覆盖；空数组表示没有变化。&#32;
               </td>
@@ -442,8 +442,16 @@ socket.on('set_id', (id) =&gt; {
             <tr>
               <th><code>fog</code></th>
               <td>
-                &#32;可选数组，仅迷雾对局的实时帧下发。<code>0</code>&#32;表示当前可见，<code>1</code>&#32;表示视野外的浅灰格，<code>2</code>&#32;表示从未探索的深灰格；浅灰格还会保留最后所见建筑符号和归属色，但不含兵力。全视野接收者在迷雾局收到全
-                0；全部可视模式不下发此数组。差分帧同样使用 index-value 对。&#32;
+                &#32;可选数组，仅迷雾对局的实时帧下发。<code>0</code>&#32;表示当前可见，<code>1</code>&#32;表示视野外的浅灰格，<code>2</code>&#32;表示从未探索的深灰格。视野外格子的兵力和断联状态均为
+                0。全视野接收者在迷雾局收到全 0；全部可视模式不下发此数组。&#32;
+              </td>
+            </tr>
+            <tr>
+              <th><code>fog_color</code></th>
+              <td>
+                &#32;仅正常或已探索模式的队伍过滤视角下发，按行优先排列，差分使用相同下标。可见格为当前归属的玩家编号，视野外已探索格为最后看见的编号；0
+                表示没有记住归属。重新看见中立地块时清为 0，从未看见的格子也是
+                0。字段只用于显示灰化的领土颜色，视野外的实际归属、兵力、断联状态和新建筑不可由此字段获知。全图观战和全部可视模式省略该字段。&#32;
               </td>
             </tr>
             <tr>
@@ -594,11 +602,11 @@ socket.on('set_id', (id) =&gt; {
         <p>
           正常（默认）按队共享当前视野和探索历史；已探索模式预先显示视野外的自然地形；全部可视开放全图。观战和已出局玩家默认全图。
         </p>
-        <p>己方格子总是可见；只有未断联的己方格子提供切比雪夫半径 1 的邻格视野。断联格不会探索邻格。</p>
+        <p>己方格子总是可见；未断联的普通己方格提供 3×3 视野，指挥所和主城提供 5×5 视野。断联格只看自身。</p>
         <ul>
           <li>
-            &#32;浅灰格：山脉为&#32;<code>201</code>，所有沼泽为&#32;<code>204</code>，其余格子为&#32;<code>200</code>；<code>army_cnt</code>&#32;与&#32;<code>isolated</code>&#32;都为
-            0，<code>fog=1</code>。&#32;
+            &#32;浅灰格：山脉为&#32;<code>201</code>，所有沼泽为&#32;<code>204</code>，建筑保留最后所见编码，其余格子为&#32;<code>200</code>；<code>army_cnt</code>&#32;与&#32;<code>isolated</code>&#32;都为
+            0，<code>fog=1</code>；领土记忆见&#32;<code>fog_color</code>。&#32;
           </li>
           <li>深灰格：服务端只下发空地 200，兵力和断联状态均为 0；不得将其视为已知可通行。</li>
           <li>视野内：真实地形、归属与兵力完整下发，包括敌方指挥所与主城。</li>
@@ -731,7 +739,7 @@ socket.emit('build', { x: 3, y: 4, op: 'c' });</code></pre>
           &#32;仅迷雾对局的非存活参赛者可用，存活参赛者的请求无效。<code>{ team }</code>&#32;中&#32;<code
             >team &gt; 0</code
           >&#32;且队伍仍存活时，切换到该队视野；普通地块为 3×3、指挥所和主城为
-          5×5，孤军只看自身，视野外保留最后所见建筑但不含兵力。其他值恢复全图。切换后立即补发全量帧并对齐差分基线。&#32;
+          5×5，孤军只看自身。视野外保留最后所见的建筑和领土颜色。其他值恢复全图。切换后立即补发全量帧并对齐差分基线。&#32;
         </p>
       </section>
       <section class="doc-panel">
@@ -818,11 +826,14 @@ function applyUpdate(frame) {
     applyDiff(frame.army_cnt, fullArmy);
     applyDiff(frame.isolated, fullIsolated);
     if (frame.fog) applyDiff(frame.fog, fullFog);
+    if (frame.fog_color) applyDiff(frame.fog_color, fullFogColor);
+    else fullFogColor = null;
   } else {
     fullGrid = frame.grid_type.slice();
     fullArmy = frame.army_cnt.slice();
     fullIsolated = frame.isolated.slice();
     if (frame.fog) fullFog = frame.fog.slice();
+    fullFogColor = frame.fog_color?.slice() ?? null;
   }
 
   const removed = new Set(frame.lst_moves);

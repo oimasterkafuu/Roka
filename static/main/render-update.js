@@ -1,19 +1,18 @@
 function applyReplayFogView() {
   var history = replay_data.vision.get(replay_view_team);
+  var filtered = history && (history.omniscientFrom === null || cur_turn < history.omniscientFrom);
   for (var row = 0; row < n; row++)
     for (var col = 0; col < m; col++) {
       var cell = row * m + col;
-      fog[row][col] = replayFogAt(history, replay_data.meta.fog_mode, cell, cur_turn);
-      if (fog[row][col] !== 1) continue;
-      var changes = history.buildings.get(cell),
-        low = 0,
-        high = changes ? changes.length / 2 : 0;
-      while (low < high) {
-        var mid = (low + high) >>> 1;
-        if (changes[mid * 2] <= cur_turn) low = mid + 1;
-        else high = mid;
+      var fogState = replayFogAt(history, replay_data.meta.fog_mode, cell, cur_turn);
+      fog[row][col] = fogState;
+      if (fogState === 1) {
+        replay_building_memory[cell] = replayMemoryAt(history.buildings.get(cell), cur_turn);
+        fog_color[cell] = replayMemoryAt(history.colors.get(cell), cur_turn);
+      } else {
+        var cellType = grid_type[row][col];
+        fog_color[cell] = filtered && fogState === 0 && cellType < 200 ? cellType % 50 : 0;
       }
-      replay_building_memory[cell] = low ? changes[low * 2 - 1] : 0;
     }
 }
 function replayBuildingCode(cellType) {
@@ -99,12 +98,11 @@ function render() {
       var cellType = displayGrid[i][j];
       var cellArmy = displayArmy[i][j];
       var memoryType = is_replay && fogState === 1 ? replay_building_memory[i * m + j] || 0 : 0;
-      if (is_replay && fogState) {
-        if (fogState === 2) cellType = 200;
-        else if (memoryType) cellType = memoryType;
+      if (fogState === 2) cellType = 200;
+      else if (is_replay && fogState === 1) {
+        if (memoryType) cellType = memoryType;
         else if (cellType >= 150 && cellType < 200) cellType = 204;
         else if (cellType !== 201 && cellType !== 204) cellType = 200;
-        cellArmy = 0;
       }
       var fogMemory = fogState === 1 && replayBuildingCode(cellType) > 0;
       var cellIsolated = fogState ? 0 : isolated[i][j];
@@ -126,7 +124,7 @@ function render() {
           cls += ' isolated';
           if (cellIsolated === 1) cls += ' isolated-fresh';
         }
-        if (!fogMemory && (cellArmy || cellType == 50)) {
+        if (!fogState && (cellArmy || cellType == 50)) {
           txt = String(cellArmy);
           // 兵力数字超过 4 位时按位数档缩小字体（issue #116）：只缩不放大，
           // ≤4 位维持默认字号。
@@ -140,9 +138,12 @@ function render() {
       } else if (cellType == 204) {
         cls += ' swamp';
       }
+      var memoryColor = fogState === 1 ? fog_color?.[i * m + j] : 0;
+      if (memoryColor && !fogMemory) cls += ' c' + memoryColor;
       if (fogState === 1) cls += ' fog';
       else if (fogState === 2) cls += ' fog-unexplored';
       if (fogMemory) cls += ' fog-memory';
+      if (memoryColor) cls += ' fog-color-memory';
       if (!fogState && i == selx && j == sely) {
         if (selt == 1) {
           cls += ' selected';
@@ -223,6 +224,13 @@ function update(data, options) {
         fog[parseInt(t / m)][t % m] = data.fog[i * 2 + 1];
       }
     }
+    if (data.fog_color) {
+      for (var offset = 0; offset < data.fog_color.length; offset += 2) {
+        fog_color[data.fog_color[offset]] = data.fog_color[offset + 1];
+      }
+    } else if (!is_replay) {
+      fog_color = null;
+    }
   } else {
     for (var i = 0, t = 0; i < n; i++) {
       for (var j = 0; j < m; j++) {
@@ -247,6 +255,9 @@ function update(data, options) {
           fog[i][j] = data.fog[t++];
         }
       }
+    }
+    if (!is_replay) {
+      fog_color = data.fog_color ? Uint8Array.from(data.fog_color) : null;
     }
   }
   if (is_replay && !options?.silent) applyReplayFogView();
