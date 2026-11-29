@@ -11,6 +11,7 @@ const deriveLastGameAt = (user, now) => {
       if (
         point &&
         typeof point === 'object' &&
+        point.migration !== true &&
         typeof point.t === 'number' &&
         Number.isFinite(point.t) &&
         point.t > 0 &&

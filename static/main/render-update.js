@@ -508,6 +508,7 @@ function update(data, options) {
     lost = true;
   }
   if (data.game_end) {
+    renderUnratedReason('#match-unrated-reason', data.unrated_reason);
     player = 0;
     clearAllRoutes();
     if ($('#status-alert').css('display') == 'none') {

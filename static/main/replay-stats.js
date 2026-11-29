@@ -67,7 +67,7 @@ function initReplayTitle() {
       return entry.uid;
     }),
   );
-  $('#replay-title').html(parts.join(' &gt; '));
+  $('#replay-title-rank').html(parts.join(' &gt; '));
   $('#replay-title').css('display', '');
 }
 

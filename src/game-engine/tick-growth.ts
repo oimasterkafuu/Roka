@@ -21,6 +21,7 @@ interface TickGrowthInput {
   armyCnt: Grid<number>;
   isolated: Grid<boolean>;
   simpleCrownOwners: ReadonlySet<number>;
+  noBurstOwners?: ReadonlySet<number>;
   pstat: number[];
   leftGameValue: number;
 }
@@ -81,7 +82,7 @@ const applyTickGrowth = (input: TickGrowthInput): void => {
       if (plainGrowth) {
         input.armyCnt[i][j] += 1;
       }
-      if (burst) {
+      if (burst && !input.noBurstOwners?.has(ownerId)) {
         input.armyCnt[i][j] += 1;
       }
     }

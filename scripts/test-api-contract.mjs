@@ -9,6 +9,7 @@ import { createHmac } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { io } from 'socket.io-client';
 import { UserStore } from '../dist/auth-store.js';
+import { seedRatings } from './rating-test-fixture.mjs';
 
 const dir = await mkdtemp(path.join(tmpdir(), 'roka-contract-'));
 const probe = net.createServer();
@@ -20,6 +21,11 @@ const secret = 'contract-test-secret';
 const store = new UserStore(dir);
 await store.ensureReady();
 await store.register('contract_user', 'contract-pass');
+await store.register('rating_opponent', 'contract-pass');
+await seedRatings(store, { rating_opponent: 150 });
+await store.applyRatedGame('contract-rating-fixture', [
+  { uid: 'contract_user', team: 1, rank: 1 }, { uid: 'rating_opponent', team: 2, rank: 2 },
+]);
 const sid = await store.rotateSession('contract_user');
 const token = jwt.sign({ sub: 'contract_user', sid }, secret);
 const cookie = `auth_token=${token}`;
@@ -68,6 +74,15 @@ try {
   }
   for (const route of ['/', '/replays', '/api/rooms', '/api/replays'])
     assert.equal((await fetch(base + route)).status, 200, route);
+  const profile = await (await fetch(`${base}/api/profile/contract_user`)).json();
+  const board = (await (await fetch(`${base}/api/leaderboard`)).json()).items.find((entry) => entry.username === 'contract_user');
+  const me = await (await fetch(`${base}/api/auth/me`, { headers: { cookie } })).json();
+  assert.equal(profile.ratingGames, 1);
+  assert.equal(profile.provisional, true);
+  for (const rating of [board, me.rating]) {
+    for (const field of ['rating', 'ratingVolatility', 'ratingGames', 'provisional']) assert.equal(profile[field], rating[field]);
+    assert.ok(Math.abs(profile.ratingDeviation - rating.ratingDeviation) < 0.01);
+  }
   const body = JSON.stringify({ ref: 'refs/heads/other' }, null, 2);
   const headers = {
     cookie,

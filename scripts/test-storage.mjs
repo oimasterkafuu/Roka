@@ -102,6 +102,9 @@ async function scenarioLegacyCompat() {
     const users = new UserStore(dataDir);
     await users.ensureReady();
     check('旧格式 users.bin 可读', users.getPublicProfile('legacy_user') !== null);
+    const migrated = await decodeLegacy(path.join(dataDir, 'users.bin'));
+    check('评分版本和校准报告随用户原子落盘', migrated.ratingSystemVersion === 1 && migrated.ratingMigrationReport.defaultUsers === 1);
+    check('旧新手迁移保留 0 分和 0 局', migrated.users[0].rating === 0 && migrated.users[0].ratingGames === 0 && migrated.users[0].ratingDeviation === 350);
 
     const feeds = new FeedStore(dataDir);
     await feeds.ensureReady();
@@ -211,6 +214,7 @@ async function scenarioReplayStore() {
         swamp_ratio: 0,
         speed: 1,
         fog_mode: 'visible',
+        ai_difficulty: 'normal',
       },
       total_turns: n,
       player_ops: [[{ op: 'w', n }]],

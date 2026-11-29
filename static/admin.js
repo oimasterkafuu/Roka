@@ -839,7 +839,7 @@ function renderBots() {
       ['allowTeam', '组队'],
       ['allowFog', '迷雾远征'],
       ['allowMultiLine', '多线争锋'],
-      ['allowSimple', '简单模式'],
+      ['allowSimple', '简单和极易模式'],
     ].forEach(function (item) {
       var key = item[0];
       inputs[key] = $('<input type="checkbox" />')
@@ -849,8 +849,8 @@ function renderBots() {
     });
     inputs.simpleDeltaRating = $('<input type="number" min="0" max="4000" step="1" required />')
       .val(bot.simpleDeltaRating)
-      .attr('aria-label', bot.username + ' 简单模式 Rating 扣减');
-    $('<td data-label="简单模式 Rating 扣减"></td>').append(inputs.simpleDeltaRating).appendTo($tr);
+      .attr('aria-label', bot.username + ' 简单和极易模式 Rating 门槛差值');
+    $('<td data-label="简单和极易模式 Rating 门槛差值"></td>').append(inputs.simpleDeltaRating).appendTo($tr);
     $('<td data-label="启动时间"></td>').text(fullTime(bot.startedAt)).appendTo($tr);
     $('<td data-label="连接状态"></td>')
       .append(

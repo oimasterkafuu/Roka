@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { seedRatings } from './rating-test-fixture.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -121,10 +122,7 @@ try {
 
   await store.register('RatedA', 'password');
   await store.register('RatedB', 'password');
-  await store.applyRatingUpdates([
-    { username: 'RatedA', delta: 1000 },
-    { username: 'RatedB', delta: 1000 },
-  ]);
+  await seedRatings(store, { RatedA: 1600, RatedB: 1600 });
   assert.equal(store.getRatingRank('RatedA').rawRank, 1, 'rating ties use registration order');
   assert.equal(store.getRatingRank('RatedB').rawRank, 2, 'rating ties use registration order');
   assert.equal(store.getRatingRank('Alpha'), null, 'unrated users are excluded from rating rank');

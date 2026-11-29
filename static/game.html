@@ -7,6 +7,7 @@
     <link rel="apple-touch-icon" href="/icons/icon-180.png?v={{V}}" />
     <!--会话戳由服务端渲染本页时注入 content：真人验证凭据只随页面下发，不再出现在任何 JSON 接口。-->
     <meta name="roka-session-stamp" content="" />
+    <meta name="roka-replay-unrated" content="" />
     <meta
       name="viewport"
       content="width=device-width, height=device-height, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=0"
@@ -75,7 +76,10 @@
         </div>
       </div>
     </div>
-    <div class="fixed-center-horizontal background" id="replay-title" style="display: none"></div>
+    <div class="fixed-center-horizontal background" id="replay-title" style="display: none">
+      <span id="replay-ai-difficulty"></span><span id="replay-unrated-reason" style="display: none"></span
+      ><span id="replay-title-rank"></span>
+    </div>
     <div id="game-info">
       <div id="game-leaderboard-scroll">
         <table id="game-leaderboard" style="display: none">
@@ -192,11 +196,15 @@
         <div id="ai-difficulty-section" style="display: none">
           <h3>AI 难度：</h3>
           <div class="tabs background unselectable" id="tabs-ai-difficulty">
-            <input type="hidden" value="正常" />
-            <div class="inline-button inverted">正常</div>
+            <input type="hidden" value="中等" />
+            <div class="inline-button inverted">中等</div>
             <div class="inline-button">简单</div>
+            <div class="inline-button">极易</div>
           </div>
-          <p>简单模式仅影响官方 Bot：主城产兵减半。</p>
+          <p>
+            简单和极易模式下，官方 Bot 主城只在偶数 Tick 增兵。极易模式下，官方 Bot
+            普通领土在爆发期没有额外增兵。两档均不计 Rating。
+          </p>
         </div>
         <div id="multi-line-mode-section">
           <h3>多线争锋：</h3>
@@ -283,6 +291,7 @@
         <button class="inverted">返回房间</button><br />
         <button class="inverted" style="display: none">查看回放</button><br />
         <button class="inverted">退出</button>
+        <p id="match-unrated-reason" style="display: none"></p>
       </center>
     </div>
     <div class="alert center" id="surrender-alert" style="display: none">

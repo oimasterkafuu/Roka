@@ -4,9 +4,16 @@ export const MAX_TEAMS = 16;
 export const FOG_MODES = ['normal', 'explored', 'visible'] as const;
 export type FogMode = (typeof FOG_MODES)[number];
 export const isFogMode = (value: unknown): value is FogMode => FOG_MODES.some((mode) => mode === value);
-export type AiDifficulty = 'normal' | 'simple';
+export const AI_DIFFICULTIES = ['normal', 'simple', 'very_easy'] as const;
+export type AiDifficulty = (typeof AI_DIFFICULTIES)[number];
+export const AI_DIFFICULTY_LABELS: Record<AiDifficulty, string> = {
+  normal: '中等',
+  simple: '简单',
+  very_easy: '极易',
+};
+export type UnratedReason = 'simple_mode' | 'very_easy_mode' | 'unequal_team_sizes';
 export const isAiDifficulty = (value: unknown): value is AiDifficulty =>
-  value === 'normal' || value === 'simple';
+  AI_DIFFICULTIES.some((difficulty) => difficulty === value);
 export const REPLAY_OPS_VERSION = 'RKL1';
 
 export type MapRegion = 'qin' | 'han' | 'tang' | 'song' | 'yuan' | 'ming' | 'liao' | 'china' | 'taiwan';
@@ -175,6 +182,7 @@ export interface UpdatePayload {
   game_end: boolean;
   is_diff: boolean;
   replay?: string;
+  unrated_reason?: UnratedReason;
 }
 
 /** 内部回放帧；历史操作字段不属于实时 socket 契约。 */
@@ -250,6 +258,7 @@ export interface ReplayListItem {
   id: string;
   rank: string[];
   turn: number;
+  unrated_reason?: UnratedReason;
   /**
    * 终局名次的队伍分组（组序 = 队伍名次序，组内 = 个人名次序），
    * 由 buildFinalRankTeams 在归档时写入，供回放列表组队合并展示。

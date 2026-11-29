@@ -26,6 +26,7 @@ import {
 } from './game-engine/constants';
 import { selectRandomGenerals } from './game-engine/general-selection';
 import { buildFinalRank, buildFinalRankTeams, buildLeaderboard } from './game-engine/leaderboard';
+import { getMatchUnratedReason } from './rating-eligibility';
 import { buildFullVisionArrays, FlatMapArrays } from './game-engine/map-encoding';
 import { FogVision, VisionSnapshot } from './game-engine/fog-vision';
 import { buildReplayPatch, getDiff } from './game-engine/replay-helpers';
@@ -342,7 +343,7 @@ export class GameEngine {
     this.fogMode = gameConf.fog_mode;
     this.aiDifficulty = gameConf.ai_difficulty ?? 'normal';
     this.serverBotSeats = new Set(gameConf.server_bot_seats);
-    this.simpleCrownOwners = this.aiDifficulty === 'simple' ? this.serverBotSeats : new Set();
+    this.simpleCrownOwners = this.aiDifficulty === 'normal' ? new Set() : this.serverBotSeats;
     this.multiLine = gameConf.multi_line === true;
     this.mapSeed = resolveMapSeed(
       this.mapMode,
@@ -955,6 +956,10 @@ export class GameEngine {
 
   private async sendMap(stat: boolean): Promise<void> {
     let historyHash: string | undefined;
+    const unratedReason = stat
+      ? getMatchUnratedReason(this.replayMeta.ai_difficulty, this.replayMeta.player_teams)
+      : undefined;
+    const ratingStatus = unratedReason ? { unrated_reason: unratedReason } : {};
 
     const kills = this.recentKills;
     this.recentKills = {};
@@ -985,6 +990,7 @@ export class GameEngine {
         turn: this.turn,
         kills,
         game_end: stat,
+        ...ratingStatus,
       };
 
       if (historyHash) {
@@ -1014,6 +1020,7 @@ export class GameEngine {
             turn: this.turn,
             kills,
             game_end: stat,
+            ...ratingStatus,
           };
           if (historyHash) spectatorPayload.replay = historyHash;
           this.spectatorSnapshotLast.set(spectatorSid, spectatorSnapshot);
@@ -1635,6 +1642,7 @@ export class GameEngine {
       armyCnt: this.armyCnt,
       isolated: this.isolated,
       simpleCrownOwners: this.simpleCrownOwners,
+      noBurstOwners: this.aiDifficulty === 'very_easy' ? this.serverBotSeats : undefined,
       pstat: this.pstat,
       leftGameValue: LEFT_GAME,
     });

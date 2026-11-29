@@ -172,11 +172,14 @@ try {
   const restartBytes = await readFile(file);
   await store.ensureReady();
   assert.deepEqual(await readFile(file), restartBytes);
-  await store.applyRatingUpdates([{ username: 'Milkcat', delta: 0 }]);
+  await store.applyRatedGame('return-match', [
+    { uid: 'Milkcat', team: 1, rank: 1 }, { uid: 'active_11', team: 2, rank: 1 },
+  ]);
   assert.ok(store.getRatingRank('Milkcat'));
   assert.equal(store.getPublicProfile('Milkcat').ratingGames, 274);
+  assert.equal(store.getPublicProfile('Milkcat').rating, 1944, 'equal-rating draw refreshes activity without changing R');
   console.log(
-    'ok - runtime persistence, restart/login, seven-day boundary, bans, stable full ranking, top10/profile, rank11, zero-delta settlement',
+    'ok - runtime persistence, restart/login, seven-day boundary, bans, stable full ranking, top10/profile, rank11, draw settlement',
   );
 
   const source = await readFile(new URL('../static/profile.js', import.meta.url), 'utf8');

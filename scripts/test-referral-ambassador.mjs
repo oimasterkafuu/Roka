@@ -10,6 +10,8 @@ import jwt from 'jsonwebtoken';
 import { UserStore, getAmbassadorBadgeLevel, getGamePoints } from '../dist/auth-store.js';
 import { AuthService } from '../dist/server/auth-service.js';
 import { LobbyService, REFERRAL_MIN_DURATION_MS, REFERRAL_MIN_TURNS } from '../dist/server/lobby-service.js';
+import { updateGlicko2 } from '../dist/glicko2.js';
+import { seedRatings } from './rating-test-fixture.mjs';
 
 const rootDir = path.resolve(new URL('..', import.meta.url).pathname);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -109,6 +111,7 @@ try {
   await store.register('Alpha', 'password');
   await store.register('Existing', 'password');
   await store.register('NewPlayer', 'password', 'Alpha');
+  await seedRatings(store, { Existing: 100 });
   const lobby = new LobbyService({}, store);
   const result = [
     { uid: 'NewPlayer', team: 1, rank: 1 },
@@ -120,16 +123,14 @@ try {
     elapsedMs: REFERRAL_MIN_DURATION_MS,
     humanUsernames: new Set(['newplayer', 'existing']),
   };
-  await lobby.applyGameResult(result, { ...validGame, turn: REFERRAL_MIN_TURNS - 1 });
+  await lobby.applyGameResult(result, 'short-turns', { ...validGame, turn: REFERRAL_MIN_TURNS - 1 });
   assert.equal(store.listReferralsForAdmin()[0].status, 'pending', 'short turn count does not activate');
-  await lobby.applyGameResult(result, { ...validGame, elapsedMs: REFERRAL_MIN_DURATION_MS - 1 });
+  await lobby.applyGameResult(result, 'short-duration', { ...validGame, elapsedMs: REFERRAL_MIN_DURATION_MS - 1 });
   assert.equal(store.listReferralsForAdmin()[0].status, 'pending', 'short duration does not activate');
-  await lobby.applyGameResult(result, { ...validGame, humanUsernames: new Set(['newplayer']) });
+  await lobby.applyGameResult(result, 'bot-match', { ...validGame, humanUsernames: new Set(['newplayer']) });
   assert.equal(store.listReferralsForAdmin()[0].status, 'pending', 'bot match does not activate');
-  const newRatingBefore = store.getRating('NewPlayer').rating;
-  const existingRatingBefore = store.getRating('Existing').rating;
-  const expectedDelta = 128 * (1 - 1 / (1 + 10 ** ((existingRatingBefore - newRatingBefore) / 400)));
-  await lobby.applyGameResult(result, validGame);
+  const expectedRating = updateGlicko2(store.getRating('NewPlayer'), [{ ...store.getRating('Existing'), score: 1 }]).rating;
+  await lobby.applyGameResult(result, 'activation-match', validGame);
   assert.equal(store.listReferralsForAdmin()[0].status, 'active');
   assert.equal(
     store.getPoints('NewPlayer'),
@@ -137,10 +138,10 @@ try {
     'normal game points are unchanged by activation',
   );
   assert.equal(store.getRating('NewPlayer').ratingGames, 4, 'normal rating settlement is unchanged');
-  const expectedRating = Math.round((newRatingBefore + expectedDelta) * 10) / 10;
-  assert.equal(store.getRating('NewPlayer').rating, expectedRating, 'no ambassador rating bonus');
-  await lobby.applyGameResult(result, validGame);
-  await lobby.applyGameResult(result, { ...validGame, gameId: 'later-room' });
+  assert.ok(Math.abs(store.getRating('NewPlayer').rating - expectedRating) < 0.001, 'no ambassador rating bonus');
+  await lobby.applyGameResult(result, 'activation-match', validGame);
+  assert.equal(store.getRating('NewPlayer').ratingGames, 4, 'duplicate settlement is ignored');
+  await lobby.applyGameResult(result, 'later-match', { ...validGame, gameId: 'later-room' });
   assert.deepEqual(store.getAmbassadorSummary('Alpha'), { activatedCount: 1, badgeLevel: 1 });
   assert.equal(store.listReferralsForAdmin()[0].activationGameId, 'valid-room');
 } finally {

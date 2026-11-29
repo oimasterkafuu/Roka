@@ -111,6 +111,10 @@
 
 /* 回放页顶部参赛者标题区：同队成员逗号分隔、队伍间「>」分隔 */
 #replay-title {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   top: var(--deploy-offset, 0px);
   z-index: 24;
   padding: 5px 14px;
@@ -121,6 +125,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
   border-radius: 0 0 8px 8px;
+}
+
+#replay-title-rank {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* 回放加载进度条：卡片居中于页面（地图区域中央，.alert.center 定位），

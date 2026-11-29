@@ -1,5 +1,6 @@
 import { crc32 } from './rpl-check';
 import {
+  AI_DIFFICULTIES,
   FOG_MODES,
   REPLAY_OPS_VERSION,
   type ReplayActionData,
@@ -89,6 +90,8 @@ class Reader {
 
 function writeMeta(meta: ReplayMeta) {
   const out = new Writer();
+  const difficulty = AI_DIFFICULTIES.indexOf(meta.ai_difficulty);
+  valid(difficulty >= 0);
   out.push(
     modes.indexOf(meta.map_mode),
     regions.indexOf(meta.map_region),
@@ -96,7 +99,7 @@ function writeMeta(meta: ReplayMeta) {
       (+meta.allow_team << 2) |
       (+!!meta.multi_line << 3) |
       (+(meta.map_size === 'large') << 4) |
-      (+(meta.ai_difficulty === 'simple') << 5),
+      (difficulty << 5),
   );
   for (const value of [meta.width_ratio, meta.height_ratio, meta.swamp_ratio, meta.speed]) out.number(value);
   const dict = Array.from(new Set([meta.map_token, ...meta.player_names]));
@@ -118,8 +121,9 @@ function readMeta(reader: Reader, seats: number): ReplayMeta {
   const map_mode = modes[reader.byte()],
     map_region = regions[reader.byte()],
     flags = reader.byte(),
-    fog_mode = FOG_MODES[flags & 3];
-  valid(map_mode && map_region && fog_mode && flags < 64);
+    fog_mode = FOG_MODES[flags & 3],
+    ai_difficulty = AI_DIFFICULTIES[flags >> 5];
+  valid(map_mode && map_region && fog_mode && ai_difficulty);
   const width_ratio = reader.number(3),
     height_ratio = reader.number(3),
     swamp_ratio = reader.number(1),
@@ -147,7 +151,7 @@ function readMeta(reader: Reader, seats: number): ReplayMeta {
     allow_team: !!(flags & 4),
     multi_line: !!(flags & 8),
     map_size: flags & 16 ? 'large' : 'normal',
-    ai_difficulty: flags & 32 ? 'simple' : 'normal',
+    ai_difficulty,
     width_ratio,
     height_ratio,
     swamp_ratio,

@@ -287,6 +287,14 @@ if (location.pathname.substr(0, 8) == '/replays') {
     });
 }
 
+function renderUnratedReason(selector, reason) {
+  var text = '';
+  if (reason === 'simple_mode') text = '不计 Rating（简单 Bot 模式）';
+  if (reason === 'very_easy_mode') text = '不计 Rating（极易 Bot 模式）';
+  if (reason === 'unequal_team_sizes') text = '不计 Rating（参赛队伍人数不一致）';
+  $(selector).text(text).toggle(Boolean(text));
+}
+
 function replayStart() {
   rcnt++;
   if (rcnt == 2) {
@@ -297,6 +305,8 @@ function replayStart() {
     cur_turn = 0;
     initReplayViewTabs();
     initReplayTitle();
+    $('#replay-ai-difficulty').text('AI 难度：' + aiDifficultyLabels[replay_data.meta.ai_difficulty]);
+    renderUnratedReason('#replay-unrated-reason', $('meta[name="roka-replay-unrated"]').attr('content'));
     initReplayStats();
     update(replay_data.initial);
   }
@@ -951,6 +961,7 @@ socket.on('set_id', function (data) {
 
 socket.on('init_map', function (data) {
   init_map(data.n, data.m, data.general);
+  $('#match-unrated-reason').css('display', 'none');
   setAiDifficultyByCode(data.ai_difficulty);
   match_multi_line = data.multi_line === true;
   if (typeof data.next_seq == 'number') next_seq = data.next_seq;
@@ -1366,7 +1377,10 @@ $(document).ready(function () {
       this,
       function (value) {
         if ($tab.hasClass('readonly')) return;
-        updateConfPatch({ ai_difficulty: value === '简单' ? 'simple' : 'normal' });
+        var difficulty = Object.keys(aiDifficultyLabels).find(function (code) {
+          return aiDifficultyLabels[code] === value;
+        });
+        if (difficulty) updateConfPatch({ ai_difficulty: difficulty });
       },
       false,
     );

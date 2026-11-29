@@ -8,6 +8,7 @@ html
     //
        会话戳由服务端渲染本页时注入 content：真人验证凭据只随页面下发，不再出现在任何 JSON 接口。
     meta(name='roka-session-stamp', content='')
+    meta(name='roka-replay-unrated', content='')
     meta(
       name='viewport',
       content='width=device-width, height=device-height, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=0'
@@ -68,6 +69,9 @@ html
           input(type='hidden', value='全图')
           div.inline-button.inverted 全图
     div#replay-title.fixed-center-horizontal.background(style='display: none')
+      span#replay-ai-difficulty
+      span#replay-unrated-reason(style='display: none')
+      span#replay-title-rank
     div#game-info
       div#game-leaderboard-scroll
         table#game-leaderboard(style='display: none')
@@ -161,10 +165,11 @@ html
         div#ai-difficulty-section(style='display: none')
           h3 AI 难度：
           div#tabs-ai-difficulty.tabs.background.unselectable
-            input(type='hidden', value='正常')
-            div.inline-button.inverted 正常
+            input(type='hidden', value='中等')
+            div.inline-button.inverted 中等
             div.inline-button 简单
-          p 简单模式仅影响官方 Bot：主城产兵减半。
+            div.inline-button 极易
+          p 简单和极易模式下，官方 Bot 主城只在偶数 Tick 增兵。极易模式下，官方 Bot 普通领土在爆发期没有额外增兵。两档均不计 Rating。
         div#multi-line-mode-section
           h3 多线争锋：
           div#tabs-multi-line-mode.tabs.background.unselectable
@@ -233,6 +238,7 @@ html
         = ' '
         button.inverted 退出
         = ' '
+        p#match-unrated-reason(style='display: none')
     div#surrender-alert.alert.center(style='display: none')
       center
         h1(

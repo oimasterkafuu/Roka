@@ -1,10 +1,21 @@
 import { deriveLastGameAt, isValidLastGameAt } from './rating-activity';
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { serialize } from 'node:v8';
 import type { DisciplineType } from './server/auto-ban-policy';
-import type { FeedPost, ReplayListItem } from './types';
+import type { AiDifficulty, FeedPost, GameResultEntry, ReplayListItem, UnratedReason } from './types';
+import { getMatchUnratedReason } from './rating-eligibility';
+import { GLICKO2, inflateDeviation, isProvisionalRating, publicRating, settleGlicko2 } from './glicko2';
+import type { RatingView } from './glicko2';
+import {
+  calibrateRatingMigration,
+  RATING_HISTORY_MAX,
+  RATING_SYSTEM_VERSION,
+  SIMPLE_ROLLBACK_USERNAME,
+} from './rating-migration';
+import type { RatingHistoryPoint, RatingMigrationReport } from './rating-migration';
+import { ReplayStore } from './replay-store';
 import { normalizeIpToken } from './server/client-ip';
 import { IP_ACTIVITY_WRITE_THROTTLE_MS, IP_HISTORY_MAX } from './server/security-audit';
 import {
@@ -14,11 +25,6 @@ import {
   isMissingFileError,
   readFileWithBackup,
 } from './binary-store';
-
-interface RatingHistoryPoint {
-  t: number;
-  r: number;
-}
 
 export interface BanRecord {
   startedAt: number;
@@ -123,6 +129,10 @@ export interface StoredUser {
   updatedAt: number;
   rating?: number;
   ratingGames?: number;
+  ratingDeviation?: number;
+  ratingVolatility?: number;
+  lastPlayedAt?: number;
+  ratingDeviationAt?: number;
   // 对局积分；旧数据缺省时按 0 处理。
   points?: number;
   isAdmin?: boolean;
@@ -140,7 +150,7 @@ export interface StoredUser {
   // 最后在线时间：用户最近一次有效请求/动作的时间，由 presence-service 统一维护
   // （本字段只是它的持久化落盘）。旧数据无此字段，读取时按 undefined 处理（向后兼容）。
   lastSeenAt?: number;
-  // 最后比赛时间：最近一次对局结算（applyRatingUpdates）的时间。排行榜活跃口径只认
+  // 最后比赛时间：最近一次对局结算（applyRatedGame）的时间。排行榜活跃口径只认
   // 本字段——登录/上线不再续命。旧数据无此字段，读取时按 undefined 处理（向后兼容）。
   lastGameAt?: number;
   registeredIp?: string;
@@ -150,11 +160,8 @@ export interface StoredUser {
   github?: GithubLinkRecord;
 }
 
-export interface PublicProfile {
+export interface PublicProfile extends RatingView {
   username: string;
-  rating: number;
-  ratingGames: number;
-  provisional: boolean;
   points: number;
   level: UserLevelProgress;
   ratingRawRank: number | null;
@@ -182,18 +189,12 @@ export interface PointsRankEntry {
   displayRank: string;
 }
 
-export interface TopRatedEntry {
+export interface TopRatedEntry extends RatingView {
   username: string;
-  rating: number;
-  ratingGames: number;
-  provisional: boolean;
 }
 
-export interface AdminUserEntry {
+export interface AdminUserEntry extends RatingView {
   username: string;
-  rating: number;
-  ratingGames: number;
-  provisional: boolean;
   createdAt: number;
   lastSeenAt: number | null;
   registeredIp: string | null;
@@ -232,12 +233,15 @@ interface UserFile {
   pointsMigrationVersion?: number;
   referrals?: ReferralAttribution[];
   referralClicks?: Record<string, number>;
+  ratingSystemVersion?: number;
+  ratingMigratedAt?: number;
+  ratingMigrationReport?: RatingMigrationReport;
+  ratedGameIds?: Set<string>;
 }
-
-/**
- * 统一 Rating 初始分（不区分 1v1 与 FFA）。
- */
-const DEFAULT_RATING = 1200;
+type RatingMetadata = Pick<
+  UserFile,
+  'ratingSystemVersion' | 'ratingMigratedAt' | 'ratingMigrationReport' | 'ratedGameIds'
+>;
 
 export const GAME_BASE_POINTS = 40;
 export const RANK_BONUS_MIN = 40;
@@ -349,31 +353,6 @@ export const displayRatingRank = (rawRank: number): string => {
   if (rank <= 200) return '100+';
   return '200+';
 };
-
-/**
- * Codeforces 风格新手 Rating：内部从 DEFAULT_RATING 起算并参与 ELO 结算，
- * 对外显示分从 0 起步，按 1200 / 2^对局数 的 delta 快速逼近真实分后渐渐放慢。
- */
-const toDisplayRating = (rating: number, ratingGames: number): number => {
-  if (!Number.isFinite(rating) || !Number.isFinite(ratingGames) || ratingGames <= 0) {
-    return 0;
-  }
-  const shift = DEFAULT_RATING / 2 ** ratingGames;
-  return Math.max(0, Math.round(rating - shift));
-};
-
-/**
- * 新手期未定型：还有基准分未发完（1200 / 2^对局数 >= 1）且显示分尚未到 1200。
- * 用于前端在 rating 数字右侧加「?」提示。
- */
-export const isProvisionalRating = (rating: number, ratingGames: number): boolean => {
-  if (!Number.isFinite(rating) || !Number.isFinite(ratingGames)) {
-    return false;
-  }
-  return toDisplayRating(rating, ratingGames) < DEFAULT_RATING && DEFAULT_RATING / 2 ** ratingGames >= 1;
-};
-
-const RATING_HISTORY_MAX = 1000;
 
 /**
  * 排行榜不活跃下榜阈值：≥7 天没有比赛即从榜单隐藏（rating 数据保留，
@@ -553,7 +532,11 @@ const toStoredUser = (value: unknown): StoredUser | null => {
       typeof point.r === 'number' &&
       Number.isFinite(point.r)
     ) {
-      ratingHistory.push({ t: point.t, r: point.r });
+      ratingHistory.push({
+        t: point.t,
+        r: point.r,
+        ...(point.migration === true ? { migration: true } : {}),
+      });
     }
   }
   const registeredIp = typeof value.registeredIp === 'string' ? normalizeIpToken(value.registeredIp) : null;
@@ -582,6 +565,10 @@ const toStoredUser = (value: unknown): StoredUser | null => {
     updatedAt,
     rating: typeof rating === 'number' && Number.isFinite(rating) ? rating : undefined,
     ratingGames: typeof ratingGames === 'number' && Number.isFinite(ratingGames) ? ratingGames : undefined,
+    ratingDeviation: typeof value.ratingDeviation === 'number' ? value.ratingDeviation : undefined,
+    ratingVolatility: typeof value.ratingVolatility === 'number' ? value.ratingVolatility : undefined,
+    lastPlayedAt: typeof value.lastPlayedAt === 'number' ? value.lastPlayedAt : undefined,
+    ratingDeviationAt: typeof value.ratingDeviationAt === 'number' ? value.ratingDeviationAt : undefined,
     points: typeof points === 'number' && Number.isFinite(points) ? points : undefined,
     isAdmin: value.isAdmin === true ? true : undefined,
     isSuperAdmin: value.isSuperAdmin === true ? true : undefined,
@@ -643,8 +630,27 @@ const parseUserFile = (value: unknown): UserFile => {
     throw new Error('用户数据结构无效。');
   }
   const users: StoredUser[] = [];
+  let foundRollbackUser = false;
   for (const item of value.users) {
     const parsed = toStoredUser(item);
+    if (
+      value.ratingSystemVersion === undefined &&
+      isRecord(item) &&
+      typeof item.username === 'string' &&
+      item.username.trim().toLowerCase() === SIMPLE_ROLLBACK_USERNAME
+    ) {
+      if (
+        foundRollbackUser ||
+        !parsed ||
+        (item.ratingGames !== undefined && parsed.ratingGames === undefined) ||
+        (item.lastGameAt !== undefined && parsed.lastGameAt === undefined) ||
+        (item.ratingHistory !== undefined &&
+          (!Array.isArray(item.ratingHistory) || item.ratingHistory.length !== parsed.ratingHistory?.length))
+      ) {
+        throw new Error(`${SIMPLE_ROLLBACK_USERNAME} 的旧账号数据不完整或不唯一。`);
+      }
+      foundRollbackUser = true;
+    }
     if (parsed) {
       users.push(parsed);
     }
@@ -660,6 +666,28 @@ const parseUserFile = (value: unknown): UserFile => {
       }
     }
   }
+  const ratingSystemVersion = value.ratingSystemVersion;
+  if (ratingSystemVersion !== undefined && ratingSystemVersion !== RATING_SYSTEM_VERSION) {
+    throw new Error('无法识别已持久化的评级版本。');
+  }
+  if (
+    ratingSystemVersion === RATING_SYSTEM_VERSION &&
+    (!Number.isFinite(value.ratingMigratedAt) ||
+      !isRecord(value.ratingMigrationReport) ||
+      !(value.ratedGameIds instanceof Set) ||
+      [...value.ratedGameIds].some((id) => typeof id !== 'string') ||
+      users.some(
+        (user) =>
+          user.rating === undefined ||
+          !Number.isFinite(user.lastPlayedAt) ||
+          !Number.isFinite(user.ratingDeviationAt) ||
+          !(user.ratingDeviation! >= GLICKO2.minDeviation && user.ratingDeviation! <= GLICKO2.maxDeviation) ||
+          !(
+            user.ratingVolatility! >= GLICKO2.minVolatility && user.ratingVolatility! <= GLICKO2.maxVolatility
+          ),
+      ))
+  )
+    throw new Error('已持久化的 Glicko-2 数据不完整。');
   return {
     users,
     pointsMigrationVersion:
@@ -668,10 +696,15 @@ const parseUserFile = (value: unknown): UserFile => {
         : 0,
     referrals,
     referralClicks,
+    ratingSystemVersion: ratingSystemVersion === RATING_SYSTEM_VERSION ? ratingSystemVersion : undefined,
+    ratingMigratedAt: value.ratingMigratedAt as UserFile['ratingMigratedAt'],
+    ratingMigrationReport: value.ratingMigrationReport as UserFile['ratingMigrationReport'],
+    ratedGameIds: value.ratedGameIds as UserFile['ratedGameIds'],
   };
 };
 
-const decodeUserFileBinary = async (content: Buffer): Promise<UserFile> => decodeBinary<UserFile>(content);
+const isBanActive = (deadline: number | undefined, now: number): boolean =>
+  deadline !== undefined && (deadline < 0 || deadline > now);
 
 export class UserStore {
   private readonly binaryFilePath: string;
@@ -686,6 +719,8 @@ export class UserStore {
 
   private referralClicks = new Map<string, number>();
 
+  private ratingMetadata: RatingMetadata = {};
+
   // 写盘合并串行化：突发连续写入只压缩落盘一次（见 binary-store）。
   private readonly writer: CoalescingFileWriter;
 
@@ -696,63 +731,92 @@ export class UserStore {
     this.writer = new CoalescingFileWriter(this.binaryFilePath);
   }
 
-  async ensureReady(): Promise<void> {
+  async ensureReady(
+    replayStore: Pick<ReplayStore, 'listRecentForRatingMigration' | 'readRawReplay'> = new ReplayStore(
+      path.join(path.dirname(this.binaryFilePath), 'replays'),
+    ),
+    now = Date.now(),
+  ): Promise<void> {
     await mkdir(path.dirname(this.binaryFilePath), { recursive: true });
-
-    let binaryError: unknown = null;
+    let userFile: UserFile;
     try {
-      const userFile = await this.loadFromBinary();
-      this.replaceUsers(userFile.users);
-      this.pointsMigrationVersion = userFile.pointsMigrationVersion ?? 0;
-      const seenInvitees = new Set<string>();
-      this.referrals = (userFile.referrals ?? []).filter((referral) => {
-        const inviteeKey = this.normalize(referral.invitee);
-        const referrerKey = this.normalize(referral.referrer);
-        const invitee = this.usersByKey.get(inviteeKey);
-        const referrer = this.usersByKey.get(referrerKey);
-        if (!invitee || !referrer || inviteeKey === referrerKey || seenInvitees.has(inviteeKey)) return false;
-        seenInvitees.add(inviteeKey);
-        referral.invitee = invitee.username;
-        referral.referrer = referrer.username;
-        return true;
-      });
-      this.referralClicks = new Map(
-        Object.entries(userFile.referralClicks ?? {}).filter(([username]) =>
-          this.usersByKey.has(this.normalize(username)),
-        ),
-      );
-      const now = Date.now();
-      let migrated = false;
-      for (const user of this.usersByKey.values()) {
-        if (user.sessionId !== undefined) {
-          delete user.sessionId;
-          migrated = true;
-        }
-        const active = (user.sessions ?? []).filter((session) => session.expiresAt > now);
-        if (active.length !== user.sessions?.length) migrated = true;
-        user.sessions = active;
-        const result = deriveLastGameAt(user, now);
-        if (result.source !== 'valid') {
-          user.lastGameAt = result.value;
-          migrated = true;
-        }
-      }
-      if (migrated) await this.persist();
-      if (await this.migrateRoles()) {
-        return;
-      }
-      return;
+      userFile = await this.loadFromBinary();
     } catch (error) {
-      if (!isMissingFileError(error)) {
-        binaryError = error;
+      if (!isMissingFileError(error)) throw new Error('users.bin 解析失败。', { cause: error });
+      userFile = { users: [] };
+    }
+    this.replaceUsers(userFile.users);
+    this.pointsMigrationVersion = userFile.pointsMigrationVersion ?? 0;
+    const seenInvitees = new Set<string>();
+    this.referrals = (userFile.referrals ?? []).filter((referral) => {
+      const inviteeKey = this.normalize(referral.invitee);
+      const referrerKey = this.normalize(referral.referrer);
+      const invitee = this.usersByKey.get(inviteeKey);
+      const referrer = this.usersByKey.get(referrerKey);
+      if (!invitee || !referrer || inviteeKey === referrerKey || seenInvitees.has(inviteeKey)) return false;
+      seenInvitees.add(inviteeKey);
+      referral.invitee = invitee.username;
+      referral.referrer = referrer.username;
+      return true;
+    });
+    this.referralClicks = new Map(
+      Object.entries(userFile.referralClicks ?? {}).filter(([username]) =>
+        this.usersByKey.has(this.normalize(username)),
+      ),
+    );
+    let migrated = this.migrateRoles();
+    for (const user of this.usersByKey.values()) {
+      if (user.sessionId !== undefined) {
+        delete user.sessionId;
+        migrated = true;
+      }
+      const active = (user.sessions ?? []).filter((session) => session.expiresAt > now);
+      if (active.length !== user.sessions?.length) migrated = true;
+      user.sessions = active;
+      if (
+        userFile.ratingSystemVersion === undefined &&
+        this.normalize(user.username) !== SIMPLE_ROLLBACK_USERNAME
+      ) {
+        user.lastGameAt = isValidLastGameAt(user.lastPlayedAt, now)
+          ? user.lastPlayedAt
+          : deriveLastGameAt(user, now).value;
       }
     }
-
-    if (binaryError) {
-      throw new Error('users.bin 解析失败。', { cause: binaryError });
+    if (userFile.ratingSystemVersion === undefined) {
+      const { updated, report } = await calibrateRatingMigration(
+        [...this.usersByKey.values()],
+        replayStore,
+        now,
+      );
+      const metadata: RatingMetadata = {
+        ratingSystemVersion: RATING_SYSTEM_VERSION,
+        ratingMigratedAt: now,
+        ratingMigrationReport: report,
+        ratedGameIds: new Set(),
+      };
+      await this.writer.write(
+        () =>
+          this.encodeSnapshot((user) => {
+            const state = updated.get(this.normalize(user.username))!;
+            return { ...user, ...state, lastGameAt: state.lastPlayedAt };
+          }, metadata),
+        () => {
+          for (const user of this.usersByKey.values()) {
+            const state = updated.get(this.normalize(user.username))!;
+            Object.assign(user, state, { lastGameAt: state.lastPlayedAt });
+          }
+          this.ratingMetadata = metadata;
+        },
+      );
+    } else {
+      this.ratingMetadata = {
+        ratingSystemVersion: userFile.ratingSystemVersion,
+        ratingMigratedAt: userFile.ratingMigratedAt,
+        ratingMigrationReport: userFile.ratingMigrationReport,
+        ratedGameIds: userFile.ratedGameIds,
+      };
+      if (migrated) await this.persist();
     }
-
-    await this.persist();
   }
 
   validateUsernameOrThrow(input: string): string {
@@ -794,8 +858,12 @@ export class UserStore {
       sessions: [],
       createdAt: now,
       updatedAt: now,
-      rating: DEFAULT_RATING,
+      rating: GLICKO2.origin,
       ratingGames: 0,
+      ratingDeviation: GLICKO2.maxDeviation,
+      ratingVolatility: GLICKO2.initialVolatility,
+      lastPlayedAt: 0,
+      ratingDeviationAt: now,
       points: 0,
       // 首个注册用户 = 超级管理员（同时拥有管理员权限）。
       isAdmin: this.usersByKey.size === 0 ? true : undefined,
@@ -1110,20 +1178,28 @@ export class UserStore {
     return true;
   }
 
-  getRating(usernameInput: string): { rating: number; ratingGames: number } {
+  getRating(usernameInput: string, now = Date.now()): RatingView {
     const user = this.usersByKey.get(this.normalize(usernameInput));
+    const ratingVolatility = user?.ratingVolatility ?? GLICKO2.initialVolatility;
+    const ratingDeviation = inflateDeviation(
+      user?.ratingDeviation ?? GLICKO2.maxDeviation,
+      ratingVolatility,
+      now - (user?.ratingDeviationAt ?? now),
+    );
     return {
-      rating: user?.rating ?? DEFAULT_RATING,
+      rating: user?.rating ?? GLICKO2.origin,
       ratingGames: user?.ratingGames ?? 0,
+      ratingDeviation,
+      ratingVolatility,
+      provisional: isProvisionalRating(ratingDeviation),
     };
   }
 
-  getDisplayRating(usernameInput: string): { rating: number; ratingGames: number; provisional: boolean } {
-    const { rating, ratingGames } = this.getRating(usernameInput);
+  getDisplayRating(usernameInput: string, now = Date.now()): RatingView {
+    const view = this.getRating(usernameInput, now);
     return {
-      rating: toDisplayRating(rating, ratingGames),
-      ratingGames,
-      provisional: isProvisionalRating(rating, ratingGames),
+      ...view,
+      rating: publicRating(view.rating),
     };
   }
 
@@ -1211,32 +1287,87 @@ export class UserStore {
     return { rawRank, displayRank: displayRatingRank(rawRank) };
   }
 
-  async applyRatingUpdates(updates: Array<{ username: string; delta: number }>): Promise<void> {
-    let changed = false;
-    for (const update of updates) {
-      const user = this.usersByKey.get(this.normalize(update.username));
-      if (!user || !Number.isFinite(update.delta)) {
-        continue;
+  async applyRatedGame(
+    gameId: string,
+    result: readonly GameResultEntry[],
+    difficulty: AiDifficulty = 'normal',
+    now = Date.now(),
+  ): Promise<UnratedReason | undefined> {
+    if (!this.ratingMetadata.ratedGameIds) throw new Error('评级存储尚未完成初始化。');
+    if (!gameId) throw new Error('计分需要对局 ID。');
+    const unratedReason = getMatchUnratedReason(
+      difficulty,
+      result.map((entry) => entry.team),
+    );
+    if (unratedReason) return unratedReason;
+    const changes = new Map<StoredUser, Partial<StoredUser>>();
+    const encode = () => {
+      const ratedGameIds = this.ratingMetadata.ratedGameIds!;
+      if (ratedGameIds.has(gameId)) return null;
+      const updates = this.calculateRatedGame(result, now);
+      for (const [key, rating] of updates) {
+        const user = this.usersByKey.get(key)!;
+        const at = Math.max(now, user.lastPlayedAt ?? 0, user.ratingDeviationAt ?? 0);
+        changes.set(user, {
+          ...rating,
+          ratingGames: (user.ratingGames ?? 0) + 1,
+          lastPlayedAt: at,
+          lastGameAt: at,
+          ratingDeviationAt: at,
+          ratingHistory: [...(user.ratingHistory ?? []), { t: at, r: publicRating(rating.rating) }].slice(
+            -RATING_HISTORY_MAX,
+          ),
+        });
       }
-      user.rating = Math.round(((user.rating ?? DEFAULT_RATING) + update.delta) * 10) / 10;
-      user.ratingGames = (user.ratingGames ?? 0) + 1;
-      if (!Array.isArray(user.ratingHistory)) {
-        user.ratingHistory = [];
+      return this.encodeSnapshot(
+        (user) => {
+          const changed = changes.get(user);
+          return changed
+            ? { ...user, ...changed, updatedAt: Math.max(user.updatedAt, changed.lastPlayedAt!) }
+            : user;
+        },
+        { ...this.ratingMetadata, ratedGameIds: new Set([...ratedGameIds, gameId]) },
+      );
+    };
+    await this.writer.write(encode, () => {
+      for (const [user, changed] of changes) {
+        Object.assign(user, changed, { updatedAt: Math.max(user.updatedAt, changed.lastPlayedAt!) });
       }
-      const now = Date.now();
-      // 历史曲线记录对外显示分，保持与个人主页展示一致。
-      user.ratingHistory.push({ t: now, r: toDisplayRating(user.rating, user.ratingGames) });
-      if (user.ratingHistory.length > RATING_HISTORY_MAX) {
-        user.ratingHistory = user.ratingHistory.slice(-RATING_HISTORY_MAX);
-      }
-      user.updatedAt = now;
-      // 比赛活跃时间：排行榜活跃口径只认本字段。
-      user.lastGameAt = now;
-      changed = true;
+      this.ratingMetadata.ratedGameIds!.add(gameId);
+    });
+  }
+
+  previewRatedDuel(seats: readonly { uid: string; team: number }[], now = Date.now()) {
+    const previews = new Map<string, { win: number; loss: number }>();
+    if (seats.length !== 2 || seats[0].team === seats[1].team) return previews;
+    const firstWins = this.calculateRatedGame(
+      seats.map((seat, index) => ({ ...seat, rank: index + 1 })),
+      now,
+    );
+    const secondWins = this.calculateRatedGame(
+      seats.map((seat, index) => ({ ...seat, rank: seats.length - index })),
+      now,
+    );
+    for (const [index, seat] of seats.entries()) {
+      const key = this.normalize(seat.uid);
+      const win = (index === 0 ? firstWins : secondWins).get(key);
+      const loss = (index === 0 ? secondWins : firstWins).get(key);
+      if (!win || !loss) continue;
+      const current = this.getDisplayRating(seat.uid, now).rating;
+      previews.set(seat.uid, {
+        win: publicRating(win.rating) - current,
+        loss: publicRating(loss.rating) - current,
+      });
     }
-    if (changed) {
-      await this.persist();
-    }
+    return previews;
+  }
+
+  private calculateRatedGame(result: readonly GameResultEntry[], now: number) {
+    return settleGlicko2(result, (username) => {
+      const user = this.usersByKey.get(this.normalize(username));
+      if (!user || isBanActive(user.bannedUntil, now)) return;
+      return this.getRating(username, now);
+    });
   }
 
   isAdminUser(usernameInput: string): boolean {
@@ -1257,7 +1388,7 @@ export class UserStore {
     if (!user || typeof user.bannedUntil !== 'number') {
       return { banned: false, bannedUntil: null, ban: null };
     }
-    if (user.bannedUntil < 0 || user.bannedUntil > Date.now()) {
+    if (isBanActive(user.bannedUntil, Date.now())) {
       return { banned: true, bannedUntil: user.bannedUntil, ban: user.currentBan ?? null };
     }
     user.bannedUntil = undefined;
@@ -1387,14 +1518,10 @@ export class UserStore {
   listUsersForAdmin(): AdminUserEntry[] {
     const entries: AdminUserEntry[] = [];
     for (const user of this.usersByKey.values()) {
-      const rating = user.rating ?? DEFAULT_RATING;
-      const ratingGames = user.ratingGames ?? 0;
       const ban = this.getBanStatus(user.username);
       entries.push({
         username: user.username,
-        rating: toDisplayRating(rating, ratingGames),
-        ratingGames,
-        provisional: isProvisionalRating(rating, ratingGames),
+        ...this.getDisplayRating(user.username),
         createdAt: user.createdAt,
         lastSeenAt:
           typeof user.lastSeenAt === 'number' && Number.isFinite(user.lastSeenAt) ? user.lastSeenAt : null,
@@ -1431,15 +1558,11 @@ export class UserStore {
     if (!user) {
       return null;
     }
-    const rating = user.rating ?? DEFAULT_RATING;
-    const ratingGames = user.ratingGames ?? 0;
     const points = this.getPoints(user.username);
     const ratingRank = this.getRatingRank(user.username);
     return {
       username: user.username,
-      rating: toDisplayRating(rating, ratingGames),
-      ratingGames,
-      provisional: isProvisionalRating(rating, ratingGames),
+      ...this.getDisplayRating(user.username),
       points,
       level: getUserLevelProgress(points),
       ratingRawRank: ratingRank?.rawRank ?? null,
@@ -1483,9 +1606,7 @@ export class UserStore {
       .slice(0, capped)
       .map((user) => ({
         username: user.username,
-        rating: toDisplayRating(user.rating ?? DEFAULT_RATING, user.ratingGames ?? 0),
-        ratingGames: user.ratingGames ?? 0,
-        provisional: isProvisionalRating(user.rating ?? DEFAULT_RATING, user.ratingGames ?? 0),
+        ...this.getDisplayRating(user.username, now),
       }));
   }
 
@@ -1494,15 +1615,14 @@ export class UserStore {
       .filter(
         (user) =>
           (user.ratingGames ?? 0) > 0 &&
-          !((user.bannedUntil ?? 0) < 0 || (user.bannedUntil ?? 0) > now) &&
+          !isBanActive(user.bannedUntil, now) &&
           isValidLastGameAt(user.lastGameAt, now) &&
           user.lastGameAt > 0 &&
           now - user.lastGameAt < LEADERBOARD_INACTIVITY_MS,
       )
       .sort((a, b) => {
         const ratingDiff =
-          toDisplayRating(b.rating ?? DEFAULT_RATING, b.ratingGames ?? 0) -
-          toDisplayRating(a.rating ?? DEFAULT_RATING, a.ratingGames ?? 0);
+          publicRating(b.rating ?? GLICKO2.origin) - publicRating(a.rating ?? GLICKO2.origin);
         return ratingDiff || a.createdAt - b.createdAt || a.username.localeCompare(b.username);
       });
   }
@@ -1536,9 +1656,9 @@ export class UserStore {
 
   /**
    * 角色迁移：首个注册用户固定为超级管理员（同时拥有 admin），其余用户摘除误挂的超管标记。
-   * 旧数据里首个用户只有 isAdmin（无 isSuperAdmin），启动时自动升级；返回 true 表示已写盘。
+   * 旧数据里首个用户只有 isAdmin（无 isSuperAdmin），启动时自动升级；返回 true 表示需写盘。
    */
-  private async migrateRoles(): Promise<boolean> {
+  private migrateRoles(): boolean {
     if (this.usersByKey.size === 0) {
       return false;
     }
@@ -1562,11 +1682,7 @@ export class UserStore {
         changed = true;
       }
     }
-    if (!changed) {
-      return false;
-    }
-    await this.persist();
-    return true;
+    return changed;
   }
 
   private normalize(username: string): string {
@@ -1613,7 +1729,17 @@ export class UserStore {
   }
 
   private async loadFromBinary(): Promise<UserFile> {
-    const parsed = await readFileWithBackup(this.binaryFilePath, decodeUserFileBinary);
+    const parsed = await readFile(this.binaryFilePath)
+      .then((content) => decodeBinary<unknown>(content))
+      .catch(async () => {
+        const backup = await readFileWithBackup(this.binaryFilePath, (content) =>
+          decodeBinary<unknown>(content),
+        );
+        if (isRecord(backup) && backup.ratingSystemVersion === undefined) {
+          throw new Error('评级迁移需要完整的主用户文件。');
+        }
+        return backup;
+      });
     return parseUserFile(parsed);
   }
 
@@ -1644,12 +1770,16 @@ export class UserStore {
     return hashBuffer.length === compare.length && timingSafeEqual(hashBuffer, compare);
   }
 
-  private encodeSnapshot(transformUser?: (user: StoredUser) => StoredUser): Promise<Buffer> {
+  private encodeSnapshot(
+    transformUser?: (user: StoredUser) => StoredUser,
+    ratingMetadata = this.ratingMetadata,
+  ): Promise<Buffer> {
     const data: UserFile = {
       users: Array.from(this.usersByKey.values(), (user) => transformUser?.(user) ?? user),
       pointsMigrationVersion: this.pointsMigrationVersion,
       referrals: this.referrals.map((referral) => ({ ...referral })),
       referralClicks: Object.fromEntries(this.referralClicks),
+      ...ratingMetadata,
     };
     return encodeRawBinary(serialize(data));
   }

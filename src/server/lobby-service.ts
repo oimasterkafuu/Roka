@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Server as SocketIOServer } from 'socket.io';
 import { getGamePoints, UserStore } from '../auth-store';
 import { GameDisciplineEvent, GameEngine } from '../game-engine';
@@ -14,8 +14,10 @@ import { isHuaxiaSeasonActive } from '../map/huaxia-season';
 import { resolveMapSizeRatioByPlayersAndRegion } from '../map/map-size';
 import { DEFAULT_MAP_REGION, getHuaxiaRegion, normalizeMapRegion } from '../map/huaxia-regions';
 import { ReplayStore } from '../replay-store';
+import { getMatchUnratedReason } from '../rating-eligibility';
 import { isSimpleDeltaRating, type ServerBotPermissions } from './server-bot-manager';
 import {
+  AI_DIFFICULTY_LABELS,
   AiDifficulty,
   ChatScope,
   botForbidsFog,
@@ -48,7 +50,6 @@ const FIXED_MOUNTAIN_RATIO = 0.5;
 const FIXED_SWAMP_RATIO = 0.5;
 export { FIXED_SWAMP_RATIO };
 const MAP_TOKEN_MAX_LENGTH = 32;
-const RATING_K = 128;
 export const REFERRAL_MIN_TURNS = 60;
 export const REFERRAL_MIN_DURATION_MS = 60_000;
 /** 房间准备阶段的心跳超时：超过 600 秒无心跳的成员被自动移出房间。 */
@@ -131,6 +132,8 @@ class LobbyService {
   /** 对局全部结束时触发（例如让推迟中的自动更新继续执行）。 */
   onGameEnded?: () => void;
 
+  private pendingSettlements = 0;
+
   /**
    * 部署更新排队状态：webhook 已触发自动更新但还有对局在跑。
    * 排队期间禁止开新局（room_update 携带 update_queued，前端禁用开始按钮），
@@ -142,6 +145,9 @@ class LobbyService {
     private readonly replayStore: ReplayStore,
     private readonly userStore: UserStore,
     private readonly disconnectUser?: (username: string) => void,
+    private readonly reportSettlementError = (error: unknown, gameId: string) => {
+      console.error(`对局 ${gameId} 评级结算失败。`, error);
+    },
   ) {}
 
   private isBotUsername(username: string): boolean {
@@ -251,7 +257,7 @@ class LobbyService {
   }
 
   hasActiveGames(): boolean {
-    return this.gameInstances.size > 0;
+    return this.gameInstances.size > 0 || this.pendingSettlements > 0;
   }
 
   isUpdateQueued(): boolean {
@@ -391,7 +397,7 @@ class LobbyService {
       // 服务端托管 bot 永远排在普通成员之后：房主（players[0]）保留给
       // 人类用户或第三方 bot。bot 单独在房时暂居首位，任何普通成员进房即接任。
       players.push(player);
-      if (conf.ai_difficulty === 'simple' && !this.getSimpleBotSettings(players)) {
+      if (conf.ai_difficulty !== 'normal' && !this.getSimpleBotSettings(players)) {
         conf.ai_difficulty = 'normal';
       }
       return {};
@@ -456,9 +462,9 @@ class LobbyService {
       conf.multi_line = false;
       disabled.push('多线争锋');
     }
-    if (conf.ai_difficulty === 'simple' && !this.getSimpleBotSettings(players)) {
+    if (conf.ai_difficulty !== 'normal' && !this.getSimpleBotSettings(players)) {
+      disabled.push(`${AI_DIFFICULTY_LABELS[conf.ai_difficulty]}模式`);
       conf.ai_difficulty = 'normal';
-      disabled.push('简单模式');
     }
     if (disabled.length > 0) {
       this.sendLobbySystemMessage(
@@ -485,7 +491,7 @@ class LobbyService {
     }
     const [removed] = players.splice(index, 1);
     const conf = this.lobbyConfig.get(gid);
-    if (removed.serverBot && conf?.ai_difficulty === 'simple' && !this.getSimpleBotSettings(players)) {
+    if (removed.serverBot && conf && conf.ai_difficulty !== 'normal' && !this.getSimpleBotSettings(players)) {
       conf.ai_difficulty = 'normal';
     }
     this.syncLobbyHostActivity(gid);
@@ -831,6 +837,36 @@ class LobbyService {
     this.sendSystemMessage(io, gid, 'room', '', 0, text, false, fold);
   }
 
+  private sendRatingStartMessages(
+    io: SocketIOServer,
+    gameId: string,
+    playerSids: readonly string[],
+    config: GameConfig,
+  ): void {
+    const unrated = getMatchUnratedReason(config.ai_difficulty, config.player_teams);
+    const seats = playerSids.flatMap((sid, index) => {
+      const team = config.player_teams[index];
+      return team > 0 ? [{ uid: config.player_names[index], sid, team }] : [];
+    });
+    if (!unrated && seats.length !== 2) return;
+    const recipients = seats.filter((seat) => io.sockets.sockets.get(seat.sid)?.rooms.has(`game_${gameId}`));
+    if (recipients.length === 0) return;
+    const previews = unrated ? undefined : this.userStore.previewRatedDuel(seats);
+    const signed = (delta: number) => (delta > 0 ? `+${delta}` : delta < 0 ? `−${-delta}` : '0');
+    for (const seat of recipients) {
+      let text: string;
+      if (unrated === 'simple_mode') text = '本局不计 Rating（简单模式）';
+      else if (unrated === 'very_easy_mode') text = '本局不计 Rating（极易模式）';
+      else if (unrated === 'unequal_team_sizes') text = '本局不计 Rating（参赛队伍人数不一致）';
+      else {
+        const preview = previews?.get(seat.uid);
+        if (!preview) continue;
+        text = `本局计分：预计获胜 ${signed(preview.win)}，落败 ${signed(preview.loss)}`;
+      }
+      this.sendSystemMessage(io, seat.sid, 'sid', '', 0, text);
+    }
+  }
+
   parseFloatRange(value: unknown, min: number, max: number): number {
     const parsed = Number.parseFloat(String(value));
     if (Number.isNaN(parsed) || parsed < min || parsed > max) {
@@ -847,7 +883,7 @@ class LobbyService {
       return { normal: '正常', explored: '已探索', visible: '全部可视' }[value as FogMode];
     }
     if (key === 'ai_difficulty') {
-      return value === 'simple' ? '简单' : '正常';
+      return AI_DIFFICULTY_LABELS[value as AiDifficulty];
     }
     if (key === 'multi_line') {
       return value ? '开启' : '关闭';
@@ -916,7 +952,8 @@ class LobbyService {
   ): string | undefined {
     if (difficulty === 'normal') return;
     const settings = this.getSimpleBotSettings(players);
-    if (!settings) return '当前房间的官方策略 Bot 不支持简单模式，无法开启。';
+    const label = AI_DIFFICULTY_LABELS[difficulty];
+    if (!settings) return `当前房间的官方策略 Bot 不支持${label}模式，无法开启。`;
     const { aiRating, delta } = settings;
     const requesterKey = requester.uid.toLowerCase();
     const botAccounts = new Set(
@@ -942,7 +979,7 @@ class LobbyService {
         return;
       }
     }
-    return '你的 Rating 不符合开启简单模式的条件。';
+    return `你的 Rating 不符合开启${label}模式的条件。`;
   }
 
   async startGame(io: SocketIOServer, lobbyId: string): Promise<void> {
@@ -959,9 +996,7 @@ class LobbyService {
     if (this.gameInstances.has(gameId)) {
       return;
     }
-    const simpleDeltaRating =
-      conf.ai_difficulty === 'simple' ? this.getSimpleBotSettings(players)?.delta : undefined;
-    if (conf.ai_difficulty === 'simple' && simpleDeltaRating === undefined) {
+    if (conf.ai_difficulty !== 'normal' && !this.getSimpleBotSettings(players)) {
       conf.ai_difficulty = 'normal';
       this.emitRoomUpdate(io, lobbyId);
     }
@@ -1020,6 +1055,8 @@ class LobbyService {
       server_bot_seats: players.flatMap((player, index) => (player.serverBot === true ? [index + 1] : [])),
     };
 
+    const hostedBotNames = new Set(gameConf.server_bot_seats.map((seat) => playerNames[seat - 1]));
+    const settlementId = randomUUID();
     io.to(`game_${gameId}`).emit('starting', {});
     if (allAI) {
       this.sendLobbySystemMessage(io, gameId, '房间内全部为 AI 玩家，本局强制以 4x 速度进行。');
@@ -1043,7 +1080,7 @@ class LobbyService {
       },
       chatMessage: (id, scope, sender, color, text, team = false) => {
         this.sendSystemMessage(io, id, scope, sender, color, text, team);
-        if (scope === 'room' && !team && sender.length > 0) {
+        if (scope === 'room' && !team && sender.length > 0 && !hostedBotNames.has(sender)) {
           const lobbyId = this.gameLobbyId.get(id);
           if (lobbyId) {
             this.relayGlobalChat(io, id, lobbyId, sender, color, text);
@@ -1051,19 +1088,25 @@ class LobbyService {
         }
       },
       endGame: (gid, result) => {
-        // 回放已在 finishGame 之前写入（saveHistory 被 await）；rating 结算完成后
-        // 再广播首页排行榜失效，保证客户端重新 fetch 时拿到新数据。
         const completedGame = this.gameInstances.get(gid);
         const humanUsernames = this.gameHumanPlayers.get(gid);
+        this.pendingSettlements += 1;
         void this.applyGameResult(
           result,
+          settlementId,
           completedGame && humanUsernames
             ? { gameId: gid, ...completedGame.getCompletionStats(), humanUsernames }
             : undefined,
-          simpleDeltaRating,
-        ).finally(() => {
-          io.emit('home_leaderboard');
-        });
+          gameConf.ai_difficulty,
+        )
+          .then(() => {
+            io.emit('home_leaderboard');
+          })
+          .catch((error) => this.reportSettlementError(error, gid))
+          .finally(() => {
+            this.pendingSettlements -= 1;
+            this.onGameEnded?.();
+          });
         this.gameHumanPlayers.delete(gid);
         const lobby = this.gameLobbyId.get(gid);
         const participants = this.gamePlayers.get(gid);
@@ -1075,7 +1118,6 @@ class LobbyService {
         this.gamePlayers.delete(gid);
         this.gameLobbyId.delete(gid);
         this.gameInstances.delete(gid);
-        this.onGameEnded?.();
 
         // 对局结束：清理该局所有宽限期 timer；仍处宽限期的玩家按离开处理。
         for (const [key, pending] of this.pendingRejoins) {
@@ -1126,6 +1168,7 @@ class LobbyService {
     this.syncLobbyHostActivity(lobbyId);
     this.gameLobbyId.set(gameId, lobbyId);
     this.gamePlayers.set(gameId, activePlayers);
+    if (participants.length >= 2) this.sendRatingStartMessages(io, gameId, playerSids, gameConf);
     this.emitRoomUpdate(io, lobbyId);
     this.emitHomeRooms(io);
   }
@@ -1512,18 +1555,25 @@ class LobbyService {
     };
   }
 
-  /**
-   * 统一 Rating：多人 ELO 推广。队伍名次取队内最好名次在队伍间的位次
-   * （不能直接用成员榜名次代入得分公式：score 的值域是 1..队伍数，
-   * 而成员名次值域是 1..人数，2v2 输队最好名次为 3 时 score 会被压到
-   * -1，输方扣分超过 K 且输赢不对称），
-   * 队伍 Rating 按「人数³ × 成员战力之和」折算回 ELO
-   * （400 * log10(n³ · Σ 10^(r/400))）：本游戏中人数优势是压倒性的
-   * （等分时 1v2 期望胜率约 1/17、1v3 约 1/82），立方加权让队伍分
-   * 反映这一点，避免「1 个高分打一堆中分」被视为均势局；
-   * 单人队退化为成员自身分。得分按队伍位次线性分布，K = 24。
-   */
   private async applyGameResult(
+    result: GameResultEntry[],
+    gameId: string,
+    referralGame?: {
+      gameId: string;
+      turn: number;
+      elapsedMs: number;
+      humanUsernames: ReadonlySet<string>;
+    },
+    difficulty: AiDifficulty = 'normal',
+  ): Promise<void> {
+    const [rating] = await Promise.allSettled([
+      this.userStore.applyRatedGame(gameId, result, difficulty),
+      this.applyPointsAndReferrals(result, referralGame),
+    ]);
+    if (rating.status === 'rejected') throw rating.reason;
+  }
+
+  private async applyPointsAndReferrals(
     result: GameResultEntry[],
     referralGame?: {
       gameId: string;
@@ -1531,7 +1581,6 @@ class LobbyService {
       elapsedMs: number;
       humanUsernames: ReadonlySet<string>;
     },
-    simpleDeltaRating?: number,
   ): Promise<void> {
     const uniqueResult = [
       ...new Map(result.map((entry) => [entry.uid.trim().toLowerCase(), entry])).values(),
@@ -1558,68 +1607,6 @@ class LobbyService {
         })),
       )
       .catch(() => undefined);
-
-    if (result.length < 2) {
-      return;
-    }
-
-    const teamRank = new Map<number, number>();
-    for (const entry of result) {
-      const prev = teamRank.get(entry.team);
-      if (prev === undefined || entry.rank < prev) {
-        teamRank.set(entry.team, entry.rank);
-      }
-    }
-    const teams = [...teamRank.keys()];
-    if (teams.length < 2) {
-      return;
-    }
-
-    // 队伍位次：按队内最好名次在队伍间排序为 1..teams.length，
-    // 保证 score = (teams - place) / (teams - 1) 落在 [0, 1]。
-    const teamPlace = new Map<number, number>();
-    [...teams]
-      .sort((a, b) => (teamRank.get(a) ?? 0) - (teamRank.get(b) ?? 0))
-      .forEach((team, index) => teamPlace.set(team, index + 1));
-
-    const teamRating = new Map<number, number>();
-    for (const team of teams) {
-      const members = result.filter((entry) => entry.team === team);
-      const strength =
-        members.length ** 3 *
-        members.reduce((sum, entry) => {
-          const rating = this.userStore.getRating(entry.uid).rating;
-          const effective =
-            simpleDeltaRating !== undefined && entry.server_bot === true
-              ? Math.max(0, rating - simpleDeltaRating)
-              : rating;
-          return sum + 10 ** (effective / 400);
-        }, 0);
-      teamRating.set(team, 400 * Math.log10(strength));
-    }
-
-    const updates: Array<{ username: string; delta: number }> = [];
-    for (const team of teams) {
-      const rank = teamPlace.get(team) ?? teams.length;
-      const score = (teams.length - rank) / (teams.length - 1);
-      let expected = 0;
-      for (const other of teams) {
-        if (other === team) {
-          continue;
-        }
-        expected +=
-          1 / (1 + 10 ** (((teamRating.get(other) ?? 1200) - (teamRating.get(team) ?? 1200)) / 400));
-      }
-      expected /= teams.length - 1;
-      const delta = RATING_K * (score - expected);
-      for (const entry of result) {
-        if (entry.team === team) {
-          updates.push({ username: entry.uid, delta });
-        }
-      }
-    }
-
-    await this.userStore.applyRatingUpdates(updates).catch(() => undefined);
   }
 }
 

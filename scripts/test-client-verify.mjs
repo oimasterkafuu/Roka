@@ -212,6 +212,7 @@ async function testRoomHeartbeatLifecycle() {
     ready: noop,
     attr: noop,
     css: noop,
+    first: () => node,
     hide: noop,
     html: noop,
     prop: noop,
@@ -251,6 +252,7 @@ async function testRoomHeartbeatLifecycle() {
     setTabVal: noop,
     setAllowTeamModeByCode: noop,
     setFogModeByCode: noop,
+    setAiDifficultyByCode: noop,
     setMultiLineModeByCode: noop,
     setMapModeByCode: noop,
     getMapModeCode: () => 'random',
@@ -347,6 +349,7 @@ async function testGameAIClassification(store) {
     return { startGame() {} };
   };
   const io = {
+    sockets: { sockets: new Map() },
     emit() {},
     to() {
       return this;
@@ -597,11 +600,15 @@ async function main() {
       await firstJoined;
       const late = await connectSocket(baseUrl, tokens[USER_VERIFY], 'Late human');
       const lateId = await late.setIdPromise;
-      const joined = waitSocket(late.socket, 'room_update', (data) => data.players.some((p) => p.sid === lateId));
+      const joined = waitSocket(late.socket, 'room_update', (data) =>
+        data.players.some((p) => p.sid === lateId),
+      );
       late.socket.emit('join_game_room', { room });
       assert.equal((await joined).players[0].sid, firstId, 'unverified member does not displace AI host');
       let updates = 0;
-      late.socket.on('room_update', () => { updates++; });
+      late.socket.on('room_update', () => {
+        updates++;
+      });
       const reordered = waitSocket(late.socket, 'room_update', (data) => data.players[0].sid === lateId);
       const sig = computeSig(stampVerify, lateId);
       late.socket.emit(event, { sig });

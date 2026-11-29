@@ -168,7 +168,7 @@ html
       section#bots-card.card.admin-panel(role='tabpanel', aria-labelledby='tab-bots', style='display: none')
         h2.card-title 策略 Bot
         p.bot-hint
-          | &#32;在服务器进程内运行所选模板的策略 Bot：以指定用户身份自动登录（跳过验证码）进入房间并自动准备，对局结束后自动重新准备。 支持多个模板（由服务端自动枚举 bot-template/ 目录）；同一用户名最多运行一个 Bot，同一房间也只能运行一个 Bot。 Bot 进房不会成为房主，房主保留给后续进房的人类用户或第三方 Bot；不允许组队的 Bot 会强制关闭房间组队，允许组队的 Bot 则由房主决定是否开启组队。 运行中可直接编辑组队、迷雾、多线和简单模式许可，关闭许可会立即复位对应房间设置。&#32;
+          | &#32;在服务器进程内运行所选模板的策略 Bot：以指定用户身份自动登录（跳过验证码）进入房间并自动准备，对局结束后自动重新准备。 支持多个模板（由服务端自动枚举 bot-template/ 目录）；同一用户名最多运行一个 Bot，同一房间也只能运行一个 Bot。 Bot 进房不会成为房主，房主保留给后续进房的人类用户或第三方 Bot；不允许组队的 Bot 会强制关闭房间组队，允许组队的 Bot 则由房主决定是否开启组队。 运行中可直接编辑组队、迷雾、多线及简单和极易模式许可，关闭许可会立即复位对应房间设置。&#32;
         div.bot-form
           input#bot-username(type='text', placeholder='Bot 使用的用户名', maxlength='20')
           input#bot-room(type='text', placeholder='房间号', maxlength='15')
@@ -184,13 +184,13 @@ html
             | &#32;允许多线争锋
           label
             input#bot-allow-simple(type='checkbox')
-            | &#32;允许简单模式
+            | &#32;允许简单和极易模式
           label
-            | 简单模式 Rating 扣减&#32;
+            | 简单和极易模式 Rating 门槛差值&#32;
             input#bot-simple-delta-rating(type='number', min='0', max='4000', step='1', value='0', required)
           button#bot-start-btn.btn.btn-secondary.btn-sm(type='button') 启动
           button#bots-refresh-btn.btn.btn-ghost.btn-sm(type='button') 刷新
-        p 简单模式结算时，从官方托管 AI 的有效 Rating 中扣减此值（0～4000，扣减后最低为 0）。
+        p 此值用于计算开启简单和极易模式的 Rating 门槛（0～4000）。两档均不计 Rating。
         p#bot-error.dialog-error(style='display: none')
         div.table-scroll
           table#bots-table.mini-table
@@ -202,8 +202,8 @@ html
                 th 组队
                 th 迷雾远征
                 th 多线争锋
-                th 简单模式
-                th 简单模式 Rating 扣减
+                th 简单和极易模式
+                th 简单和极易模式 Rating 门槛差值
                 th 启动时间
                 th 连接状态
                 th 操作

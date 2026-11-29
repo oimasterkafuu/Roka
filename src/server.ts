@@ -36,6 +36,7 @@ import {
   LobbyConfig,
   MAX_TEAMS,
   MoveMode,
+  UnratedReason,
 } from './types';
 import { AuthRequest, AuthService, AuthUser } from './server/auth-service';
 import { AccountDeviceStore, parseAccountDeviceObservation } from './server/account-device-store';
@@ -123,9 +124,16 @@ const githubService = new GithubService({
   oauthBaseUrl: process.env.GITHUB_OAUTH_BASE_URL,
   apiBaseUrl: process.env.GITHUB_API_BASE_URL,
 });
-const lobbyService = new LobbyService(replayStore, userStore, (username) => {
-  authService.disconnectUserSockets(username, 'banned');
-});
+const lobbyService = new LobbyService(
+  replayStore,
+  userStore,
+  (username) => {
+    authService.disconnectUserSockets(username, 'banned');
+  },
+  (error, gameId) => {
+    app.log.error({ err: error, gameId }, 'rating settlement failed');
+  },
+);
 // 服务器实际监听端口：listen 前赋值；托管 bot 自连回环地址时读取（API 调用必发生在 listen 后）。
 let listenPort = Number(process.env.PORT) || 23333;
 const serverBotManager = new ServerBotManager({
@@ -519,8 +527,8 @@ if (runtimeEnv.createdKeys.length > 0) {
 }
 
 const boot = async (listen = true): Promise<void> => {
+  await userStore.ensureReady(replayStore);
   await replayStore.ensureReady();
-  await userStore.ensureReady();
   await accountDeviceStore.ensureReady();
   await feedStore.ensureReady();
   await chatModeration.ensureReady();
@@ -1853,13 +1861,22 @@ const boot = async (listen = true): Promise<void> => {
   // 戳不再经任何 JSON 接口下发——socket 直连的第三方 bot 无法自取戳伪造
   // client_verify，浏览器渲染页面时无感。no-store 防止共享缓存串号。
   const gameHtmlTemplate = renderAssetTemplate('game.html').body;
-  const serveGameHtml = (request: FastifyRequest, reply: FastifyReply): FastifyReply => {
+  const serveGameHtml = (
+    request: FastifyRequest,
+    reply: FastifyReply,
+    unratedReason?: UnratedReason,
+  ): FastifyReply => {
     const authUser = (request as AuthRequest).authUser;
     const stamp = authUser?.sid ? authService.sessionStamp(authUser.sid) : '';
-    const html = gameHtmlTemplate.replace(
-      '<meta name="roka-session-stamp" content="" />',
-      `<meta name="roka-session-stamp" content="${stamp}" />`,
-    );
+    const html = gameHtmlTemplate
+      .replace(
+        '<meta name="roka-session-stamp" content="" />',
+        `<meta name="roka-session-stamp" content="${stamp}" />`,
+      )
+      .replace(
+        '<meta name="roka-replay-unrated" content="" />',
+        `<meta name="roka-replay-unrated" content="${unratedReason ?? ''}" />`,
+      );
     return reply.header('Cache-Control', 'no-store').type('text/html').send(html);
   };
 
@@ -1920,7 +1937,7 @@ const boot = async (listen = true): Promise<void> => {
     if (!isReplayIdValid(id)) {
       return reply.type('text/plain').send('');
     }
-    return serveGameHtml(request, reply);
+    return serveGameHtml(request, reply, await replayStore.getUnratedReason(id));
   });
 
   app.get('/api/getreplay/:id', async (request, reply) =>
@@ -2535,7 +2552,7 @@ const boot = async (listen = true): Promise<void> => {
         }
         const isHost = requester === players[0];
         const requested = data && typeof data === 'object' ? data : {};
-        if (!isHost && requested.ai_difficulty !== 'simple') {
+        if (!isHost && (!isAiDifficulty(requested.ai_difficulty) || requested.ai_difficulty === 'normal')) {
           lobbyService.emitRoomUpdate(io, gid);
           return;
         }
@@ -2751,7 +2768,7 @@ const boot = async (listen = true): Promise<void> => {
           text,
           team: Boolean(data.team),
         });
-        if (accepted && !data.team) {
+        if (accepted && !data.team && socket.data.isServerBot !== true) {
           chatModeration.record(socket.id, text, gid);
           flushChatAudit();
         }
@@ -2778,11 +2795,16 @@ const boot = async (listen = true): Promise<void> => {
         }
       }
 
-      chatModeration.record(socket.id, text);
-      flushChatAudit();
+      const roomVal = lobbyService.getLobbyVal(lobbyId);
+      if (socket.data.isServerBot !== true) {
+        chatModeration.record(socket.id, text);
+        flushChatAudit();
+      }
       lobbyService.recordLobbyActivity(socket.id);
-      lobbyService.sendSystemMessage(io, lobbyService.getLobbyVal(lobbyId), 'room', uid, color, text);
-      lobbyService.relayGlobalChat(io, lobbyService.getLobbyVal(lobbyId), lobbyId, uid, color, text);
+      lobbyService.sendSystemMessage(io, roomVal, 'room', uid, color, text);
+      if (socket.data.isServerBot !== true) {
+        lobbyService.relayGlobalChat(io, roomVal, lobbyId, uid, color, text);
+      }
     });
 
     socket.on('surrender', () => {

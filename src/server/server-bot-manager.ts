@@ -33,7 +33,7 @@ import { io as ioClient, Socket as ClientSocket } from 'socket.io-client';
  * 模板可加载），全部通过才以原配置自动启动；失效记录只记警告并随成功启动的
  * 写盘清除，不影响服务器启动。缺少 template/allowTeam/allowFog/allowMultiLine
  * 的旧记录按 simple-strategy-bot + 不允许组队/迷雾/多线恢复，维持旧行为。
- * 缺少简单模式配置的记录以关闭、扣减 0 恢复。
+ * 缺少低难度配置的记录以关闭、门槛差值 0 恢复。
  */
 
 interface StrategyOptions {

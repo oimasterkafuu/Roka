@@ -8,9 +8,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
-import {decodeRpl} from '../dist/rpl.js';
-import {GameEngine} from '../dist/game-engine.js';
+import { decodeRpl } from '../dist/rpl.js';
+import { GameEngine } from '../dist/game-engine.js';
 import { UserStore } from '../dist/auth-store.js';
+import { seedRatings } from './rating-test-fixture.mjs';
 
 const require = createRequire(import.meta.url);
 const jwt = require('jsonwebtoken');
@@ -112,7 +113,7 @@ async function findPort() {
 }
 
 test(
-  'real hosted simple bot replays preserve live ticks and normal growth contrast',
+  'real hosted bot replays preserve live ticks and display all three difficulties',
   { timeout: 180_000 },
   async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), 'roka-ai-replay-e2e-'));
@@ -120,7 +121,7 @@ test(
     await store.ensureReady();
     await store.register(ADMIN, 'local-replay-pass');
     await store.register(BOT, 'local-replay-pass');
-    await store.applyRatingUpdates([{ username: BOT, delta: 0 }]);
+    await seedRatings(store, { [BOT]: 600 });
     const adminSid = await store.rotateSession(ADMIN);
     const adminToken = jwt.sign({ sub: ADMIN, sid: adminSid }, SECRET, { expiresIn: '1h' });
     const port = await findPort();
@@ -138,7 +139,8 @@ test(
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let serverLog = '';
-    for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => (serverLog += String(chunk)));
+    for (const stream of [child.stdout, child.stderr])
+      stream.on('data', (chunk) => (serverLog += String(chunk)));
     const sockets = [];
     const results = [];
     let browser;
@@ -234,14 +236,27 @@ test(
             lastRoom.fog_mode === 'visible',
           '房间设置同步',
         );
+        const init = waitEvent(socket, 'init_map');
         socket.emit('change_ready', { ready: true });
+        const initial = await init;
+        assert.equal(initial.ai_difficulty, difficulty);
+        assert.deepEqual(initial.server_bot_seats, [2]);
         await waitFor(() => liveByTurn.has(0), '实时初始帧');
         await waitFor(() => liveByTurn.has(TARGET_TURN), `实时 Tick ${TARGET_TURN}`, 40_000);
+        const settled = waitEvent(socket, 'home_leaderboard');
         socket.emit('surrender');
         await waitFor(() => replayId !== null, '终局回放 ID', 20_000);
+        await settled;
+        const onDisk = new UserStore(dataDir);
+        await onDisk.ensureReady();
+        assert.equal(onDisk.getRating(ADMIN).ratingGames, 1, 'only the normal game changes the human rating');
+        assert.equal(onDisk.getRating(BOT).ratingGames, 21, 'only the normal game changes the hosted rating');
         const ended = await request(`/api/replays?username=${encodeURIComponent(ADMIN)}`);
         assert.equal(ended.response.status, 200, ended.text);
-        assert.ok(ended.data.items.some((item) => item.id === replayId), '回放已写入索引');
+        assert.ok(
+          ended.data.items.some((item) => item.id === replayId),
+          '回放已写入索引',
+        );
 
         const rawResponse = await fetch(`${base}/api/downloadreplay/${encodeURIComponent(replayId)}`);
         assert.equal(rawResponse.status, 200);
@@ -254,8 +269,9 @@ test(
 
         const viewResponse = await fetch(`${base}/api/getreplay/${encodeURIComponent(replayId)}`);
         assert.equal(viewResponse.status, 200);
-        const viewBytes=Buffer.from(await viewResponse.arrayBuffer());assert.deepEqual(viewBytes,raw);
-        const view={decoded:await GameEngine.buildReplayFromActions(await decodeRpl(viewBytes))};
+        const viewBytes = Buffer.from(await viewResponse.arrayBuffer());
+        assert.deepEqual(viewBytes, raw);
+        const view = { decoded: await GameEngine.buildReplayFromActions(await decodeRpl(viewBytes)) };
         assert.equal(view.decoded.meta.ai_difficulty, difficulty);
         assert.deepEqual(Array.from(view.decoded.meta.server_bot_seats), [2]);
 
@@ -283,9 +299,11 @@ test(
 
       results.push(await runGame('normal', 'rpl-normal'));
       results.push(await runGame('simple', 'rpl-simple'));
+      results.push(await runGame('very_easy', 'rpl-very-easy'));
       assert.notEqual(results[0].botCrown, -1);
       assert.equal(results[0].botCrown, results[1].botCrown, 'normal/simple use the same fixed map');
       assert.deepEqual(results[0].initialGrid, results[1].initialGrid, 'normal/simple map bytes match');
+      assert.deepEqual(results[0].initialGrid, results[2].initialGrid, 'normal/very_easy map bytes match');
       for (const turn of [1, 26, TARGET_TURN]) {
         const normal = results[0].liveByTurn.get(turn);
         const simple = results[1].liveByTurn.get(turn);
@@ -302,6 +320,7 @@ test(
         args: ['--no-sandbox'],
       });
       for (const result of results) {
+        const label = { normal: '中等', simple: '简单', very_easy: '极易' }[result.difficulty];
         const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
         const errors = [];
         page.on('pageerror', (error) => errors.push(String(error)));
@@ -323,9 +342,12 @@ test(
             replayDataKeys: replay_data && Object.keys(replay_data),
             replayErrorVisible: document.querySelector('#replay-error-alert')?.style.display,
           }));
-          throw new Error(`${error.message}; state=${JSON.stringify(state)}; pageErrors=${errors.join(' | ')}`);
+          throw new Error(
+            `${error.message}; state=${JSON.stringify(state)}; pageErrors=${errors.join(' | ')}`,
+          );
         }
         const lastFrame = await page.evaluate(() => replay_data.patches.length);
+        await page.getByText(`AI 难度：${label}`, { exact: true }).waitFor();
         for (const frame of [0, 1, 25, 26, TARGET_TURN, lastFrame]) {
           const state = await page.evaluate((target) => {
             jumpToFrame(target);
@@ -340,7 +362,11 @@ test(
           assert.equal(state.turn, frame, `${result.difficulty} browser frame ${frame}`);
           assert.deepEqual(state.grid, expected.grid, `${result.difficulty} browser map frame ${frame}`);
           assert.deepEqual(state.army, expected.army, `${result.difficulty} browser army frame ${frame}`);
-          assert.deepEqual(state.isolated, expected.isolated, `${result.difficulty} browser key frame ${frame}`);
+          assert.deepEqual(
+            state.isolated,
+            expected.isolated,
+            `${result.difficulty} browser key frame ${frame}`,
+          );
         }
         await page.evaluate(() => jumpToFrame(50));
         await page.click('#replay-autoplay-btn');
@@ -351,7 +377,9 @@ test(
         assert.deepEqual(errors, [], `${result.difficulty} Chromium replay has no JS errors`);
         await page.close();
       }
-      console.log('PASS real official simple/normal bot replay, RKL1 playback, Chromium seek/autoplay, and growth contrast');
+      console.log(
+        'PASS all three hosted difficulty levels, live and RKL1 ticks, Chromium seek/autoplay, and growth contrast',
+      );
     } catch (error) {
       console.error(serverLog);
       throw error;

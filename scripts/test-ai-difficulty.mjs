@@ -5,8 +5,9 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { GameEngine } from '../dist/game-engine.js';
 import { ReplayStore } from '../dist/replay-store.js';
-import {decodeRpl} from '../dist/rpl.js';
+import { decodeRpl } from '../dist/rpl.js';
 import { LobbyService } from '../dist/server/lobby-service.js';
+import { settleGlicko2, updateGlicko2 } from '../dist/glicko2.js';
 
 const players = ['human', 'hosted', 'third_party'];
 const config = {
@@ -46,10 +47,15 @@ const neighbors = ({ n, m }, [row, col]) =>
   ].filter(([x, y]) => x >= 0 && y >= 0 && x < n && y < m);
 
 for (const multiLine of [false, true]) {
-  test(`only hosted crowns change, at every tick (${multiLine ? 'multi-line' : 'single-line'})`, async () => {
+  test(`all three difficulties grow the expected tiles at every tick (${multiLine ? 'multi-line' : 'single-line'})`, async () => {
     const normal = await createGame({ ai_difficulty: 'normal', multi_line: multiLine });
     const simple = await createGame({ ai_difficulty: 'simple', multi_line: multiLine });
+    const veryEasy = await createGame({ ai_difficulty: 'very_easy', multi_line: multiLine });
     assert.deepEqual(normal.generals, simple.generals);
+    assert.deepEqual(normal.generals, veryEasy.generals);
+    const [humanRow, humanCol] = neighbors(normal, normal.generals[0]).find(
+      ([row, col]) => normal.owner[row][col] === 0,
+    );
     const [crownRow, crownCol] = simple.generals[1];
     const [[plainRow, plainCol], [cityRow, cityCol], [secondCrownRow, secondCrownCol]] = neighbors(simple, [
       crownRow,
@@ -64,31 +70,46 @@ for (const multiLine of [false, true]) {
       .flatMap((row, x) => row.flatMap((owner, y) => (owner ? [] : [[x, y]])))
       .find(([row, col]) => simple.generals.every(([x, y]) => Math.abs(row - x) + Math.abs(col - y) > 3));
     const [isolatedRow, isolatedCol] = isolated;
-    for (const engine of [normal, simple]) {
+    for (const engine of [normal, simple, veryEasy]) {
       for (const [row, col, tile] of [...cells, [isolatedRow, isolatedCol, 0]]) {
         engine.owner[row][col] = 2;
         engine.gridType[row][col] = tile;
         engine.armyCnt[row][col] = 80;
       }
+      engine.owner[humanRow][humanCol] = 1;
+      engine.gridType[humanRow][humanCol] = 0;
+      engine.armyCnt[humanRow][humanCol] = 80;
     }
     let isolatedDecay = false;
     for (let tick = 1; tick <= 105; tick++) {
       assert.equal(await normal.gameTick(), false);
       assert.equal(await simple.gameTick(), false);
+      assert.equal(await veryEasy.gameTick(), false);
       for (const [index, [row, col]] of simple.generals.entries()) {
         assert.equal(normal.armyCnt[row][col], 1 + tick);
         assert.equal(simple.armyCnt[row][col], 1 + (index === 1 ? Math.floor(tick / 2) : tick));
+        assert.equal(veryEasy.armyCnt[row][col], simple.armyCnt[row][col]);
       }
       const base = Math.floor(tick / 50);
       const burst = multiLine ? 0 : Math.max(0, Math.min(50, tick) - 25);
-      for (const engine of [normal, simple]) {
-        assert.equal(engine.armyCnt[plainRow][plainCol], 80 + base + burst, `plain tick ${tick}`);
+      for (const engine of [normal, simple, veryEasy]) {
+        assert.equal(
+          engine.armyCnt[plainRow][plainCol],
+          80 + base + (engine === veryEasy ? 0 : burst),
+          `hosted plain tick ${tick}`,
+        );
+        assert.equal(engine.armyCnt[humanRow][humanCol], 80 + base + burst, `human plain tick ${tick}`);
         assert.equal(engine.armyCnt[cityRow][cityCol], 80 + base, `city tick ${tick}`);
       }
       assert.equal(normal.armyCnt[secondCrownRow][secondCrownCol], 80 + tick);
       assert.equal(simple.armyCnt[secondCrownRow][secondCrownCol], 80 + Math.floor(tick / 2));
+      assert.equal(
+        veryEasy.armyCnt[secondCrownRow][secondCrownCol],
+        simple.armyCnt[secondCrownRow][secondCrownCol],
+      );
       assert.equal(simple.isolated[isolatedRow][isolatedCol], simple.armyCnt[isolatedRow][isolatedCol] > 0);
       assert.deepEqual(simple.isolated, normal.isolated);
+      assert.deepEqual(veryEasy.isolated, normal.isolated);
       assert.equal(simple.armyCnt[isolatedRow][isolatedCol], normal.armyCnt[isolatedRow][isolatedCol]);
       isolatedDecay ||= simple.armyCnt[isolatedRow][isolatedCol] < 80;
     }
@@ -109,49 +130,55 @@ function checkPlayback(initial, patches, live) {
   }
 }
 
-test('recorded RKL1 reconstruct the simple match board at every tick', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'roka-difficulty-replay-'));
-  try {
-    const replayStore = new ReplayStore(dir);
-    await replayStore.ensureReady();
-    const engine = await createGame({ ai_difficulty: 'simple', fog_mode: 'normal' }, { replayStore });
-    const live = [engine.buildReplayFrame(false)];
-    const [row, col] = engine.generals[1];
-    const [targetRow, targetCol] = neighbors(engine, [row, col]).find(
-      ([targetX, targetY]) => engine.gridType[targetX][targetY] === 0,
-    );
-    for (let tick = 1; tick <= 55; tick++) {
-      if (tick === 4) engine.addMove('hosted', row, col, targetRow, targetCol, 2);
-      assert.equal(await engine.gameTick(), false);
-      live.push(engine.buildReplayFrame(false));
-    }
-    assert.equal(engine.owner[targetRow][targetCol], 2);
-    engine.surrender('human');
-    engine.surrender('third_party');
-    assert.equal(await engine.gameTick(), true);
-    live.push(engine.buildReplayFrame(true));
-    assert.deepEqual(
-      engine
-        .buildGameResult()
-        .filter((entry) => entry.server_bot)
-        .map((entry) => entry.uid),
-      ['hosted'],
-    );
-    const [entry] = await replayStore.listReplays();
-    const raw = await replayStore.readRawReplay(entry.id);
-    const actions = await decodeRpl(raw);
-    assert.equal(actions.version, 'RKL1');
-    assert.equal(actions.meta.ai_difficulty, 'simple');
-    assert.deepEqual(actions.meta.server_bot_seats, [2]);
-    const { initial, patches } = await GameEngine.buildReplayFromActions(actions);
-    checkPlayback(initial, patches, live);
+for (const difficulty of ['normal', 'simple', 'very_easy']) {
+  test(`recorded RKL1 reconstructs the ${difficulty} match board at every tick`, async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'roka-difficulty-replay-'));
+    try {
+      const replayStore = new ReplayStore(dir);
+      await replayStore.ensureReady();
+      const engine = await createGame({ ai_difficulty: difficulty, fog_mode: 'normal' }, { replayStore });
+      const live = [engine.buildReplayFrame(false)];
+      const [row, col] = engine.generals[1];
+      const [targetRow, targetCol] = neighbors(engine, [row, col]).find(
+        ([targetX, targetY]) => engine.gridType[targetX][targetY] === 0,
+      );
+      for (let tick = 1; tick <= 55; tick++) {
+        if (tick === 4) engine.addMove('hosted', row, col, targetRow, targetCol, 2);
+        assert.equal(await engine.gameTick(), false);
+        live.push(engine.buildReplayFrame(false));
+      }
+      assert.equal(engine.owner[targetRow][targetCol], 2);
+      engine.surrender('human');
+      engine.surrender('third_party');
+      assert.equal(await engine.gameTick(), true);
+      live.push(engine.buildReplayFrame(true));
+      assert.deepEqual(
+        engine
+          .buildGameResult()
+          .filter((entry) => entry.server_bot)
+          .map((entry) => entry.uid),
+        ['hosted'],
+      );
+      const [entry] = await replayStore.listReplays();
+      const raw = await replayStore.readRawReplay(entry.id);
+      const actions = await decodeRpl(raw);
+      assert.equal(actions.version, 'RKL1');
+      assert.equal(actions.meta.ai_difficulty, difficulty);
+      assert.equal(raw[8] >> 5, ['normal', 'simple', 'very_easy'].indexOf(difficulty));
+      assert.deepEqual(actions.meta.server_bot_seats, [2]);
+      const { initial, patches } = await GameEngine.buildReplayFromActions(actions);
+      checkPlayback(initial, patches, live);
 
-    assert.deepEqual(await replayStore.readRawReplay(entry.id),raw);
-    await assert.rejects(GameEngine.buildReplayFromActions({...actions,state_crc:(actions.state_crc+1)>>>0}),/终局校验/);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
+      assert.deepEqual(await replayStore.readRawReplay(entry.id), raw);
+      await assert.rejects(
+        GameEngine.buildReplayFromActions({ ...actions, state_crc: (actions.state_crc + 1) >>> 0 }),
+        /终局校验/,
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+}
 
 test('room eligibility uses display Rating and a strict host exception', ({ mock }) => {
   const ratings = { host: 1000, below: 999, equal: 1000, high: 1100, low: 799, cutoff: 800, bot: 1200 };
@@ -159,7 +186,12 @@ test('room eligibility uses display Rating and a strict host exception', ({ mock
   const lobby = new LobbyService(null, { getDisplayRating });
   const player = (uid, team = 1) => ({ uid, sid: uid, team });
   const host = player('host');
-  const bot = { ...player('bot'), serverBot: true, serverBotAllowSimple: true, serverBotSimpleDeltaRating: 400 };
+  const bot = {
+    ...player('bot'),
+    serverBot: true,
+    serverBotAllowSimple: true,
+    serverBotSimpleDeltaRating: 400,
+  };
   const validate = (members, requester = host, difficulty = 'simple') =>
     lobby.validateAiDifficultyChange(members, requester, difficulty);
   const denied = (members, requester) => assert.match(validate(members, requester), /Rating/);
@@ -168,9 +200,15 @@ test('room eligibility uses display Rating and a strict host exception', ({ mock
   assert.match(validate([host, { ...bot, serverBotAllowSimple: false }]), /不支持简单模式/);
   assert.match(validate([host, { ...bot, serverBotSimpleDeltaRating: 1.5 }]), /不支持简单模式/);
   assert.equal(validate([host, bot], host, 'normal'), undefined);
+  assert.match(
+    validate([host, { ...bot, serverBotAllowSimple: false }], host, 'very_easy'),
+    /不支持极易模式/,
+  );
   const below = player('below');
   const low = player('low');
   assert.equal(validate([host, below, bot], below), undefined);
+  assert.equal(validate([host, below, bot], below, 'very_easy'), undefined);
+  assert.match(validate([host, bot], host, 'very_easy'), /Rating/);
   for (const uid of ['equal', 'high']) {
     const member = player(uid);
     denied([host, member, low, bot], member);
@@ -182,7 +220,10 @@ test('room eligibility uses display Rating and a strict host exception', ({ mock
   denied([host, bot, player('low', 0)]);
   getDisplayRating.mock.resetCalls();
   denied([host, bot, player('HOST'), player('BOT')]);
-  assert.deepEqual(getDisplayRating.mock.calls.map((call) => call.arguments[0]), ['bot', 'host']);
+  assert.deepEqual(
+    getDisplayRating.mock.calls.map((call) => call.arguments[0]),
+    ['bot', 'host'],
+  );
   const hostedRequester = { ...bot, serverBotSimpleDeltaRating: 0 };
   denied([hostedRequester, low], hostedRequester);
 
@@ -194,43 +235,51 @@ test('room eligibility uses display Rating and a strict host exception', ({ mock
   assert.equal(validate([host, below, bot, otherBot], below), undefined);
 });
 
-test('Elo uses the configured discount for hosted seats and floors their effective Rating', async () => {
+test('normal difficulty uses the full rating for hosted seats', () => {
   const result = [
     { uid: 'human', team: 1, rank: 1 },
     { uid: 'hosted', team: 2, rank: 2, server_bot: true },
   ];
-  const ratings = new Map([
-    ['human', 1200],
-    ['hosted', 1200],
-  ]);
-  const updates = [];
-  const lobby = new LobbyService(null, {
-    getRating: (uid) => ({ rating: ratings.get(uid) }),
-    applyPointsUpdates: async () => {},
-    applyRatingUpdates: async (items) => updates.push(...items),
-  });
-  const check = async (delta, effective, entries = result) => {
-    await lobby.applyGameResult(entries, undefined, delta);
-    const expected = 1 / (1 + 10 ** ((1200 - effective) / 400));
-    assert.ok(Math.abs(updates[0].delta - 128 * expected) < 1e-9);
-    assert.ok(Math.abs(updates[1].delta + 128 * expected) < 1e-9);
-    assert.deepEqual(
-      updates.map((item) => item.username),
-      ['human', 'hosted'],
-    );
-    updates.length = 0;
+  const state = (rating) => ({ rating, ratingDeviation: 80, ratingVolatility: 0.06 });
+  for (const botRating of [1200, 50, -25]) {
+    const updates = settleGlicko2(result, (uid) => state(uid === 'human' ? 1200 : botRating));
+    assert.deepEqual([...updates.keys()], ['human', 'hosted']);
+    assert.deepEqual(updates.get('human'), updateGlicko2(state(1200), [{ ...state(botRating), score: 1 }]));
+    assert.deepEqual(updates.get('hosted'), updateGlicko2(state(botRating), [{ ...state(1200), score: 0 }]));
+  }
+});
+
+test('opening messages skip missing sockets, spectators and sockets outside the game room', ({ mock }) => {
+  const previewRatedDuel = mock.fn(() => new Map([['human', { win: 23, loss: -18 }]]));
+  const lobby = new LobbyService(null, { previewRatedDuel });
+  const send = mock.method(lobby, 'sendSystemMessage', () => undefined);
+  const io = {
+    sockets: {
+      sockets: new Map([
+        ['human', { rooms: new Set(['game_current']) }],
+        ['spectator', { rooms: new Set(['game_current']) }],
+        ['elsewhere', { rooms: new Set(['game_other']) }],
+      ]),
+    },
   };
-  const delta = 275;
-  await check(undefined, 1200);
-  await check(0, 1200);
-  await check(delta, 1200 - delta);
-  assert.equal(ratings.get('hosted'), 1200);
-  ratings.set('hosted', delta + 1);
-  await check(delta, 1);
-  ratings.set('hosted', delta);
-  await check(delta, 0);
-  ratings.set('hosted', 50);
-  await check(delta, 0);
-  await check(undefined, 50);
-  await check(delta, 50, [result[0], { uid: 'hosted', team: 2, rank: 2 }]);
+  lobby.sendRatingStartMessages(io, 'current', ['human', 'offline', 'spectator'], {
+    ai_difficulty: 'normal',
+    player_names: ['human', 'bot', 'spectator'],
+    player_teams: [1, 2, 0],
+  });
+  assert.equal(previewRatedDuel.mock.callCount(), 1);
+  assert.equal(send.mock.callCount(), 1);
+  assert.deepEqual(send.mock.calls[0].arguments.slice(1), [
+    'human',
+    'sid',
+    '',
+    0,
+    '本局计分：预计获胜 +23，落败 −18',
+  ]);
+  lobby.sendRatingStartMessages(io, 'current', ['elsewhere', 'offline'], {
+    ai_difficulty: 'simple',
+    player_names: ['human', 'bot'],
+    player_teams: [1, 2],
+  });
+  assert.equal(send.mock.callCount(), 1);
 });

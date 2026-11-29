@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { seedRatings } from './rating-test-fixture.mjs';
 import { spawn } from 'node:child_process';
 import { createDecipheriv, createHash, createHmac } from 'node:crypto';
 import fs from 'node:fs';
@@ -717,11 +718,7 @@ async function prepareIntegrationUsers(directory) {
     const sid = await store.rotateSession(username);
     tokens[username] = jwt.sign({ sub: username, sid }, JWT_SECRET, { expiresIn: '1h' });
   }
-  await store.applyRatingUpdates([
-    { username: 'alice', delta: 0 },
-    { username: 'bob', delta: 0 },
-    { username: 'carol', delta: 0 },
-  ]);
+  await seedRatings(store, { alice: 600, bob: 600, carol: 600 });
   return tokens;
 }
 

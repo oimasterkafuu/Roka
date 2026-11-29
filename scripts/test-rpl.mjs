@@ -45,6 +45,7 @@ const invalid = [
   ['magic', Buffer.alloc(32)],
   ['version', repaired((copy) => copy[3]++)],
   ['meta length', repaired((copy) => (copy[5] = 127))],
+  ['invalid AI difficulty', repaired((copy) => (copy[8] |= 96))],
   ['count', repaired((copy, tail) => copy.writeUInt32LE(1, tail + 14))],
   ['seat count', repaired((copy, tail) => (copy[tail + 9] = 0))],
   ['area', repaired((copy, tail) => copy.writeUInt16LE(0, tail + 10))],

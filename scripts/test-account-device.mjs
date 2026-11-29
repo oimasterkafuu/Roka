@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { seedRatings } from './rating-test-fixture.mjs';
 import { mkdtemp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -130,7 +131,9 @@ test('HTTP observation is authenticated and private admin summaries and details 
     await accounts.register(username, 'password1');
   }
   await accounts.setAdmin('DeviceAdmin', true);
-  await accounts.applyRatingUpdates([{ username: 'Alice', delta: 5 }]);
+  const ratedAt = Date.now();
+  await seedRatings(accounts, { Alice: 605 }, ratedAt);
+  testContext.mock.method(Date, 'now', () => ratedAt);
 
   Object.assign(process.env, {
     ROKA_DATA_DIR: dir,

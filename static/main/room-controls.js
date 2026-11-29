@@ -173,8 +173,10 @@ function setFogModeByCode(mode) {
   setTabVal('fog-mode', fogModeLabels[mode]);
 }
 
+var aiDifficultyLabels = { normal: '中等', simple: '简单', very_easy: '极易' };
+
 function setAiDifficultyByCode(difficulty) {
-  setTabVal('ai-difficulty', difficulty === 'simple' ? '简单' : '正常');
+  setTabVal('ai-difficulty', aiDifficultyLabels[difficulty] || aiDifficultyLabels.normal);
 }
 
 function getMultiLineModeCode() {

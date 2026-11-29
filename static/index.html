@@ -293,12 +293,11 @@
 
       /* ---------- 登录态与个人信息 ---------- */
 
-      // 新手期未定型（基准分未发完）时，在 rating 数字右侧加小号「?」提示。
       function setRatingWithProvisional($el, rating, provisional) {
         $el.empty().text(Math.round(rating));
         if (provisional === true) {
           $('<span class="rating-provisional">?</span>')
-            .attr('title', '基准分尚未发完，rating 未定型')
+            .attr('title', '评级偏差较高，成绩暂定')
             .appendTo($el);
         }
       }

@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { seedRatings } from './rating-test-fixture.mjs';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(path.join(rootDir, 'package.json'));
@@ -401,11 +402,7 @@ async function prepareUsers(dir) {
   await store.banUser(EXPIRED_USER, Date.now() - 1000);
   // 第二个用户由超管授予普通管理员（覆盖 isAdmin 非超管路径）。
   await store.setAdmin(GRANTED_ADMIN, true);
-  await store.applyRatingUpdates([
-    { username: ADMIN_USER, delta: 0 },
-    { username: GRANTED_ADMIN, delta: 0 },
-    { username: NORMAL_USER, delta: 0 },
-  ]);
+  await seedRatings(store, { [ADMIN_USER]: 600, [GRANTED_ADMIN]: 600, [NORMAL_USER]: 600 });
   const adminSid = await store.rotateSession(ADMIN_USER);
   const userSid = await store.rotateSession(NORMAL_USER);
   const env = ensureRuntimeEnv();

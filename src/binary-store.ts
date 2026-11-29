@@ -93,7 +93,7 @@ export const readFileWithBackup = async <T>(
 };
 
 interface WriteJob {
-  encode: () => Promise<Buffer>;
+  encode: () => Promise<Buffer> | null;
   commit?: () => void;
   waiters: { resolve: () => void; reject: (error: unknown) => void }[];
 }
@@ -115,7 +115,7 @@ export class CoalescingFileWriter {
   }
 
   /** encode 惰性执行：被合并丢弃的快照不会产生压缩开销。 */
-  write(encode: () => Promise<Buffer>, commit?: () => void): Promise<void> {
+  write(encode: () => Promise<Buffer> | null, commit?: () => void): Promise<void> {
     return new Promise((resolve, reject) => {
       const tail = this.queue.at(-1);
       if (tail && !tail.commit && !commit) {
@@ -137,8 +137,10 @@ export class CoalescingFileWriter {
       for (let job = this.queue.shift(); job; job = this.queue.shift()) {
         try {
           const content = await job.encode();
-          await writeFileAtomicWithBackup(this.filePath, content);
-          job.commit?.();
+          if (content !== null) {
+            await writeFileAtomicWithBackup(this.filePath, content);
+            job.commit?.();
+          }
           for (const waiter of job.waiters) {
             waiter.resolve();
           }

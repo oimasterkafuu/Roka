@@ -392,6 +392,9 @@ async function loadProfile() {
   $('#p-title').text(p.banned ? '' : p.title || '');
   $('#p-max-rating').text(Math.round(getMaxRating(p.ratingHistory || [], p.rating)));
   setRatingWithProvisional($('#p-rating'), p.rating, p.provisional);
+  $('#p-rating-confidence')
+    .text(`评级偏差 RD ${p.ratingDeviation.toFixed(1)}${p.provisional ? ' · 成绩暂定' : ''}`)
+    .attr('title', `波动率 σ ${p.ratingVolatility.toFixed(6)}`);
   $('#p-days').text(p.registeredDays);
   $('#p-points').text(Number.isFinite(p.points) ? p.points : 0);
   $('#p-level').text(p.ratingGames);
@@ -463,13 +466,10 @@ $('#referral-copy').on('click', async function () {
   }
 });
 
-// 新手期未定型时，在当前 Rating 右侧加「?」提示。
 function setRatingWithProvisional($el, rating, provisional) {
   $el.empty().text(Math.round(rating));
   if (provisional === true) {
-    $('<span class="rating-provisional">?</span>')
-      .attr('title', '基准分尚未发完，rating 未定型')
-      .appendTo($el);
+    $('<span class="rating-provisional">?</span>').attr('title', '评级偏差较高，成绩暂定').appendTo($el);
   }
 }
 
@@ -674,7 +674,7 @@ function renderRatingChart(history) {
       'stroke-width': isPeak ? 2 : 1.5,
     });
     var title = document.createElementNS(ns, 'title');
-    title.textContent = Math.round(p.r) + ' · ' + fullTime(p.t);
+    title.textContent = Math.round(p.r) + ' · ' + fullTime(p.t) + (p.migration ? ' · 评级迁移锚点' : '');
     c.appendChild(title);
   });
 

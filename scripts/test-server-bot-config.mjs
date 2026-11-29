@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { seedRatings } from './rating-test-fixture.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -100,7 +101,7 @@ async function prepareUsers() {
   for (const username of [adminUser, normalUser, 'yuelan', 'bot2_0', ...Object.values(hostUsers)]) {
     await store.register(username, 'config-test-pass');
   }
-  await store.applyRatingUpdates([{ username: 'yuelan', delta: 0 }]);
+  await seedRatings(store, { yuelan: 600 });
   const tokens = {};
   for (const username of [adminUser, normalUser, ...Object.values(hostUsers)]) {
     const sid = await store.rotateSession(username);
@@ -255,8 +256,8 @@ async function checkBotPanel(bot) {
     await context.addCookies([{ name: 'auth_token', value: adminToken, url: baseUrl }]);
     const page = await context.newPage();
     await page.goto(`${baseUrl}/admin#bots`);
-    const startAllowance = page.getByLabel('允许简单模式', { exact: true });
-    const startDelta = page.getByLabel('简单模式 Rating 扣减', { exact: true });
+    const startAllowance = page.getByLabel('允许简单和极易模式', { exact: true });
+    const startDelta = page.getByLabel('简单和极易模式 Rating 门槛差值', { exact: true });
     await startDelta.waitFor();
     assert.equal(await startAllowance.isChecked(), false);
     assert.equal(await startDelta.inputValue(), '0');
@@ -267,16 +268,19 @@ async function checkBotPanel(bot) {
     await startAllowance.check();
     await startDelta.fill('4000');
     await page.getByRole('button', { name: '启动', exact: true }).click();
-    const newBotDelta = page.getByLabel(`${normalUser} 简单模式 Rating 扣减`, { exact: true });
+    const newBotDelta = page.getByLabel(`${normalUser} 简单和极易模式 Rating 门槛差值`, { exact: true });
     await newBotDelta.waitFor();
     assert.equal(await newBotDelta.inputValue(), '4000');
-    assert.equal(await page.getByLabel(`${normalUser} 允许简单模式`, { exact: true }).isChecked(), true);
+    assert.equal(
+      await page.getByLabel(`${normalUser} 允许简单和极易模式`, { exact: true }).isChecked(),
+      true,
+    );
     const newBot = await getBot(normalUser);
     assert.equal(newBot.simpleDeltaRating, 4000);
     assert.equal((await api(adminToken, 'POST', '/api/admin/bots/stop', { id: newBot.id })).status, 200);
 
-    const rowDelta = page.getByLabel(`${bot.username} 简单模式 Rating 扣减`, { exact: true });
-    const rowAllowance = page.getByLabel(`${bot.username} 允许简单模式`, { exact: true });
+    const rowDelta = page.getByLabel(`${bot.username} 简单和极易模式 Rating 门槛差值`, { exact: true });
+    const rowAllowance = page.getByLabel(`${bot.username} 允许简单和极易模式`, { exact: true });
     assert.equal(await rowAllowance.isChecked(), false);
     assert.equal(await rowDelta.inputValue(), '0');
     await rowAllowance.check();
