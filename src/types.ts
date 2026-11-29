@@ -24,7 +24,7 @@ export interface ChatFoldPayload {
 }
 
 /**
- * 推兵模式：0 = 智能分兵（普通 WASD），1 = 半兵（Z，一次性），2 = 全冲（Shift+WASD）。
+ * 推兵模式：0 = 智能分兵（Shift+WASD），1 = 半兵（Z，一次性），2 = 全冲（普通 WASD）。
  */
 export type MoveMode = 0 | 1 | 2;
 
@@ -43,7 +43,7 @@ export interface LobbyConfig {
   allow_team: boolean;
   fog_mode: FogMode;
   ai_difficulty: AiDifficulty;
-  /** 多线争锋开关：开启后每名玩家维护多条战线队列，每 Tick 轮转调度。 */
+  /** 多线争锋开关：开启后每名玩家的全局队列按移动依赖并行调度。 */
   multi_line: boolean;
   map_token: string;
   /** 种子来源：true = 房主自定义（对局结束后保留沿用）；false/缺省 = 随机生成（每局重随机）。 */

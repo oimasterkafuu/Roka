@@ -6,3 +6,4 @@ static/intro/player.js
 static/intro/assets
 
 static/main/replay-worker.bundle.js
+static/tutorial-engine.js

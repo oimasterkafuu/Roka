@@ -75,7 +75,7 @@ src/game-engine.ts ── 对局核心（Tick 循环、战斗、连通、投降�
 │   ├── profile.html|.js    # 个人主页（含推广大使徽章与邀请分享）
 │   ├── ambassadors.html|.js # 独立推广大使感谢墙与转化聚合
 │   ├── admin.html|.js      # 后台管理页（用户列表/封禁/权限分配）
-│   ├── tutorial*           # 文字教程 + 互动教程（本地迷你引擎），均为同名 Pug 生成物
+│   ├── tutorial*           # 文字教程与互动教程的生成页面、交互脚本和浏览器引擎包
 │   ├── develop*.html       # 开发指南 + bot 协议权威文档，均为同名 Pug 生成物
 │   ├── login.html / about.html
 │   ├── styles/             # 样式表（按页面切分，main.css 聚合入口）
@@ -343,7 +343,9 @@ _一句话：文字规则教程 + 示例地图生成器。_
 
 **scripts/test-tutorial-huaxia-option.mjs** — 使用 Chromium 和真实 HTTP 服务回归华夏选项的加入、移除、跨活动边界回退、请求与棋盘渲染。
 
-**views/tutorial.pug → static/tutorial.html / tutorial.js** — 互动教程 `/tutorial/interactive`：纯本地迷你引擎（复刻正式规则：推兵、队列、连通/孤军、灭主城）+ 15 步引导流程。
+**views/tutorial.pug → static/tutorial.html / tutorial.js** — 互动教程 `/tutorial/interactive`。章节目标、键盘与触屏操作、镜头、队列反馈及迷雾历史由 `static/tutorial.js` 管理。
+
+**src/game-engine/tutorial-sandbox.ts / scripts/build-tutorial-engine.mjs** — 固定场景与本地 `GameEngine` 的桥接。生成 `static/tutorial-engine.js`，逐 Tick 共用正式对局和回放的引擎。`scripts/test-tutorial-sandbox.mjs` 验证帧与队列一致性，`scripts/test-tutorial-ui.mjs` 通过 Chromium 验证章节和响应式布局。
 _一句话：互动教程本地迷你引擎 + 15 步引导。_
 
 **views/develop-bot.pug → static/develop-bot.html** — **bot 协议权威文档**：握手鉴权、`set_id`、顶号与 10 秒断线宽限、房间/对局事件、grid_type 编码表、操作集。**协议改动必须同步更新此模板。**
@@ -386,7 +388,7 @@ _一句话：Notification 权限引导 + 后台去重弹通知。_
 - **lobby.css** — 房间页：邀请链接卡、队伍分组色块、房主滑条设置。_大厅链接/队伍/滑条设置样式。_
 - **rating.css** — `.rt-*` 八档 rating 用户名颜色（后端 `rating-color.ts` 注入类名）+ `.rt-admin` 管理员黑色加粗与 `.rt-banned` 有效封禁棕色正常字重（issue #97）；`game-ui.css` 局内排行榜仍压为白字保证底色可读。_Rating 与身份姓名样式。_
 - **tables-and-inputs.css** — 通用表格、`.mobile` 移动端紧凑模式、跨浏览器 range 滑条。_通用表格/移动端/滑条样式。_
-- **tutorial.css** — 教程步骤横幅、地图平移缩放、目标高亮。_教程页样式。_
+- **tutorial.css** — 教程双栏与移动布局、地图视口、目标、待发标记和孤军状态。_教程页样式。_
 - **docs.css** — 文档页共享样式（about/develop/develop-bot/tutorial-text）：`.doc-panel`/`.doc-table`/`.formula`/`.tips`/`.kbd`/`.cta-row` 等；各页仅保留特有内联样式（教程的地形列表与地图示例棋盘）。公式由 `docs.js` + `vendor/katex/`（katex.min.js + auto-render.min.js，css/fonts 原有）在客户端渲染，定界符 `$$…$$` / `\[…\]` / `\(…\)`，作用域 `#app`。_文档页共享样式与公式渲染。_
 
 ### 资源
@@ -482,7 +484,7 @@ _一句话：Notification 权限引导 + 后台去重弹通知。_
 | 要做什么                         | 动哪里                                                                                                                                                                                                                                                   |
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 调平衡数值（AFK/掉线/孤军/增兵） | `src/game-engine/constants.ts`、`tick-growth.ts`                                                                                                                                                                                                         |
-| 改对局规则（战斗/连通/投降）     | `src/game-engine.ts`（+ 教程复刻 `static/tutorial.js`）                                                                                                                                                                                                  |
+| 改对局规则（战斗/连通/投降）     | `src/game-engine.ts`（对局、回放、教程共用）                                                                                                                                                                                                             |
 | 改 socket 协议/格子编码          | `src/types.ts`、`src/game-engine/map-encoding.ts`、`src/server.ts`、`src/server/lobby-service.ts`；同步 `static/develop-bot.html`、`bot-template/`、`static/main/*`                                                                                      |
 | 改回放格式 | `src/rpl.ts`、`src/rpl-check.ts`、worker、浏览器缓存及协议回归 |
 | 加/改 REST API                   | `src/server.ts`（路由集中在此；注意限流与认证钩子）                                                                                                                                                                                                      |

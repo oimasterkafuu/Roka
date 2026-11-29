@@ -16,7 +16,7 @@ import { DEFAULT_MAP_REGION, normalizeMapRegion } from './map/huaxia-regions';
 import { assignMazeSeats, generateMazeMap } from './map/maze-map-generator';
 import { generateRandomMap } from './map/random-map-generator';
 import { generateMegaRandomMap } from './map/mega-random-map-generator';
-import { ReplayStore } from './replay-store';
+import type { ReplayStore } from './replay-store';
 import {
   AFK_MIN_MS,
   AFK_MIN_TURNS,
@@ -56,6 +56,19 @@ import {
 } from './types';
 
 type Move = [number, number, number, number, MoveMode];
+
+export interface TutorialBoard {
+  gridType: Grid<Tile>;
+  owner: Grid<number>;
+  armyCnt: Grid<number>;
+}
+
+export interface TutorialStepResult {
+  turn: number;
+  gameEnd: boolean;
+  removedSeq: number[];
+  executed: QueuedOp[];
+}
 
 /**
  * 玩家队列操作：'m' 推兵 / 'b' 建造指挥所（X）/ 'c' 升级主城（C）。
@@ -116,7 +129,7 @@ interface GameCallbacks {
    */
   annotateLeaderboard?: (entries: LeaderboardEntry[]) => void;
   md5: (input: string) => string;
-  replayStore: ReplayStore;
+  replayStore: Pick<ReplayStore, 'saveReplay'>;
 }
 
 const clampMapSizeRatio = (value: number): number => {
@@ -145,7 +158,7 @@ export class GameEngine {
 
   private readonly md5: GameCallbacks['md5'];
 
-  private readonly replayStore: ReplayStore;
+  private readonly replayStore: GameCallbacks['replayStore'];
 
   readonly names: string[];
 
@@ -402,6 +415,60 @@ export class GameEngine {
     }
 
     return engine;
+  }
+
+  static async createTutorial(config: GameConfig, board?: TutorialBoard): Promise<GameEngine> {
+    const seats = config.player_names.map((_, index) => String(index + 1));
+    const engine = new GameEngine(config, seats, seats, '__replay_build__', {
+      update: () => undefined,
+      emitInitMap: () => undefined,
+      chatMessage: () => undefined,
+      endGame: () => undefined,
+      md5: (input) => input,
+      replayStore: { saveReplay: async () => '' },
+    });
+    if (board) engine.initializeTutorialBoard(board);
+    else {
+      await engine.initializeMap();
+      engine.selectGenerals();
+    }
+    return engine;
+  }
+
+  private initializeTutorialBoard(board: TutorialBoard): void {
+    this.n = board.gridType.length;
+    this.m = board.gridType[0]?.length ?? 0;
+    this.gridType = board.gridType.map((row) => [...row]);
+    this.owner = board.owner.map((row) => [...row]);
+    this.armyCnt = board.armyCnt.map((row) => [...row]);
+    this.isolated = Array.from({ length: this.n }, () => Array.from({ length: this.m }, () => false));
+    this.isolatedAge = Array.from({ length: this.n }, () => Array.from({ length: this.m }, () => 0));
+    this.isolatedReinforced = Array.from({ length: this.n }, () =>
+      Array.from({ length: this.m }, () => false),
+    );
+    this.fogVision =
+      this.fogMode === 'visible' ? null : new FogVision(this.fogMode, this.n * this.m, this.team);
+    this.applyConnectivity();
+    this.advanceVision();
+  }
+
+  stepForTutorial(): TutorialStepResult {
+    const gameEnd = this.advanceTick();
+    return {
+      turn: this.turn,
+      gameEnd,
+      removedSeq: [...this.lstMoves[0]],
+      executed: this.executedTurnMoves[0].map((operation) => ({ ...operation })),
+    };
+  }
+
+  frameForTutorial(povTeam = 0): Omit<VisionSnapshot, 'fog'> & { turn: number; fog?: number[] } {
+    return { ...this.snapshotFields(this.buildSnapshotFor(-1, povTeam)), turn: this.turn };
+  }
+
+  queueForTutorial(playerSid = this.playerSids[0]): QueuedOp[] {
+    const player = this.playerSidToIndex.get(playerSid);
+    return player === undefined ? [] : this.pmove[player].map((operation) => ({ ...operation }));
   }
 
   private sendInitMap(sid: string, index: number): void {
@@ -1545,6 +1612,15 @@ export class GameEngine {
     replayAfkSurrenders: number[] = [],
     replayExecuted?: ReadonlySet<number>,
   ): Promise<boolean> {
+    const gameEnd = this.advanceTick(replayAfkSurrenders, replayExecuted);
+    if (!replayExecuted) {
+      this.recordReplayTurnMoves();
+      await this.sendMap(gameEnd);
+    }
+    return gameEnd;
+  }
+
+  private advanceTick(replayAfkSurrenders: number[] = [], replayExecuted?: ReadonlySet<number>): boolean {
     this.executedTurnMoves = this.playerSids.map(() => []);
     this.turn += 1;
     const nowMs = Date.now();
@@ -1696,10 +1772,6 @@ export class GameEngine {
 
     const gameEnd = Object.keys(aliveTeams).length <= 1;
     this.advanceVision();
-    if (!replayExecuted) {
-      this.recordReplayTurnMoves();
-      await this.sendMap(gameEnd);
-    }
     return gameEnd;
   }
 

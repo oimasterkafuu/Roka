@@ -1,40 +1,126 @@
-<html>
+<!doctype html>
+<html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="icon" href="/icons/favicon.ico?v={{V}}" sizes="any" />
     <link rel="icon" type="image/png" sizes="32x32" href="/icons/icon-32.png?v={{V}}" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v={{V}}" />
     <link rel="apple-touch-icon" href="/icons/icon-180.png?v={{V}}" />
-    <meta
-      name="viewport"
-      content="width=device-width, height=device-height, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes"
-    />
     <link rel="stylesheet" href="/main.css?v={{V}}" />
     <link rel="stylesheet" href="/styles/tutorial.css?v={{V}}" />
     <title>Roka - 互动教程</title>
   </head>
-  <body>
-    <div id="game">
-      <div id="map"></div>
-      <div id="map_back"></div>
-    </div>
-    <div id="turn-counter"></div>
-    <table id="game-leaderboard">
-      <tbody></tbody>
-    </table>
-    <div id="tutorial-top-left">
-      <button class="small" id="room-home-btn">返回首页</button
-      ><button class="small" id="tutorial-reset-btn">重置</button
-      ><a class="tutorial-back-link" href="/tutorial">← 返回文字版教程</a>
-    </div>
-    <div class="background" id="tutorial-step-banner">
-      <p id="tutorial-step-progress"></p>
-      <p id="tutorial-step-title"></p>
-      <p id="tutorial-step-body"></p>
-      <p id="tutorial-step-hint"></p>
-      <button class="small" id="tutorial-next-btn" type="button" style="display: none">继续</button>
-    </div>
-    <script src="/main/blink-clock.js?v={{V}}"></script>
-    <script src="/tutorial.js?v={{V}}"></script>
+  <body class="tutorial-page">
+    <header class="tutorial-header">
+      <a href="/">Roka 大厅</a>
+      <h1>互动教程</h1>
+      <nav aria-label="后续入口"><a href="/tutorial">文字规则</a><a href="/replays">公开回放</a></nav>
+    </header>
+    <main class="tutorial-layout">
+      <section class="tutorial-play" aria-label="训练沙盘">
+        <div class="tutorial-map-toolbar">
+          <span id="tutorial-turn">Tick 0</span><span id="tutorial-match-mode"></span
+          ><button type="button" data-action="zoom-in" aria-label="放大地图">＋</button
+          ><button type="button" data-action="zoom-out" aria-label="缩小地图">−</button
+          ><button type="button" data-action="center">居中</button>
+        </div>
+        <div id="tutorial-viewport" aria-label="棋盘，可拖动与滚轮缩放"><div id="map"></div></div>
+        <div id="tutorial-fog-controls" hidden>
+          <label
+            >迷雾模式<select id="tutorial-fog">
+              <option value="normal">正常迷雾</option>
+              <option value="explored">已探索</option>
+              <option value="visible">全部可视</option>
+            </select></label
+          ><label
+            >观察者<select id="tutorial-observer">
+              <option value="1">红方 · 你</option>
+              <option value="2">绿方 · 对手</option>
+              <option value="3">蓝方 · 队友</option>
+            </select></label
+          ><label>历史 Tick<input id="tutorial-history" type="range" min="0" max="0" value="0" /></label>
+        </div>
+        <div class="tutorial-inputs" aria-label="沙盘操作">
+          <button type="button" data-action="input" aria-pressed="false">光标模式</button
+          ><button type="button" data-cursor="up" aria-label="向上">↑</button
+          ><button type="button" data-cursor="left" aria-label="向左">←</button
+          ><button type="button" data-cursor="down" aria-label="向下">↓</button
+          ><button type="button" data-cursor="right" aria-label="向右">→</button
+          ><button type="button" data-action="split">推兵 · 全冲</button
+          ><button type="button" data-action="extend" aria-pressed="false">多选</button
+          ><button type="button" data-action="crowns">主城</button
+          ><button type="button" data-action="all">全选</button
+          ><button type="button" data-action="build">建指挥所</button
+          ><button type="button" data-action="upgrade">升主城</button
+          ><button type="button" data-action="undo">撤回</button
+          ><button type="button" data-action="clear">清空</button>
+        </div>
+        <div class="tutorial-tick-actions">
+          <button id="tutorial-tick" type="button" data-action="tick">结算 1 Tick</button
+          ><button id="tutorial-advance" type="button" data-action="advance" hidden>等待 10 Tick</button>
+        </div>
+        <div class="tutorial-orders">
+          <p id="tutorial-pending"></p>
+          <p id="tutorial-settled"></p>
+        </div>
+      </section>
+      <aside class="tutorial-lesson" aria-label="章节目标">
+        <p id="tutorial-progress"></p>
+        <h2 id="tutorial-title">正在加载沙盘…</h2>
+        <p id="tutorial-description"></p>
+        <ul id="tutorial-objectives"></ul>
+        <p id="tutorial-status" role="status"></p>
+        <details>
+          <summary>提示与规则</summary>
+          <p id="tutorial-hint"></p>
+        </details>
+        <details>
+          <summary>游戏快捷键</summary>
+          <p>
+            方向键移动光标，WASD 推兵，Z 半兵，Shift+WASD 智能分兵。X 建指挥所，C 升主城，Q 清空，E
+            撤回，空格选主城。
+          </p>
+          <p>
+            多线支持 Shift+点击或方向键扩选，Ctrl（Mac 用 Command）+A
+            全选。键盘编队用主修饰键+数字保存，数字调用，叠加 Alt/Option 使用 10–19。
+          </p>
+        </details>
+        <div id="tutorial-group-tools" hidden>
+          <label
+            >编队编号<select id="tutorial-group">
+              <option value="0">0</option>
+              <option value="1">1</option>
+              <option value="2">2</option>
+              <option value="3">3</option>
+              <option value="4">4</option>
+              <option value="5">5</option>
+              <option value="6">6</option>
+              <option value="7">7</option>
+              <option value="8">8</option>
+              <option value="9">9</option>
+              <option value="10">10</option>
+              <option value="11">11</option>
+              <option value="12">12</option>
+              <option value="13">13</option>
+              <option value="14">14</option>
+              <option value="15">15</option>
+              <option value="16">16</option>
+              <option value="17">17</option>
+              <option value="18">18</option>
+              <option value="19">19</option>
+            </select></label
+          ><button type="button" data-action="save-group">保存</button
+          ><button type="button" data-action="load-group">调用</button>
+        </div>
+        <nav class="tutorial-navigation" aria-label="章节导航">
+          <button type="button" data-action="previous" disabled>上一关</button
+          ><button type="button" data-action="reset" disabled>重玩</button
+          ><button type="button" data-action="next" disabled>下一关</button>
+        </nav>
+      </aside>
+    </main>
+    <script src="/tutorial-engine.js?v={{V}}" defer></script>
+    <script src="/tutorial.js?v={{V}}" defer></script>
   </body>
 </html>
