@@ -271,6 +271,95 @@ const callbacks = {
     },
   },
 };
+
+for (const [fog_mode, keepsSight] of [
+  ['normal', false],
+  ['explored', false],
+  ['normal', true],
+]) {
+  const seats = Array.from({ length: 15 }, (_, seat) => `seat-${seat + 1}`);
+  const teams = seats.map((_, seat) => (seat === 0 ? 1 : seat === 14 ? 2 : 0));
+  const frames = new Map();
+  const engine = await GameEngine.create(
+    { ...config, fog_mode, player_names: seats, player_teams: teams },
+    seats,
+    seats,
+    'isolated-building-loss',
+    { ...callbacks, update: (sid, frame) => frames.set(sid, frame) },
+  );
+  const setTile = (row, col, tile, owner, army, isolated = false) => {
+    engine.gridType[row][col] = tile;
+    engine.owner[row][col] = owner;
+    engine.armyCnt[row][col] = army;
+    engine.isolated[row][col] = isolated;
+  };
+  for (let row = 0; row < engine.n; row++) {
+    for (let col = 0; col < engine.m; col++) setTile(row, col, 0, 0, 0);
+  }
+  setTile(0, 0, -1, 1, 17, true);
+  setTile(0, 1, -2, 15, 150);
+  setTile(1, 1, 0, 1, 7, true);
+  setTile(engine.n - 1, engine.m - 1, -2, 1, 20);
+  if (keepsSight) setTile(2, 2, -1, 1, 20);
+  engine.advanceVision();
+  const history = new Map();
+  const record = () => engine.fogVision.recordTimeline(history, engine.turn, () => true);
+  const tileState = (frame, index = 0) =>
+    ['fog', 'grid_type', 'fog_color', 'army_cnt', 'isolated'].map((key) => frame[key][index]);
+  const patchValue = (patch, index, previous) => {
+    for (let offset = 0; offset < patch.length; offset += 2) {
+      if (patch[offset] === index) return patch[offset + 1];
+    }
+    return previous;
+  };
+  const hidden = [1, 200, 15, 0, 0];
+  record();
+  engine.addSpectator('observer');
+  engine.setSpectatorView('observer', 1);
+  const before = frames.get('observer');
+  assert.equal(before.is_diff, false);
+  assert.deepEqual(tileState(before), [0, 51, 1, 17, 1]);
+  engine.addMove(seats[14], 0, 1, 0, 0, 2);
+  await engine.gameTick();
+  record();
+  const delta = frames.get('observer');
+  assert.equal(delta.is_diff, true);
+  const captured = keepsSight ? [0, 15, 15, engine.armyCnt[0][0], 0] : hidden;
+  assert.deepEqual(
+    ['fog', 'grid_type', 'fog_color', 'army_cnt', 'isolated'].map((key) =>
+      patchValue(delta[key], 0, before[key][0]),
+    ),
+    captured,
+  );
+  assert.ok(engine.armyCnt[0][0] > 50);
+  assert.deepEqual(tileState(engine.buildSnapshotFor(0)), captured);
+  assert.ok(engine.rebindPlayer(seats[0], 'reconnected'));
+  const reconnected = frames.get('reconnected');
+  assert.equal(reconnected.is_diff, false);
+  assert.deepEqual(tileState(reconnected), captured);
+  if (keepsSight) setTile(2, 2, 0, 0, 0);
+  engine.addBuild(seats[14], 0, 0, 'b');
+  await engine.gameTick();
+  record();
+  assert.equal(engine.gridType[0][0], -1);
+  assert.deepEqual(tileState(engine.buildSnapshotFor(0)), hidden);
+  engine.addMove(seats[14], 0, 0, 1, 0, 2);
+  await engine.gameTick();
+  engine.addMove(seats[14], 1, 0, 1, 1, 2);
+  await engine.gameTick();
+  assert.equal(engine.owner[1][1], 15);
+  assert.deepEqual(tileState(engine.buildSnapshotFor(0), engine.m + 1), [1, 200, 1, 0, 0]);
+  const recorded = history.get(1);
+  for (const turn of [2, 0, 1, 2, 0]) {
+    assert.equal(
+      context.replayFogAt(recorded, fog_mode, 0, turn),
+      turn === 2 || (turn === 1 && !keepsSight) ? 1 : 0,
+    );
+    assert.equal(context.replayMemoryAt(recorded.buildings.get(0), turn), turn ? 0 : 51);
+    assert.equal(context.replayMemoryAt(recorded.colors.get(0), turn), turn ? 15 : 1);
+  }
+}
+
 for (const map_mode of [
   'random',
   'maze',
@@ -389,6 +478,21 @@ assert.equal(ally[shallowTurn].grid_type[natural], 200);
 assert.equal(ally[shallowTurn].fog[territory], 1);
 assert.equal(ally[shallowTurn].grid_type[territory], 200);
 assert.equal(ally[shallowTurn].fog_color[territory], 3);
+const crown = engine.generals[0][0] * engine.m + engine.generals[0][1];
+engine.addMove('Alice', ...engine.generals[0], 18, 17, 2);
+engine.addMove('Carol', 16, 18, ...pivot, 2);
+await engine.gameTick();
+const crownVisibleTurn = engine.turn;
+assert.equal(ally[crownVisibleTurn].grid_type[crown], 101);
+assert.equal(ally[crownVisibleTurn].fog[crown], 0);
+engine.addMove('Carol', ...pivot, ...engine.generals[0], 2);
+await engine.gameTick();
+const crownLostTurn = engine.turn;
+assert.equal(ally[crownLostTurn].fog[crown], 1);
+assert.equal(ally[crownLostTurn].grid_type[crown], 200);
+assert.equal(ally[crownLostTurn].fog_color[crown], 3);
+assert.equal(ally[crownLostTurn].army_cnt[crown], 0);
+assert.equal(ally[crownLostTurn].isolated[crown], 0);
 engine.surrender('Carol');
 assert.equal(await engine.gameTick(), true);
 assert.ok(
@@ -403,7 +507,7 @@ const binary=Buffer.from(await encodeRpl(saved));
 const decoded=await GameEngine.buildReplayFromActions(await decodeRpl(binary));
 assert.equal(decoded.meta.fog_mode, 'normal');
 for (const [player, team] of config.player_teams.entries()) {
-  const live = views.get(ids[player]);
+  const live = player === 0 ? ally : views.get(ids[player]);
   const recorded = decoded.vision.get(team);
   const firstSeen = [];
   for (let cell = 0; cell < engine.n * engine.m; cell += 1) {
@@ -462,9 +566,9 @@ try {
     await page.locator('#tabs-replay-view .inline-button').nth(1).click();
     const state = (turn) =>
       page.evaluate(
-        ({ turn, site, natural, territory }) => {
+        ({ turn, site, natural, territory, crown }) => {
           jumpToFrame(turn);
-          return [site, natural, territory].map((index) => {
+          return [site, natural, territory, crown].map((index) => {
             const row = Math.floor(index / m),
               col = index % m,
               cell = cell_elems[row][col];
@@ -480,7 +584,7 @@ try {
             };
           });
         },
-        { turn, site, natural, territory },
+        { turn, site, natural, territory, crown },
       );
     const [deepSite, deepMountain, deepTerritory] = await state(0);
     assert.equal(deepTerritory.memoryColor, 0);
@@ -515,6 +619,20 @@ try {
     assert.equal(oldMountain.fog, 2);
     assert.equal(oldMountain.image, 'none');
     assert.equal(oldMountain.text, '');
+    const fallenCrown = (await state(crownLostTurn))[3];
+    assert.equal(fallenCrown.memoryColor, 3);
+    assert.match(fallenCrown.cls, /\bempty c3 fog fog-color-memory\b/);
+    assert.equal(fallenCrown.text, '');
+    assert.equal(fallenCrown.image, 'none');
+    assert.equal(fallenCrown.color, liveSite.color);
+    assert.match(fallenCrown.filter, /grayscale/);
+    assert.match((await state(crownVisibleTurn))[3].cls, /\bc1 general\b/);
+    await page.evaluate(() => nextTurn());
+    assert.equal(await page.evaluate((cell) => replay_building_memory[cell], crown), 0);
+    await page.evaluate(() => backTurn());
+    assert.equal(await page.evaluate((cell) => grid_type[Math.floor(cell / m)][cell % m], crown), 101);
+    assert.deepEqual((await state(crownLostTurn + 1))[3], fallenCrown);
+    assert.deepEqual((await state(crownLostTurn))[3], fallenCrown);
     await state(visibleTurn);
     await page.locator('#replay-autoplay-btn').click();
     await page.waitForFunction(

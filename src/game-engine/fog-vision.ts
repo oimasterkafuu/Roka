@@ -67,6 +67,15 @@ export class FogVision {
     }
   }
 
+  observeBuildingLoss(index: number, defender: number, attacker: number): void {
+    const team = this.playerTeams[defender - 1];
+    if (!this.visible.get(team)?.[index] || this.playerTeams[attacker - 1] === team) return;
+    const buildings = this.buildingMemory.get(team)!;
+    if (!buildings[index] || this.playerTeams[(buildings[index] % 50) - 1] !== team) return;
+    buildings[index] = 0;
+    this.colorMemory.get(team)![index] = attacker;
+  }
+
   advance(board: VisibilityInput): void {
     this.invalidateSnapshots();
     computeTeamVisibility(board, this.playerTeams, this.visible);
@@ -153,12 +162,13 @@ export class FogVision {
       const buildings = this.buildingMemory.get(team)!;
       const colors = this.colorMemory.get(team)!;
       for (let index = 0; index < visible.length; index += 1) {
-        if (visible[index]) {
+        const changes = history.cells.get(index);
+        const wasVisible = (changes?.length ?? 0) & 1;
+        if (visible[index] || wasVisible) {
           added += recordMemory(history.buildings, index, turn, buildings[index]);
           added += recordMemory(history.colors, index, turn, colors[index]);
         }
-        const changes = history.cells.get(index);
-        if (visible[index] === ((changes?.length ?? 0) & 1)) continue;
+        if (visible[index] === wasVisible) continue;
         if (changes) changes.push(turn);
         else history.cells.set(index, [turn]);
         added += changes ? 16 : 176;

@@ -150,7 +150,7 @@ _一句话：每 tick 排行榜与终局名次计算。_
 `buildFullVisionArrays` 产出 `{grid_type, army_cnt, isolated}`；grid_type 编码：山 201、中立 200、沼泽 204/owner+150、指挥所 owner+50、主城 owner+100、普通格 owner；isolated：0 正常/1 宽限期/2 衰减期。前端渲染直接消费，**改动需前后端同步**。
 _一句话：棋盘状态 → 扁平协议数组编码。_
 
-**src/game-engine/fog-vision.ts** — 按队伍计算当前视野，维护正常模式探索位集和最后所见建筑与领土颜色，生成带 `fog` 和 `fog_color` 的过滤快照并记录回放视野与记忆时间线。玩家和观战者用最后下发的快照作差分基线。
+**src/game-engine/fog-vision.ts** — 按队伍计算当前视野，维护正常模式探索位集和最后所见建筑与领土颜色，生成带 `fog` 和 `fog_color` 的过滤快照并记录回放视野与记忆时间线。`observeBuildingLoss` 在敌方占领己方最后可见的建筑格时记录清空的建筑和攻击方颜色。玩家和观战者用最后下发的快照作差分基线。
 _一句话：队伍视野、建筑记忆与过滤快照。_
 
 **src/game-engine/replay-helpers.ts** — 帧差分与克隆工具。
@@ -499,7 +499,7 @@ _一句话：Notification 权限引导 + 后台去重弹通知。_
 
 ## 对外 API 唯一契约（2.0）
 
-房间查询使用 `GET /api/rooms`；首页为 `/`。实时移动必须提供数值 `mode`，队列操作不接受 `line`；出队确认仅下发 `lst_moves` 序号数组，重连通过 `init_map.next_seq/queue_ops` 恢复。返回房间事件为 `return_room`。房间快照和列表的准备门槛仅使用 `ready_counts`。地图区域请求仅接受现行 `MapRegion`，旧地区转换保留在内部回放读取。部署入口只接受 JSON 与 GitHub HMAC 签名。未知路径返回 404。`scripts/test-api-contract.mjs` 覆盖淘汰接口与当前契约的端到端回归。
+房间查询使用 `GET /api/rooms`；首页为 `/`。实时移动必须提供数值 `mode`，队列操作不接受 `line`。`lst_moves` 仍确认所有出队 `seq`，同一实时帧可向操作所属玩家下发 `dropped_moves`，包含其中被丢弃的 `seq`。重连通过 `init_map.next_seq/queue_ops` 同步。返回房间事件为 `return_room`。房间快照和列表的准备门槛仅使用 `ready_counts`。地图区域请求仅接受现行 `MapRegion`，旧地区转换保留在内部回放读取。部署入口只接受 JSON 与 GitHub HMAC 签名。未知路径返回 404。`scripts/test-api-contract.mjs` 覆盖淘汰接口与当前契约的端到端回归。
 
 - `src/game-engine.ts`：`isolatedReinforced` 记录本次孤军周期是否接兵；实战与回放均仅在重连时兵力大于 1 且未接兵时翻倍。
 - `scripts/test-multiline-replay.mjs` 验证原始操作回放与实时对局使用相同地图尺寸和增兵规则；多线无爆发，依赖旧规则的无效操作会被拒绝。
@@ -565,12 +565,13 @@ Anti-Human v3 多线：`bot-template/anti-human-bot/bot/state.cjs` 镜像全局�
 
 - `static/main.js` 处理方向键光标、WASD 推兵、多线选区与数字编队。编队 0–19 仅存于当前对局的客户端内存，`init_map` 重置编号及标签，队列继续使用现有 `attack` 指令。
 - `static/main/render-update.js` 与 `static/styles/map.css` 渲染主光标、附加选格与右下角编号。文字教程由 `views/tutorial-text.pug` 生成 `static/tutorial-text.html`。
+- `static/main/render-update.js` 在已探索迷雾中叠加本地待发箭头和建造角标。`acknowledgeRoute` 按 `lst_moves` 删除出队操作，结合 `dropped_moves` 和出队前的本地队列回退能唯一匹配的光标。
 - `static/main/render-update.js` 使用 `init_map` 的 `multi_line` 标记判断实时对局是否显示第 26–50 Tick 的爆发期红框，单线保留，多线不显示；教程与不携带模式标记的观看回放不受影响。
-- `scripts/test-cursor-control-groups.mjs` 用 VM 执行真实客户端键鼠、队列和渲染逻辑，覆盖实时爆发期红框和回合计数的边界，并验证文字教程生成物。`pnpm run test:cursor-control-groups` 纳入 `pnpm test`。
+- `scripts/test-cursor-control-groups.mjs` 用 VM 执行真实客户端键鼠、队列和渲染逻辑，覆盖迷雾中的队列标记、光标回退、实时爆发期红框和回合计数的边界，并验证文字教程生成物。`pnpm run test:cursor-control-groups` 纳入 `pnpm test`。
 
 ### 多线争锋回放录制与重建
 
-- `src/game-engine.ts` 每 Tick 按实战执行顺序采集所有成功动作，失效出队只通过实时 `lst_moves` 确认；保持全局队列按入度并行与单线每玩家每 Tick 最多一个成功动作的规则。
+- `src/game-engine.ts` 每 Tick 按实战执行顺序采集所有成功动作。失效出队通过实时 `lst_moves` 和 `dropped_moves` 确认。全局队列按入度并行，单线每玩家每 Tick 最多执行一个成功动作。
 - `GameEngine.buildReplayFromActions` 在 worker 中重建，校验操作可执行性、尺寸和最终棋盘。
 - `scripts/test-multiline-replay.mjs` / `scripts/fixtures/multiline-replay.json`：固定地图真实引擎对局、正常终局录制，250 帧逐 Tick 比对地图/兵力/孤军/排行榜与正反补丁；覆盖同 Tick 独立动作、链等待、移动后建造升级、失效确认、单线及旧格式。`pnpm run test:multiline-replay` 纳入 `pnpm test`；加 `--browser` 使用临时 Fastify 服务、真实用户鉴权与 `/api/replay-upload` 校验，再用 Playwright/Chromium 加载真实 `static/game.html` 与全部回放脚本，验收 seek/自动播放与非法档案提示。通过 `ROKA_PLAYWRIGHT_MODULE` / `CHROMIUM_PATH` 指定本地浏览器依赖，`ROKA_REPLAY_ARTIFACT_DIR` 可导出原始 `.rpl` ，`ROKA_REPLAY_SCREENSHOT` 可保存验收截图。无生产请求。
 

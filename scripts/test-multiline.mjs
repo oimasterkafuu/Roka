@@ -63,6 +63,7 @@ async function tick(ctx) {
   check('两个出发点同 Tick 只执行第一条', c.e.__attacks.length === 1 && c.e.__attacks[0] === '0,0->0,1');
   check('第二条原地等待（不并行）', c.e.pmove[0].length === 1 && c.e.pmove[0][0].seq === 2);
   check('第 1 Tick lst_moves 只含被执行 seq', frame.lst_moves.join(',') === '1');
+  check('成功操作不标记为丢弃', !Object.hasOwn(frame, 'dropped_moves'));
   frame = await tick(c);
   check('第 2 Tick 执行等待中的第二条', c.e.__attacks.length === 2 && c.e.__attacks[1] === '2,0->2,1');
   check('第 2 Tick 后队列排空', c.e.pmove[0].length === 0 && frame.lst_moves.join(',') === '2');
@@ -92,6 +93,7 @@ async function tick(ctx) {
   const frame = await tick(c);
   check('失效队首被丢弃且同 Tick 执行下一条', c.e.pmove[0].length === 0 && c.e.__attacks.length === 1);
   check('丢弃 + 执行的 seq 都进 lst_moves', frame.lst_moves.join(',') === '1,2');
+  check('dropped_moves 只包含失效操作', frame.dropped_moves?.join(',') === '1');
 }
 
 {

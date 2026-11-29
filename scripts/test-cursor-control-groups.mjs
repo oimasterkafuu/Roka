@@ -37,6 +37,7 @@ function createClient({ platform = 'Linux x86_64', storage = new Map(), multiLin
     emit: (name, payload) => sent.push([name, payload]),
   };
   elements.set('#tabs-multi-line-mode', { ...makeElement(), children: [makeElement()] });
+  elements.set('#tabs-ai-difficulty', { ...makeElement(), children: [makeElement()] });
   elements.set('#status-alert', {
     children: [{ children: Array.from({ length: 7 }, makeElement) }],
     style: {},
@@ -121,6 +122,7 @@ function createClient({ platform = 'Linux x86_64', storage = new Map(), multiLin
       player_ids: ['player', 'enemy'],
       general: [0, 0],
       ...((options.multiLine ?? multiLine) ? { multi_line: true } : {}),
+      ...options.init,
     });
     context.grid_type = grid.map((row) => row.slice());
     context.army_cnt = grid.map((row) => row.map((type) => (type < 200 ? 60 : 0)));
@@ -138,7 +140,7 @@ function createClient({ platform = 'Linux x86_64', storage = new Map(), multiLin
     storageAccesses,
     replay,
     start,
-    update: (turn) =>
+    update: (turn, fields) =>
       handlers.get('update')({
         turn,
         is_diff: true,
@@ -146,6 +148,7 @@ function createClient({ platform = 'Linux x86_64', storage = new Map(), multiLin
         army_cnt: [],
         leaderboard: [],
         kills: {},
+        ...fields,
       }),
     element: (selector) => elements.get(selector),
     key(key, options = {}) {
@@ -353,8 +356,9 @@ test('multi-line selection supports shift keys, all controllable cells and all c
     [0, 0],
     [1, 2],
   ]);
-  assert.match(client.cell(0, 1).className, /mountain.*selected-secondary/);
-  assert.match(client.cell(0, 2).className, /fog selected$/);
+  assert.match(client.cell(0, 1).className, /mountain.*fog/);
+  assert.doesNotMatch(client.cell(0, 1).className, /selected-secondary/);
+  assert.doesNotMatch(client.cell(0, 2).className, /selected/);
   client.click(2, 0);
   assert.deepEqual(client.selection(), [[2, 0]]);
   assert.equal(client.key('a', { ctrlKey: true }), true);
@@ -467,9 +471,144 @@ test('synchronous WASD queues valid origins once and advances or stops each curs
   assert.deepEqual(structuredClone(client.sent[4]), ['attack', { x: 1, y: 1, dx: 1, dy: 0, mode: 2 }]);
 });
 
+test('explored fog shows only local queued arrows and build badges, including over building memory', () => {
+  const client = createClient();
+  client.start();
+  client.context.grid_type[0][1] = 52;
+  client.context.army_cnt[0][1] = 9876;
+  client.context.isolated[0][1] = 1;
+  client.context.fog_color = Uint8Array.from([0, 2]);
+  client.context.fog[0][2] = 2;
+  for (const col of [1, 2, 3]) {
+    client.context.addroute(0, col, 3, 2);
+    client.context.addbuild(0, col, 'b');
+  }
+  assert.match(client.cell(0, 1).className, /c2 city fog fog-memory/);
+  assert.doesNotMatch(client.cell(0, 1).className, /isolated|selectable/);
+  assert.match(
+    client.cell(0, 1).innerHTML,
+    /^<div class="arrow_r">→<\/div><div class="build-badge build-b"><\/div>$/,
+  );
+  assert.match(client.cell(0, 2).className, /fog-unexplored/);
+  assert.equal(client.cell(0, 2).innerHTML, '');
+  client.context.is_replay = true;
+  client.context.replay_building_memory[1] = 52;
+  client.context.render();
+  for (const col of [1, 2, 3]) assert.equal(client.cell(0, col).innerHTML, '');
+});
+
+for (const multiLine of [false, true]) {
+  test(`only discarded sequence IDs roll back a fog cursor in mode ${multiLine}`, () => {
+    const client = createClient({ multiLine });
+    client.start();
+    client.context.grid_type[0][1] = 200;
+    client.key('d');
+    client.key('d');
+    assert.deepEqual(client.selection(), [[0, 2]]);
+    client.update(1, { lst_moves: [1], dropped_moves: [1] });
+    assert.deepEqual(client.selection(), [[0, 0]], 'pending tail leads back to the blocked step');
+    assert.deepEqual(
+      client.queue().map(({ seq }) => seq),
+      [2],
+    );
+    client.key('q');
+    client.key('d');
+    client.update(2, { lst_moves: [2, 3], dropped_moves: [2] });
+    assert.deepEqual(client.selection(), [[0, 1]], 'a successful operation into fog does not roll back');
+    assert.deepEqual(client.queue(), []);
+  });
+}
+
+test('multi-select rewinds the consecutive dropped segment and preserves a successful cursor', () => {
+  const client = createClient({ multiLine: true });
+  client.start();
+  client.context.grid_type[0][1] = 200;
+  client.context.grid_type[2][1] = 200;
+  client.context.fog[2][2] = 1;
+  client.click(2, 0);
+  client.click(0, 0, true);
+  client.key('d');
+  client.key('d');
+  assert.deepEqual(client.selection(), [
+    [2, 2],
+    [0, 2],
+  ]);
+  client.update(1, { lst_moves: [1, 2, 3, 4], dropped_moves: [2, 4] });
+  assert.deepEqual(client.selection(), [
+    [2, 2],
+    [0, 0],
+  ]);
+  assert.deepEqual(client.queue(), []);
+});
+
+for (const [fogState, visibility] of [
+  [0, 'visible'],
+  [2, 'unexplored'],
+]) {
+  test(`multi-select preserves the ${visibility} cursor when its move is dropped`, () => {
+    const client = createClient({ multiLine: true });
+    client.start();
+    client.context.grid_type[0][1] = 200;
+    client.context.grid_type[2][1] = 200;
+    client.context.fog[2][1] = 1;
+    client.click(2, 0, true);
+    client.key('d');
+    assert.deepEqual(client.selection(), [
+      [0, 1],
+      [2, 1],
+    ]);
+    client.update(1, { fog: [1, fogState], lst_moves: [1, 2], dropped_moves: [1, 2] });
+    assert.deepEqual(client.selection(), [
+      [0, 1],
+      [2, 0],
+    ]);
+    assert.deepEqual(client.queue(), []);
+  });
+}
+
+test('an ambiguous cursor with multiple incoming operations stays in place', () => {
+  const client = createClient({ multiLine: true });
+  client.start();
+  client.context.fog[1][1] = 1;
+  client.context.addroute(1, 0, 3, 2);
+  client.context.addroute(1, 2, 2, 2);
+  client.context.setSelectedCells([[1, 1]]);
+  client.update(1, { lst_moves: [1, 2], dropped_moves: [1, 2] });
+  assert.deepEqual(client.selection(), [[1, 1]]);
+  assert.deepEqual(client.queue(), []);
+});
+
+test('Q, E and reconnect do not trigger server-discard rollback', () => {
+  const client = createClient();
+  client.start();
+  client.context.grid_type[0][1] = 200;
+  client.key('d');
+  client.key('q');
+  client.update(1, { lst_moves: [1], dropped_moves: [1] });
+  assert.deepEqual(client.selection(), [[0, 1]]);
+  client.click(0, 0);
+  client.key('d');
+  client.key('d');
+  client.key('e');
+  assert.deepEqual(client.selection(), [[0, 1]], 'E retains its existing local cursor behavior');
+  client.update(2, { lst_moves: [3], dropped_moves: [3] });
+  assert.deepEqual(client.selection(), [[0, 1]]);
+  client.start({ init: { general: [0, 1], next_seq: 4 } });
+  client.update(3, {
+    is_diff: false,
+    grid_type: grid.flat(),
+    army_cnt: Array(15).fill(0),
+    lst_moves: [],
+  });
+  assert.deepEqual(client.selection(), [[0, 1]]);
+  assert.deepEqual(client.queue(), []);
+  assert.equal(client.context.next_seq, 4);
+});
+
 test('ordered multi-cell groups restore a snapshot and render labels', () => {
   const client = createClient({ multiLine: true });
   client.start();
+  client.context.fog[0][1] = 0;
   client.key('ArrowRight', { shiftKey: true });
   client.key('9', { ctrlKey: true, altKey: true });
   client.click(2, 0, true);

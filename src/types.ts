@@ -168,6 +168,7 @@ export interface UpdatePayload {
   /** 当前可见或最后所见的玩家颜色（0 无归属）；仅过滤视角下发，编码同 fog。 */
   fog_color?: number[];
   lst_moves: number[];
+  dropped_moves?: number[];
   leaderboard: LeaderboardEntry[];
   turn: number;
   kills: Record<string, string>;
