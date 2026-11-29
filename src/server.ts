@@ -11,6 +11,7 @@ import {
   COMMENT_POINTS,
   formatBanMessage,
   LIKE_POINTS,
+  PasswordChangedDuringLoginError,
   POST_POINTS,
   RECEIVED_INTERACTION_POINTS,
   UserStore,
@@ -161,6 +162,7 @@ const GENERAL_RATE_LIMIT = { max: 1000, timeWindow: '1 minute' };
 const WEBHOOK_RATE_LIMIT = { max: 20, timeWindow: '1 minute' };
 const AUTH_PAGE_RATE_LIMIT = { max: 60, timeWindow: '1 minute' };
 const AUTH_ACTION_RATE_LIMIT = { max: 20, timeWindow: '1 minute' };
+const PASSWORD_CHANGE_BODY_LIMIT = 2048;
 const RATE_LIMIT_RETRY_AFTER = Symbol('rateLimitRetryAfter');
 type RateLimitError = Error & {
   statusCode?: number;
@@ -588,7 +590,10 @@ const boot = async (listen = true): Promise<void> => {
       return reply.code(403).send({ error: formatBanMessage(banStatus) });
     }
     (request as AuthRequest).authUser = authUser;
-    if (pathname !== '/api/account-device/observe' && !pathname.startsWith('/api/admin/account-associations')) {
+    if (
+      pathname !== '/api/account-device/observe' &&
+      !pathname.startsWith('/api/admin/account-associations')
+    ) {
       const clientIp = resolveClientIp(request);
       if (clientIp) {
         void userStore
@@ -839,17 +844,26 @@ const boot = async (listen = true): Promise<void> => {
       return reply.code(400).send({ error: captchaCheck.error ?? '验证码校验失败。' });
     }
 
-    const username = userStore.verifyPassword(usernameRaw, password);
-    if (!username) {
+    const verification = userStore.verifyPassword(usernameRaw, password);
+    if (!verification) {
       return reply.code(401).send({ error: '用户名或密码错误。' });
     }
 
+    const { username } = verification;
     const banStatus = userStore.getBanStatus(username);
     if (banStatus.banned) {
       return reply.code(403).send({ error: formatBanMessage(banStatus) });
     }
 
-    const sessionId = await userStore.createSession(username, resolveClientIp(request) ?? undefined);
+    let sessionId: string;
+    try {
+      sessionId = await verification.createSession(resolveClientIp(request) ?? undefined);
+    } catch (error) {
+      if (error instanceof PasswordChangedDuringLoginError) {
+        return reply.code(401).send({ error: '用户名或密码错误。' });
+      }
+      throw error;
+    }
     await authService.activateSession(username, sessionId);
 
     const token = authService.signAuthToken(username, sessionId);
@@ -867,6 +881,69 @@ const boot = async (listen = true): Promise<void> => {
     authService.clearAuthCookie(reply);
     return reply.send({ ok: true });
   });
+
+  app.post(
+    '/api/auth/change-password',
+    {
+      bodyLimit: PASSWORD_CHANGE_BODY_LIMIT,
+      logLevel: 'warn',
+      onRequest: async (request, reply) => {
+        if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+          return reply.code(415).send({ error: '请求必须使用 JSON。' });
+        }
+      },
+      preHandler: authActionRateLimitPreHandler,
+      errorHandler: (error, _request, reply) => {
+        if (error.statusCode === 400) return reply.code(400).send({ error: '请求无效。' });
+        if (error.statusCode === 413) return reply.code(413).send({ error: '请求体过大。' });
+        return reply.send(error);
+      },
+      onSend: async (_request, reply) => {
+        reply.header('Cache-Control', 'no-store');
+      },
+    },
+    async (request, reply) => {
+      const authUser = (request as AuthRequest).authUser;
+      if (!authUser || typeof authUser.sid !== 'string' || authUser.sid.length === 0) {
+        return reply.code(401).send({ error: '未登录或登录已失效。' });
+      }
+
+      const body = request.body;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return reply.code(400).send({ error: '请求无效。' });
+      }
+      const payload = body as Record<string, unknown>;
+      const currentPassword = payload.currentPassword;
+      const newPassword = payload.newPassword;
+      const confirmPassword = payload.confirmPassword;
+      if (
+        typeof currentPassword !== 'string' ||
+        typeof newPassword !== 'string' ||
+        typeof confirmPassword !== 'string'
+      ) {
+        return reply.code(400).send({ error: '请求无效。' });
+      }
+
+      let result;
+      try {
+        result = await userStore.changePassword(
+          authUser.username,
+          currentPassword,
+          newPassword,
+          confirmPassword,
+          authUser.sid,
+        );
+      } catch (error) {
+        request.log.error({ err: error }, 'password change failed');
+        return reply.code(500).send({ error: '密码修改失败，请稍后重试。' });
+      }
+      if ('error' in result) return reply.code(result.status).send({ error: result.error });
+      for (const sid of result.revokedSessionIds) {
+        authService.disconnectSessionSockets(authUser.username, sid, 'password-changed');
+      }
+      return reply.send({ ok: true });
+    },
+  );
 
   const githubNoStore = (reply: FastifyReply): FastifyReply =>
     reply.header('Cache-Control', 'no-store').header('Referrer-Policy', 'no-referrer');

@@ -263,7 +263,7 @@ class AuthService {
           if (socket?.connected && typeof oldSid === 'string' && oldSid !== sid) oldSids.add(oldSid);
         }
         for (const oldSid of oldSids) {
-          await this.userStore.clearSession(username, oldSid);
+          await this.userStore.clearSession(username, oldSid, sid);
           this.disconnectSessionSockets(username, oldSid, 'new-login');
         }
         if (!this.userStore.isSessionValid(username, sid)) throw new Error('登录已失效。');

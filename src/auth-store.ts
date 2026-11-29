@@ -94,6 +94,17 @@ export interface ReferralConversion {
 export type ReferralAdminEntry = ReferralAttribution;
 
 export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const PASSWORD_LENGTH_ERROR = '密码长度必须在 6 到 72 位之间。';
+const isValidPasswordLength = (password: string): boolean => password.length >= 6 && password.length <= 72;
+
+export class PasswordChangedDuringLoginError extends Error {}
+
+type PasswordVerification = {
+  username: string;
+  createSession: (loginIp?: string) => Promise<string>;
+};
+
+type PasswordChangeResult = { revokedSessionIds: string[] } | { status: 400 | 401; error: string };
 
 export interface UserSession {
   sid: string;
@@ -678,6 +689,8 @@ export class UserStore {
   // 写盘合并串行化：突发连续写入只压缩落盘一次（见 binary-store）。
   private readonly writer: CoalescingFileWriter;
 
+  private readonly authMutationLocks = new Map<string, Promise<void>>();
+
   constructor(dataDir: string) {
     this.binaryFilePath = path.join(dataDir, 'users.bin');
     this.writer = new CoalescingFileWriter(this.binaryFilePath);
@@ -751,8 +764,8 @@ export class UserStore {
   }
 
   validatePasswordOrThrow(password: string): void {
-    if (password.length < 6 || password.length > 72) {
-      throw new Error('密码长度必须在 6 到 72 位之间。');
+    if (!isValidPasswordLength(password)) {
+      throw new Error(PASSWORD_LENGTH_ERROR);
     }
   }
 
@@ -885,38 +898,98 @@ export class UserStore {
     return entries.sort((a, b) => a.username.localeCompare(b.username));
   }
 
-  verifyPassword(usernameInput: string, password: string): string | null {
-    const key = this.normalize(usernameInput);
-    const user = this.usersByKey.get(key);
-    if (!user) {
-      return null;
-    }
+  verifyPassword(usernameInput: string, password: string): PasswordVerification | null {
+    const user = this.usersByKey.get(this.normalize(usernameInput));
+    if (!user || !this.passwordMatches(user, password)) return null;
+    const { username, passwordHash } = user;
+    return {
+      username,
+      createSession: (loginIp) => this.createSessionWithHash(username, passwordHash, loginIp),
+    };
+  }
 
-    const hashBuffer = Buffer.from(user.passwordHash, 'hex');
-    const compare = Buffer.from(this.hashPassword(password, user.passwordSalt), 'hex');
-    if (hashBuffer.length !== compare.length) {
-      return null;
-    }
+  async changePassword(
+    usernameInput: string,
+    currentPassword: string,
+    newPassword: string,
+    confirmPassword: string,
+    currentSessionId: string,
+  ): Promise<PasswordChangeResult> {
+    return this.withAuthMutationLock(usernameInput, async () => {
+      const user = this.usersByKey.get(this.normalize(usernameInput));
+      const now = Date.now();
+      const sessions = user?.sessions ?? [];
+      const currentSession = sessions.find(
+        (session) => session.sid === currentSessionId && session.expiresAt > now,
+      );
+      if (!user || !currentSession) {
+        return { status: 401, error: '未登录或登录已失效。' };
+      }
+      if (!this.passwordMatches(user, currentPassword)) {
+        return { status: 400, error: '当前密码错误。' };
+      }
+      if (!isValidPasswordLength(newPassword)) {
+        return { status: 400, error: PASSWORD_LENGTH_ERROR };
+      }
+      if (newPassword !== confirmPassword) {
+        return { status: 400, error: '两次输入的新密码不一致。' };
+      }
+      if (Buffer.from(newPassword).equals(Buffer.from(currentPassword))) {
+        return { status: 400, error: '新密码不能与当前密码相同。' };
+      }
 
-    if (!timingSafeEqual(hashBuffer, compare)) {
-      return null;
-    }
+      const passwordSalt = randomBytes(16).toString('hex');
+      const changes = {
+        passwordSalt,
+        passwordHash: this.hashPassword(newPassword, passwordSalt),
+        sessions: [currentSession],
+        updatedAt: now,
+      };
+      await this.writer.write(
+        () =>
+          this.encodeSnapshot((entry) =>
+            entry === user ? { ...entry, ...changes, updatedAt: Math.max(entry.updatedAt, now) } : entry,
+          ),
+        () => {
+          user.passwordSalt = changes.passwordSalt;
+          user.passwordHash = changes.passwordHash;
+          user.sessions = changes.sessions;
+          user.updatedAt = Math.max(user.updatedAt, changes.updatedAt);
+        },
+      );
 
-    return user.username;
+      return {
+        revokedSessionIds: sessions
+          .filter((session) => session.sid !== currentSessionId)
+          .map((session) => session.sid),
+      };
+    });
   }
 
   async createSession(usernameInput: string, loginIp?: string): Promise<string> {
-    const user = this.usersByKey.get(this.normalize(usernameInput));
-    if (!user) throw new Error('用户不存在。');
-    const now = Date.now();
-    const sid = randomBytes(24).toString('base64url');
-    user.sessions = (user.sessions ?? []).filter((session) => session.expiresAt > now);
-    user.sessions.push({ sid, createdAt: now, expiresAt: now + SESSION_TTL_MS });
-    delete user.sessionId;
-    user.updatedAt = now;
-    if (loginIp) this.applyIpRecord(user, loginIp, now);
-    await this.persist();
-    return sid;
+    const passwordHash = this.usersByKey.get(this.normalize(usernameInput))?.passwordHash;
+    return this.createSessionWithHash(usernameInput, passwordHash, loginIp);
+  }
+
+  private async createSessionWithHash(
+    usernameInput: string,
+    passwordHash: string | undefined,
+    loginIp?: string,
+  ): Promise<string> {
+    return this.withAuthMutationLock(usernameInput, async () => {
+      const user = this.usersByKey.get(this.normalize(usernameInput));
+      if (!user) throw new Error('用户不存在。');
+      if (user.passwordHash !== passwordHash) throw new PasswordChangedDuringLoginError();
+      const now = Date.now();
+      const sid = randomBytes(24).toString('base64url');
+      user.sessions = (user.sessions ?? []).filter((session) => session.expiresAt > now);
+      user.sessions.push({ sid, createdAt: now, expiresAt: now + SESSION_TTL_MS });
+      delete user.sessionId;
+      user.updatedAt = now;
+      if (loginIp) this.applyIpRecord(user, loginIp, now);
+      await this.persist();
+      return sid;
+    });
   }
 
   /** Compatibility for internal callers: creates an independent session. */
@@ -925,13 +998,18 @@ export class UserStore {
   }
 
   /** Omit sid only for account-wide revocation (e.g. a ban). */
-  async clearSession(usernameInput: string, sid?: string): Promise<void> {
-    const user = this.usersByKey.get(this.normalize(usernameInput));
-    if (!user) return;
-    user.sessions = sid ? (user.sessions ?? []).filter((session) => session.sid !== sid) : [];
-    delete user.sessionId;
-    user.updatedAt = Date.now();
-    await this.persist();
+  async clearSession(usernameInput: string, sid?: string, activatingSid?: string): Promise<void> {
+    return this.withAuthMutationLock(usernameInput, async () => {
+      if (activatingSid && !this.isSessionValid(usernameInput, activatingSid)) {
+        throw new Error('登录已失效。');
+      }
+      const user = this.usersByKey.get(this.normalize(usernameInput));
+      if (!user) return;
+      user.sessions = sid ? (user.sessions ?? []).filter((session) => session.sid !== sid) : [];
+      delete user.sessionId;
+      user.updatedAt = Date.now();
+      await this.persist();
+    });
   }
 
   async cleanupExpiredSessions(now = Date.now()): Promise<void> {
@@ -1202,29 +1280,31 @@ export class UserStore {
       evidence?: string;
     },
   ): Promise<BanRecord> {
-    const user = this.usersByKey.get(this.normalize(usernameInput));
-    if (!user) throw new Error('用户不存在。');
-    if (user.isSuperAdmin === true) throw new Error('不能封禁超级管理员。');
-    const now = Date.now();
-    const record: BanRecord = {
-      startedAt: now,
-      bannedUntil,
-      type: details.type,
-      reason: details.reason,
-      triggeredAt: details.triggeredAt ?? now,
-      evidence: details.evidence ?? '',
-    };
-    user.sessions = [];
-    delete user.sessionId;
-    user.bannedUntil = bannedUntil;
-    user.currentBan = record;
-    user.banHistory = [...(user.banHistory ?? []), record].slice(-50);
-    if (details.type === 'afk' || details.type === 'rapid_surrender') {
-      user.automaticBanCount = (user.automaticBanCount ?? 0) + 1;
-    }
-    user.updatedAt = now;
-    await this.persist();
-    return record;
+    return this.withAuthMutationLock(usernameInput, async () => {
+      const user = this.usersByKey.get(this.normalize(usernameInput));
+      if (!user) throw new Error('用户不存在。');
+      if (user.isSuperAdmin === true) throw new Error('不能封禁超级管理员。');
+      const now = Date.now();
+      const record: BanRecord = {
+        startedAt: now,
+        bannedUntil,
+        type: details.type,
+        reason: details.reason,
+        triggeredAt: details.triggeredAt ?? now,
+        evidence: details.evidence ?? '',
+      };
+      user.sessions = [];
+      delete user.sessionId;
+      user.bannedUntil = bannedUntil;
+      user.currentBan = record;
+      user.banHistory = [...(user.banHistory ?? []), record].slice(-50);
+      if (details.type === 'afk' || details.type === 'rapid_surrender') {
+        user.automaticBanCount = (user.automaticBanCount ?? 0) + 1;
+      }
+      user.updatedAt = now;
+      await this.persist();
+      return record;
+    });
   }
 
   async applyAutomaticDiscipline(
@@ -1541,16 +1621,40 @@ export class UserStore {
     return scryptSync(password, salt, 64).toString('hex');
   }
 
-  private persist(): Promise<void> {
+  private async withAuthMutationLock<T>(usernameInput: string, operation: () => Promise<T>): Promise<T> {
+    const key = this.normalize(usernameInput);
+    const previous = this.authMutationLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.authMutationLocks.set(key, current);
+    try {
+      await previous;
+      return await operation();
+    } finally {
+      release();
+      if (this.authMutationLocks.get(key) === current) this.authMutationLocks.delete(key);
+    }
+  }
+
+  private passwordMatches(user: StoredUser, password: string): boolean {
+    const hashBuffer = Buffer.from(user.passwordHash, 'hex');
+    const compare = Buffer.from(this.hashPassword(password, user.passwordSalt), 'hex');
+    return hashBuffer.length === compare.length && timingSafeEqual(hashBuffer, compare);
+  }
+
+  private encodeSnapshot(transformUser?: (user: StoredUser) => StoredUser): Promise<Buffer> {
     const data: UserFile = {
-      users: [...this.usersByKey.values()],
+      users: Array.from(this.usersByKey.values(), (user) => transformUser?.(user) ?? user),
       pointsMigrationVersion: this.pointsMigrationVersion,
       referrals: this.referrals.map((referral) => ({ ...referral })),
       referralClicks: Object.fromEntries(this.referralClicks),
     };
-    // serialize 同步执行，调用时即拿到状态快照；brotli 压缩惰性执行，
-    // 被合并丢弃的排队写不产生压缩开销。
-    const raw = serialize(data);
-    return this.writer.write(() => encodeRawBinary(raw));
+    return encodeRawBinary(serialize(data));
+  }
+
+  private persist(): Promise<void> {
+    return this.writer.write(() => this.encodeSnapshot());
   }
 }

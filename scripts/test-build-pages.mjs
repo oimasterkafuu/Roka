@@ -66,6 +66,8 @@ const pages = {
     'p-name',
     'p-rating',
     'p-rating-rank',
+    'password-change-card',
+    'password-change-form',
     'rating-chart',
     'feed-list',
     'replays-body',

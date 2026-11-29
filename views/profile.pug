@@ -91,6 +91,36 @@ html
               rel='noopener noreferrer'
             ) 前往 GitHub 为 Roka 点 Star ↗
             p#github-action-status.github-action-status(role='status', aria-live='polite')
+          section#password-change-card.card(style='display: none')
+            h2.card-title 修改密码
+            form#password-change-form
+              div.password-field
+                label(for='current-password') 当前密码
+                input#current-password(
+                  type='password',
+                  autocomplete='current-password',
+                  required
+                )
+              div.password-field
+                label(for='new-password') 新密码
+                input#new-password(
+                  type='password',
+                  autocomplete='new-password',
+                  minlength='6',
+                  maxlength='72',
+                  required
+                )
+              div.password-field
+                label(for='confirm-password') 确认新密码
+                input#confirm-password(
+                  type='password',
+                  autocomplete='new-password',
+                  minlength='6',
+                  maxlength='72',
+                  required
+                )
+              button#password-change-btn.btn.btn-primary(type='submit') 提交
+              p#password-change-status.password-change-status(role='status', aria-live='polite')
           section#ambassador-card.card
             div.ambassador-heading
               h2.card-title 推广大使
