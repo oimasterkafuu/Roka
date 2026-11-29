@@ -65,6 +65,8 @@ pnpm run start
 
 `pnpm run build` 会先用 Pug 将 `views/` 中的页面模板渲染到 `static/`，再构建介绍片和 TypeScript。`static/` 下全部 13 个 HTML 页面均由 `views/` 中的同名 Pug 模板生成，HTML 不作为手工维护源。
 
+GitHub 推送触发的自动部署在构建成功后、重启前检查 `scripts/preflight-rating-migration.mjs`。文件存在时运行 `node scripts/preflight-rating-migration.mjs`，脚本失败会中止部署。文件缺失时跳过此步骤并继续重启。
+
 共享 Header 仅用于 about、ambassadors、login、develop、develop-bot 五页。index、game、tutorial、tutorial-text、replays 保留各自专用布局与控件；profile、admin、updating 也使用各自的专用或独立结构，以上页面均不加载共享 Header。
 
 文字教程的地图示例仅在中国时区 10 月 1 日至 7 日将「华夏系列」加入地图类型下拉框。页面每分钟检查一次；活动结束时若仍选中华夏，会切回标准地图并隐藏地区控件。活动期外直接请求华夏示例仍返回 403。
