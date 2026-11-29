@@ -259,7 +259,7 @@ try {
     page.on('pageerror', (error) => errors.push(error.message));
     await page.goto(`${base}/admin`);
     await page.waitForFunction(() => document.querySelector('#metric-total-users')?.textContent === '4');
-    assert.equal(await page.locator('.admin-tab:visible').count(), 5);
+    assert.equal(await page.locator('.admin-tab:visible').count(), 6);
     assert.equal(await page.locator('#tab-dashboard').getAttribute('aria-selected'), 'true');
     assert.equal(await page.locator('#panel-dashboard').isVisible(), true);
     assert.equal(await page.locator('#panel-users').isVisible(), false);
@@ -355,7 +355,7 @@ try {
     normal,
     () => document.querySelector('#tab-dashboard').getAttribute('aria-selected') === 'true',
   );
-  assert.equal(await normal.locator('.admin-tab:visible').count(), 4);
+  assert.equal(await normal.locator('.admin-tab:visible').count(), 5);
   assert.equal(await normal.locator('#tab-bots').isVisible(), false);
   assert.equal(await normal.locator('#bots-card').isVisible(), false);
   assert.deepEqual(normalErrors, []);

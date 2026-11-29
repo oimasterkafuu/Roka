@@ -1,6 +1,6 @@
 {
   "name": "roka",
-  "version": "3.6.3",
+  "version": "3.7.0",
   "description": "Roka - 实时方格领土战争",
   "main": "dist/server.js",
   "scripts": {
@@ -90,6 +90,7 @@
     "test:chat-admin-ui": "node scripts/test-chat-admin-ui.mjs",
     "test:admin-security": "node scripts/test-admin-security.mjs",
     "test:admin-security-ui": "node scripts/test-admin-security-ui.mjs",
+    "test:account-device": "node --test scripts/test-account-device.mjs scripts/test-account-device-browser.mjs",
     "test:content-moderation": "node scripts/test-content-moderation.mjs",
     "test:session-takeover": "node scripts/test-sessions.mjs && node scripts/test-session-takeover.mjs"
   },

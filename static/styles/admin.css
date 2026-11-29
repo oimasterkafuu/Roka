@@ -524,6 +524,23 @@ body.admin .security-status {
   line-height: 1.7;
   overflow-wrap: anywhere;
 }
+body.admin .association-group summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+body.admin .association-group span.security-hint {
+  margin-inline-start: 8px;
+}
+body.admin .association-group .association-meta.security-hint {
+  display: block;
+  margin-inline-start: 0;
+}
+body.admin .association-group ul:empty {
+  display: none;
+}
+body.admin #panel-account-associations button[hidden] {
+  display: none;
+}
 body.admin .security-filters {
   display: flex;
   flex-wrap: wrap;

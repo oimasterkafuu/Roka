@@ -28,6 +28,7 @@ html
         a#tab-dashboard.admin-tab(href='#dashboard', role='tab', aria-selected='true', aria-controls='panel-dashboard') 仪表盘
         a#tab-users.admin-tab(href='#users', role='tab', aria-selected='false', aria-controls='panel-users') 用户管理
         a#tab-security.admin-tab(href='#security', role='tab', aria-selected='false', aria-controls='panel-security') 安全风险
+        a#tab-account-associations.admin-tab(href='#account-associations', role='tab', aria-selected='false', aria-controls='panel-account-associations') 小号管理
         a#tab-chat.admin-tab(href='#chat', role='tab', aria-selected='false', aria-controls='chat-audit') 聊天审计
         a#tab-bots.admin-tab(href='#bots', role='tab', aria-selected='false', aria-controls='bots-card', style='display: none') 策略 Bot
 
@@ -128,6 +129,17 @@ html
                 th 动作 / 原因
             tbody#security-events-body
         p#security-events-empty.panel-empty(style='display: none') 暂无匹配事件。
+
+      section#panel-account-associations.card.admin-panel(role='tabpanel', aria-labelledby='tab-account-associations', hidden)
+        h2.card-title 小号管理
+        p.security-hint 共用浏览器可能涉及不同使用者。粗略信号和临时会话仅供参考。关闭无痕窗口后，新窗口通常无法延续原关联。
+        p#association-status.security-status(role='status')
+        div#association-groups.security-records
+        div.users-pagination
+          button#association-prev.btn.btn-ghost.btn-sm(type='button', hidden) 上一页
+          span#association-page.users-page-info
+          button#association-next.btn.btn-ghost.btn-sm(type='button', hidden) 下一页
+          button#association-retry.btn.btn-ghost.btn-sm(type='button', hidden) 重试
 
       section#chat-audit.card.chat-audit.admin-panel(role='tabpanel', aria-labelledby='tab-chat')
         h2#chat-audit-title.card-title 聊天审计与广告复核

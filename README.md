@@ -91,6 +91,14 @@ pnpm run start
 
 管理员安全接口为 `GET /api/admin/security/dashboard`、`GET /api/admin/security/events` 和 `POST /api/admin/security/scan`，均要求管理员权限并返回 `Cache-Control: no-store`。
 
+## 小号管理
+
+已登录的浏览器打开首页时，会将本地随机令牌的摘要和可选的粗略环境摘要发送给 `POST /api/account-device/observe`。接口使用当前会话识别账号，仅返回 `{ok:true}`。服务端使用独立用途的 HMAC 保存摘要至 `ROKA_DATA_DIR/account-devices.json`（默认 `data/account-devices.json`），同一登录会话对同一证据的重复报告只计一次。该功能不记录 IP、原始随机令牌或原始设备特征。
+
+后台「小号管理」按账号数展示分组，支持分页及展开账号。共享持久浏览器令牌可形成高置信关联，仍可能是不同的人在共用浏览器。粗略环境摘要和临时会话令牌仅作低置信证据，不参与分组。无痕上下文可以在仍打开时共享浏览器令牌。关闭无痕上下文后，不能依靠新窗口找回它。持久存储不可用时使用标签页会话存储，若后者也不可用则仅保留在当前页面内存中。没有安全随机数时跳过上报。
+
+管理员接口为 `GET /api/admin/account-associations?page=1` 和 `GET /api/admin/account-associations/:id?page=1&edgePage=1`。列表、账号和关联边各每页 20 条，响应禁止缓存且不下发设备或环境摘要。公开资料和排行榜不包含关联数据。构建后运行 `pnpm run test:account-device` 验证，可用 `pnpm exec playwright install chromium` 准备浏览器。
+
 ## 检查与测试
 
 提交前运行：

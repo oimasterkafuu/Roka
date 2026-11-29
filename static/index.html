@@ -23,6 +23,7 @@
     ></script>
     <script src="/notify.js?v={{V}}"></script>
     <script defer="" src="/intro.js?v={{V}}" data-version="{{V}}"></script>
+    <script src="/account-device.js?v={{V}}"></script>
     <script src="/sw-register.js?v={{V}}"></script>
     <script src="/username.js?v={{V}}"></script>
     <script src="/mention-autocomplete.js?v={{V}}"></script>
@@ -318,6 +319,7 @@
           var data = await res.json();
           currentUsername = data.username;
           currentIsAdmin = data.isAdmin === true;
+          if (currentUsername && window.rokaObserveAccountDevice) window.rokaObserveAccountDevice();
           // 顶栏当前用户：统一用户名组件（rating 颜色 + 点击跳主页），颜色经缓存批量补色。
           $('#account-name').replaceWith(usernameLink(currentUsername));
           usernameEnsureColors([currentUsername]);
