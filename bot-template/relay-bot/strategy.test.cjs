@@ -4443,3 +4443,145 @@ test('only reserve against a funded enemy route when connected income leads', ()
   board.grid_type[9] = board.grid_type[10] = board.grid_type[11] = 151;
   assert.equal(supplyDefense(ctx, base, base), null);
 });
+
+async function engineFixture(board, turn, hosted = false) {
+  const { GameEngine } = require('../../dist/game-engine');
+  const socket = new EventEmitter();
+  const bot = hosted && attachStrategy(socket, { room: 'fixture' });
+  const ids = ['first', 'second'];
+  socket.emit('set_id', ids[0]);
+  const engine = await GameEngine.create({ width_ratio: 0.5, height_ratio: 0.5, swamp_ratio: 0,
+    speed: 1, allow_team: false, fog_mode: 'visible', multi_line: true, map_mode: 'random',
+    map_token: 'relay-orders-fixture', player_names: ids, player_teams: [1, 2] }, ids, ids, 'fixture', {
+    emitInitMap(id, frame) { if (id === ids[0]) socket.emit('init_map', frame); },
+    update(id, frame) { if (id === ids[0]) socket.emit('update', frame); },
+    md5: (id) => id, chatMessage() {}, endGame() {}, replayStore: { saveReplay: async () => 'fixture' },
+  });
+  engine.turn = turn;
+  engine.enableAfkSurrender = false;
+  for (let row = 0; row < engine.n; row++) for (let col = 0; col < engine.m; col++) {
+    const cell = row * board.cols + col;
+    const tile = col < board.cols && cell < board.size ? board.grid_type[cell] : 201;
+    engine.gridType[row][col] = msim.isCrown(tile) ? -2 : msim.isCity(tile) ? -1 : tile === 201 ? 1 : 0;
+    engine.owner[row][col] = msim.ownerOf(tile);
+    engine.armyCnt[row][col] = tile === 201 ? 0 : board.army_cnt[cell];
+  }
+  const emitted = [];
+  socket.on('attack', ({ x, y, dx, dy, mode }) => {
+    emitted.push([x * board.cols + y, dx * board.cols + dy, mode]);
+    engine.addMove(ids[0], x, y, dx, dy, mode);
+  });
+  socket.on('build', ({ x, y, op }) => {
+    emitted.push([x * board.cols + y, op]);
+    engine.addBuild(ids[0], x, y, op);
+  });
+  return { engine, emitted, bot };
+}
+
+function interceptFixture() {
+  return simBoard(5, 9, [[0, 101, 1], [1, 1, 1], [2, 1, 1], [3, 1, 1], [4, 1, 1], [13, 1, 2],
+    [31, 1, 2], [40, 51, 1], [20, 2, 9], [21, 2, 1], [22, 2, 1], [23, 2, 1], [24, 2, 1], [25, 102, 1]]);
+}
+
+function investmentFixture() {
+  const board = simBoard(5, 11, [[20, 102, 1]]);
+  for (let row = 0; row < 5; row++) for (let col = 0; col < 5; col++) {
+    const cell = row * 11 + col;
+    board.grid_type[cell] = cell === 0 ? 101 : 1;
+    board.army_cnt[cell] = 1;
+  }
+  board.army_cnt[12] = 68;
+  board.army_cnt[13] = 33;
+  return board;
+}
+
+test('hosted: fund and execute build plus upgrade in one safe window', async (context) => {
+  const board = investmentFixture();
+  const { engine, emitted, bot } = await engineFixture(board, 60, true);
+  context.after(() => bot.stop());
+  await engine.sendMap(false);
+  const orders = emitted.slice();
+  const site = orders.find((op) => op[1] === 'b')?.[0];
+  assert.ok([12, 13].includes(site));
+  const donor = site === 12 ? 13 : 12;
+  assert.deepEqual(orders.slice(0, 3), [[donor, site, 2], [site, 'b'], [site, 'c']]);
+  const state = simOf(board);
+  const batch = orders.map(([from, to, mode]) => typeof to === 'string' ? { from, to: from, build: to } : { from, to, mode });
+  const executed = msim.step(state, msim.contextOf(board), { turn: 61, multi: true, players: [1, 2], queues: new Map([[1, batch]]) });
+  assert.equal(executed.get(1), orders.length);
+  assert.equal(batch.length, 0);
+  await engine.gameTick();
+  assert.deepEqual(engine.executedTurnMoves[0].slice(0, 3).map((op) => op.kind), ['m', 'b', 'c']);
+  assert.equal(engine.gridType[1][site % 11], -2);
+  assert.equal(engine.armyCnt[1][site % 11], 0);
+  assert.equal(state.code[site], 101);
+  assert.equal(state.army[site], 0);
+});
+
+test('reassess a funded upgrade after a nearby hostile column leaves', () => {
+  const board = investmentFixture();
+  board.grid_type[12] = 51;
+  board.army_cnt[12] = 32;
+  board.army_cnt[13] = 19;
+  board.grid_type[16] = 2;
+  board.army_cnt[16] = 12;
+  const leaders = [{ id: 1, team: 1, army: 74, land: 25 }, { id: 2, team: 2, army: 13, land: 2 }];
+  assert.ok(chooseOrders(board, 60, leaders, true).every((op) => !op.build));
+  board.grid_type[16] = 200;
+  board.army_cnt[16] = 0;
+  leaders[1] = { id: 2, team: 2, army: 1, land: 1 };
+  board.army_cnt[13]--;
+  assert.ok(chooseOrders(board, 61, leaders, true).every((op) => !op.build));
+  board.army_cnt[13]++;
+  const batch = chooseOrders(board, 62, leaders, true);
+  assert.deepEqual(batch.filter((op) => op.build).map((op) => [op.from, op.build]), [[12, 'c']]);
+});
+
+test('engine: one equal attack leaves enemy ownership, two independent sources cut its supply', async () => {
+  for (const count of [1, 2]) {
+    const { engine } = await engineFixture(interceptFixture(), 60);
+    engine.addMove('first', 1, 4, 2, 4, 2);
+    if (count === 2) engine.addMove('first', 3, 4, 2, 4, 2);
+    await engine.gameTick();
+    assert.equal(engine.executedTurnMoves[0].length, count);
+    assert.equal(engine.owner[2][4], count === 1 ? 2 : 1);
+    assert.equal(engine.armyCnt[2][4], count - 1);
+    assert.equal(Boolean(engine.isolated[2][2]), count === 2);
+    assert.equal(engine.armyCnt[2][2], count === 2 ? 4 : 9);
+  }
+});
+
+test('p6u: protect the only crown from the two early forks through the archive end', (context) => {
+  const path = require('node:path');
+  const replay = path.resolve(__dirname, '../../data/replays/p6ueRsAdQi3i.rpl');
+  if (!require('node:fs').existsSync(replay)) return context.skip('local p6u archive required');
+  for (const fork of [44, 61, 75]) {
+    const output = require('node:child_process').execFileSync(process.execPath,
+      [path.join(__dirname, 'training/replay-duel.cjs'), replay, '2', String(fork)],
+      { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 });
+    const rows = output.trim().split('\n').map(JSON.parse);
+    assert.ok(rows.every((row) => row.enemyDropped === 0));
+    const final = rows.at(-1);
+    assert.equal(final.tick, 89);
+    assert.equal(final.ended, fork === 75);
+    assert.equal(final.leaderboard.find((player) => player.id === 2).dead, fork === 75 ? 1 : 0);
+  }
+});
+
+for (const turn of [60, 61]) {
+  test(`hosted: issue and execute a two-source intercept on tick ${turn + 1}`, async (context) => {
+    const { engine, emitted, bot } = await engineFixture(interceptFixture(), turn, true);
+    context.after(() => bot.stop());
+    await engine.sendMap(false);
+    const orders = emitted.slice();
+    assert.deepEqual(orders.filter((op) => op[1] === 22).map((op) => op[0]).sort(), [13, 31]);
+    assert.equal(orders.filter((op) => [13, 31].includes(op[0]) || [13, 31].includes(op[1])).length, 2);
+    await engine.gameTick();
+    assert.equal(engine.executedTurnMoves[0].length, orders.length);
+    assert.equal(engine.owner[2][4], 1);
+    assert.equal(engine.armyCnt[2][4], 1);
+    assert.ok(engine.isolated[2][2]);
+    assert.equal(engine.armyCnt[2][2], 4);
+    assert.equal(engine.gridType[0][0], -2);
+  });
+}

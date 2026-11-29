@@ -42,6 +42,7 @@ async function play({ opponent, map, large, fog, multi, seed, seat, limit }) {
     checkpoints = {};
   let engine, lastFrame;
   const decisionMs = process.env.DECISION_TIMING === '1' ? [] : null;
+  const investments = [];
   mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.now() });
   const simulatedNow = Date.now.bind(Date);
   let tickStart = performance.now();
@@ -119,6 +120,9 @@ async function play({ opponent, map, large, fog, multi, seed, seat, limit }) {
       const ended = await engine.gameTick();
       engine.executedTurnMoves.forEach((ops, i) => {
         executed[i] += ops.length;
+        if (i === seat) for (const op of ops) {
+          if (op.kind !== 'm') investments.push([tick, op.kind, op.x, op.y]);
+        }
       });
       if (CHECKPOINTS.includes(tick)) {
         checkpoints[tick] = names.map((uid) => {
@@ -149,6 +153,7 @@ async function play({ opponent, map, large, fog, multi, seed, seat, limit }) {
             }
           : {}),
         executed,
+        investments,
         checkpoints,
         ...(decisionMs && { decisionMs }),
       };

@@ -267,8 +267,10 @@ function executeQueue(st, ctx, player, queue, multi) {
   const moveTargets = new Set(),
     blockedStarts = new Set();
   for (const op of queue) {
-    if (op.build) blockedStarts.add(op.from);
-    else moveTargets.add(op.to);
+    if (!op.build) {
+      blockedStarts.add(op.from);
+      moveTargets.add(op.to);
+    }
   }
   // Topological peel (engine issue #121): a chain advances tail-first, so only
   // ops whose own cell is nobody's target may run. What survives the peel is a

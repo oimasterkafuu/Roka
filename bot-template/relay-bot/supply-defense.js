@@ -124,28 +124,45 @@ function boardValue(state, ctx, crown) {
   return value;
 }
 
+function fundedBuild(ctx, base) {
+  const { board, teams, myTeam, units, frontDist, enemyDist } = ctx;
+  if (ctx.turn < sim.PLAIN_GROWTH_INTERVAL || ctx.homes.length !== 1) return null;
+  let best = null;
+  for (let cell = 0; cell < board.size; cell++) {
+    if (teams[cell] !== myTeam || board.isolated[cell] || enemyDist[cell] < 6 || frontDist[cell] < 1) continue;
+    const tile = board.grid_type[cell];
+    const city = sim.isCity(tile);
+    if (!city && !sim.isPlain(tile)) continue;
+    const cost = (city ? 1 : 2) * sim.BUILD_COST;
+    const transfers = [];
+    let balance = units[cell];
+    if (balance < cost) {
+      for (const source of funds(ctx, cell)) {
+        if (enemyDist[source] < 6 || !frontDist[source]) continue;
+        const transfer = sim.isPlain(board.grid_type[source]) ? move(source, cell) :
+          base.find((op) => op.from === source && op.to === cell && op.mode === 2 && !op.build);
+        if (!transfer) continue;
+        transfers.push(transfer);
+        balance += units[source] - 1;
+        if (balance >= cost) break;
+      }
+    }
+    const upgrade = balance >= cost;
+    if (!upgrade && (city || balance < sim.BUILD_COST || ctx.cut[cell] < sim.BUILD_COST)) continue;
+    const rank = (upgrade ? cost : 2 * sim.BUILD_COST + 1) + transfers.length + 1 / (1 + frontDist[cell]);
+    if (!best || rank < best.rank) best = { cell, city, transfers, rank, upgrade };
+  }
+  if (!best) return null;
+  const { cell, city, transfers, upgrade } = best;
+  const build = (kind) => ({ from: cell, to: cell, build: kind });
+  if (!city) transfers.push(build('b'));
+  if (upgrade) transfers.push(build('c'));
+  return completeBatch(transfers, [], base);
+}
+
 function developmentReserve(ctx, base, pickup) {
   const { board, homes, enemies, units, homeDist, turn, land, army, rivalArmy } = ctx;
   if (turn < 50) return null;
-  for (let cell = 0; cell < board.size; cell++) {
-    if (
-      ctx.teams[cell] !== ctx.myTeam ||
-      board.isolated[cell] ||
-      ctx.enemyDist[cell] < 6 ||
-      ctx.frontDist[cell] < 1
-    )
-      continue;
-    const tile = board.grid_type[cell];
-    const cost = sim.isCity(tile) ? sim.BUILD_COST : 2 * sim.BUILD_COST;
-    if (
-      units[cell] < cost ||
-      (!sim.isPlain(tile) && !sim.isCity(tile)) ||
-      base.some((op) => op.from === cell && op.build)
-    )
-      continue;
-    const build = { from: cell, to: cell, build: sim.isCity(tile) ? 'c' : 'b' };
-    return completeBatch([build], [], base);
-  }
   if (army - land >= rivalArmy / 2) return null;
   const untilPulse = 50 - (turn % 50);
   const home = homes[0];
@@ -172,6 +189,54 @@ function developmentReserve(ctx, base, pickup) {
   return base.filter((op) => op.from !== home);
 }
 
+function cooperativeCut(ctx, base, crown, danger) {
+  const { board, units, cut, enemies } = ctx;
+  const options = [];
+  for (const target of enemies) {
+    if (!cut[target] || sim.isCrown(board.grid_type[target])) continue;
+    const donors = funds(ctx, target).filter((source) => !sim.isCrown(board.grid_type[source]) && source !== danger?.target);
+    if (donors.length < 2 || units[donors[0]] - 1 > units[target]) continue;
+    let sent = 0;
+    const moves = [];
+    for (const source of donors) {
+      moves.push(move(source, target));
+      sent += units[source] - 1;
+      if (sent > units[target]) break;
+    }
+    if (sent > units[target] && cut[target] > units[target] && moves.length <= ctx.slots)
+      options.push({ target, moves });
+  }
+  if (!options.length) return null;
+  options.sort((left, right) => cut[right.target] - cut[left.target]);
+  const start = sim.loadBoard(sim.createState(board.size), board);
+  const state = sim.createState(board.size);
+  const context = sim.contextOf(board);
+  const players = [board.me, ctx.rival].sort((left, right) => left - right);
+  function run(batch, reply) {
+    sim.copyState(state, start);
+    const queues = new Map([[board.me, [...batch]], [ctx.rival, [...reply]]]);
+    return sim.step(state, context, { turn: ctx.turn + 1, multi: true, players, queues }).get(board.me);
+  }
+  for (const { target, moves } of options.slice(0, 3)) {
+    const batch = completeBatch(moves, [], base.filter((op) => op.to !== target));
+    const replies = [[]];
+    if (ctx.prediction?.length) replies.push(ctx.prediction);
+    if (danger) replies.push([move(danger.source, danger.target)]);
+    const cover = board.neighbors[target].filter((cell) => ctx.teams[cell] === ctx.teams[target] &&
+      !board.isolated[cell] && units[cell] > 1).map((cell) => move(cell, target));
+    if (cover.length) replies.push(cover);
+    if (replies.every((reply) => {
+      run(base, reply);
+      const before = boardValue(state, ctx, crown);
+      const supplied = enemies.filter((cell) => !state.iso[cell] && sim.ownerOf(state.code[cell]) === ctx.rival && state.army[cell] > 1);
+      const executed = run(batch, reply);
+      return executed === batch.length && sim.ownerOf(state.code[target]) === board.me &&
+        supplied.some((cell) => state.iso[cell]) && boardValue(state, ctx, crown) > before;
+    })) return batch;
+  }
+  return null;
+}
+
 function supplyDefense(ctx, base, candidates) {
   const { board, teams, units, myTeam, rival, turn, slots } = ctx;
   const incomeLead = hasIncomeLead(ctx);
@@ -181,7 +246,10 @@ function supplyDefense(ctx, base, candidates) {
   const pockets = board.isolated.some((flag, cell) => flag && teams[cell] === myTeam)
     ? rescueValues(board, teams, myTeam, units)
     : null;
-  if (!crown && !cut && !pockets) return incomeLead ? developmentReserve(ctx, base, pickup) : null;
+  if (!crown && !cut && !pockets) {
+    return cooperativeCut(ctx, base, null, null) || fundedBuild(ctx, base) ||
+      (incomeLead ? developmentReserve(ctx, base, pickup) : null);
+  }
 
   const held = crown ? [crown.target] : [];
   const forced = crown ? rearOrders(ctx, crown) : [];
@@ -230,7 +298,7 @@ function supplyDefense(ctx, base, candidates) {
       const donors = funds(ctx, target).filter((source) => !held.includes(source));
       if (donors.length) propose(donors.map((source) => move(source, target)));
     }
-    if (!crown && !danger && alternatives.length === 2) return null;
+    if (!crown && !danger && alternatives.length === 2) return cooperativeCut(ctx, base, null, null);
   }
   const start = sim.loadBoard(sim.createState(board.size), board);
   const state = sim.createState(board.size);
@@ -262,7 +330,7 @@ function supplyDefense(ctx, base, candidates) {
       bestValue = value;
     }
   }
-  return best === base ? null : best;
+  return cooperativeCut(ctx, best, crown, danger) || (best === base ? null : best);
 }
 
 function enemiesInSupply(ctx, crown) {
