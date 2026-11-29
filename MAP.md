@@ -11,7 +11,7 @@
    │  REST（/api/*）+ socket.io（对局/房间实时协议）
    ▼
 src/server.ts ── Fastify 路由 + socket.io 事件（唯一入口）
-   ├── src/server/auth-service.ts     JWT / 多 session 与活动标签页互斥
+   ├── src/server/auth-service.ts     JWT / 多 session、活动标签页互斥与会话断开
    ├── src/server/captcha-service.ts  图形验证码
    ├── src/server/lobby-service.ts    房间/对局状态机、断线宽限期、ELO 结算、托管 bot 房长保留
    ├── src/server/presence-service.ts 统一在线状态（活动touch/在线窗口/落盘节流）
@@ -326,7 +326,7 @@ _一句话：房间设置 tabs、链接复制、队伍与聊天前缀。_
 **static/main/blink-clock.js** — 全局闪烁时钟：在 `#map` 容器上周期切换 `blink-slow`（1s 衰减期）/`blink-fast`（0.4s 宽限期）/`pulse-soft`（1.2s 教程目标），单元格只挂声明 class，相位统一驱动。
 _一句话：#map 容器级闪烁相位时钟，三种周期。_
 
-**views/profile.pug → static/profile.html / profile.js** — 个人主页 `/u/:username`：与首页一致的三栏资料卡/积分等级进度、最高 Rating、分段 Rating 排名、最近 rating 变更、手写 SVG rating 历史折线图（峰值金色高亮）、TA 的动态与回放；不展示积分排名。本人 GitHub 卡片支持 OAuth 绑定/换绑、解绑及未配置/回调异常提示；公开绑定主页链接只在本页展示，持久化字段 `starred=true` 把个人页用户名前半名染金，其余字符继续继承 rating/封禁/管理员颜色；显式 starred=false 不染金，stale 不影响已保存金色，仓库 Star 链接仅导航。动态部分与首页代码平行（数据源换 `/api/profile/:u/feeds`），游客保留只读展示，登录用户显示已有互动；动态作者/评论与回放名次列的用户名统一走 `username.js` 组件（完整消费 `authorInfo`，含 rating 颜色、Star 前半名与点击跳主页），正文 @提及链接同样经 `ensureUsernameColors` 补色，评论框带 `data-mention` 支持 @提及补全。另以 `?home=1` socket 监听 `home_leaderboard`（rating 结算广播）触发 `usernameColorsInvalidate()` 刷新名字颜色（issue #84）。
+**views/profile.pug → static/profile.html / profile.js** — 个人主页 `/u/:username`：与首页一致的三栏资料卡/积分等级进度、最高 Rating、分段 Rating 排名、最近 rating 变更、手写 SVG rating 历史折线图（峰值金色高亮）、TA 的动态与回放；不展示积分排名。本人 GitHub 卡片支持 OAuth 绑定/换绑、解绑及未配置/回调异常提示；本人另显示「修改密码」卡片，使用当前密码、新密码和确认新密码提交到 `/api/auth/change-password`，游客和他人主页不显示。公开绑定主页链接只在本页展示，持久化字段 `starred=true` 把个人页用户名前半名染金，其余字符继续继承 rating/封禁/管理员颜色；显式 starred=false 不染金，stale 不影响已保存金色，仓库 Star 链接仅导航。动态部分与首页代码平行（数据源换 `/api/profile/:u/feeds`），游客保留只读展示，登录用户显示已有互动；动态作者/评论与回放名次列的用户名统一走 `username.js` 组件（完整消费 `authorInfo`，含 rating 颜色、Star 前半名与点击跳主页），正文 @提及链接同样经 `ensureUsernameColors` 补色，评论框带 `data-mention` 支持 @提及补全。另以 `?home=1` socket 监听 `home_leaderboard`（rating 结算广播）触发 `usernameColorsInvalidate()` 刷新名字颜色（issue #84）。
 _一句话：个人主页逻辑：积分等级/进度、Rating 排名与 SVG Rating 图 + 动态/回放。_
 推广大使资料卡只读 `ambassador` 汇总并展示独立徽章，不改用户名 rating 外观；仅当前登录用户查看自己的主页时显示邀请链接与复制按钮，链接为 `/invite/<规范用户名>`。`static/login.html` 把有效 ref 上报服务端固定首个入口，注册提交前等待该请求完成。
 
@@ -346,7 +346,7 @@ _一句话：文字规则教程 + 示例地图生成器。_
 **views/tutorial.pug → static/tutorial.html / tutorial.js** — 互动教程 `/tutorial/interactive`。章节目标、键盘与触屏操作、镜头、队列反馈及迷雾历史由 `static/tutorial.js` 管理。
 
 **src/game-engine/tutorial-sandbox.ts / scripts/build-tutorial-engine.mjs** — 固定场景与本地 `GameEngine` 的桥接。生成 `static/tutorial-engine.js`，逐 Tick 共用正式对局和回放的引擎。`scripts/test-tutorial-sandbox.mjs` 验证帧与队列一致性，`scripts/test-tutorial-ui.mjs` 通过 Chromium 验证章节和响应式布局。
-_一句话：互动教程本地迷你引擎 + 15 步引导。_
+_一句话：互动教程复用正式引擎，提供九章引导与沙盒。_
 
 **views/develop-bot.pug → static/develop-bot.html** — **bot 协议权威文档**：握手鉴权、`set_id`、顶号与 10 秒断线宽限、房间/对局事件、grid_type 编码表、操作集。**协议改动必须同步更新此模板。**
 _一句话：bot 协议权威文档，改协议需同步。_
@@ -603,10 +603,11 @@ Anti-Human v3 多线：`bot-template/anti-human-bot/bot/state.cjs` 镜像全局�
 
 ### 多设备 session 与活动标签页互斥
 
-- `auth-store.ts`：`sessions: {sid, createdAt, expiresAt}[]` 持久化到 users.bin，`createSession` 新增独立七天 session，`rotateSession` 仅保留内部兼容别名、不覆盖旧记录。旧 `sessionId` 读取时迁移，用原 updatedAt 界定最长剩余期限，原 JWT exp 仍有效；加载/登录/校验/每分钟清理过期记录。`clearSession(username, sid)` 定向退出，省略 sid 才撤销全部；封禁直接清空所有 session。公开 DTO 不包含这些私密记录。
+- `auth-store.ts`：`sessions: {sid, createdAt, expiresAt}[]` 持久化到 users.bin，`createSession` 新增独立七天 session，`rotateSession` 仅保留内部兼容别名、不覆盖旧记录。旧 `sessionId` 读取时迁移，用原 updatedAt 界定最长剩余期限，原 JWT exp 仍有效；加载/登录/校验/每分钟清理过期记录。`clearSession(username, sid)` 定向退出，省略 sid 才撤销全部；封禁直接清空所有 session。`changePassword` 按账号串行处理认证写入，重新生成 salt/hash 并只保留当前 sid。`binary-store.ts` 单独排队执行这次原子写盘，成功后同步更新内存，再处理后续写入。公开 DTO 不包含这些私密记录。
 - `auth-service.ts`：按用户串行 `activateSession`，检查新 sid 有效后，只删除其他 sid 的活动真人 Socket 对应的 session；无连接的 sid 保留。首页与游戏均跟踪，同 sid 普通重连不误删。撤销旧活动端后发送 `force_logout` 再断开，拒绝已撤销握手反踢新端；Bot 不加入活动跟踪。
-- `server.ts`：注册/登录创建 sid 并处理活动冲突，logout 只删当前 sid；一分钟会话自然清理负责删除到期记录、通知到期活动页。此 timer 与社区审核无关，审核无周期任务。
+- `server.ts`：注册/登录创建 sid 并处理活动冲突。密码登录使用 `verifyPassword` 返回的会话创建函数，该函数在账号认证写锁内核对验密时的哈希快照。logout 只删当前 sid；一分钟会话自然清理负责删除到期记录、通知到期活动页。此 timer 与社区审核无关，审核无周期任务。
 - `views/index.pug → static/index.html` / `static/main.js`：强制下线停止重连并刷新，API 401/握手失败及重新可见身份检查兜底，游客不循环。
 - `scripts/test-sessions.mjs`、`test-session-takeover.mjs` / `pnpm run test:session-takeover`：存储迁移、独立 session/重启、七天服务端及 JWT 双重拒绝、定向 logout/封禁全清，加真实双 Chromium context 验证关页保留与重开、跨 sid 首页/游戏冲突、导航/401/200 和同 sid 普通重连；纳入总测试。
+- `scripts/test-account-password-change.mjs` / `pnpm run test:account-password-change`：临时 UserStore、HTTP 与 Chromium 验收，覆盖认证与输入校验、并发登录、写盘失败、重启、新 salt/hash、当前 sid 保留、其它 sid 撤销和 Socket 下线，以及本人/他人/游客显隐、网络错误、重复提交和 1440px / 390px 布局。
 
 **回放验收**：`scripts/test-rpl.mjs` 校验破损、旧魔数与终局；`scripts/rpl-fixture.mjs` 从实盘录制测试输入。`scripts/bench-rpl.mjs` 分进程测六类档案；`scripts/bench-rpl-browser.mjs` 用 Chromium 测就绪、单步、视角和跳转。

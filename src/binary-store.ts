@@ -94,6 +94,7 @@ export const readFileWithBackup = async <T>(
 
 interface WriteJob {
   encode: () => Promise<Buffer>;
+  commit?: () => void;
   waiters: { resolve: () => void; reject: (error: unknown) => void }[];
 }
 
@@ -105,7 +106,7 @@ interface WriteJob {
 export class CoalescingFileWriter {
   private readonly filePath: string;
 
-  private queued: WriteJob | null = null;
+  private readonly queue: WriteJob[] = [];
 
   private running = false;
 
@@ -114,14 +115,15 @@ export class CoalescingFileWriter {
   }
 
   /** encode 惰性执行：被合并丢弃的快照不会产生压缩开销。 */
-  write(encode: () => Promise<Buffer>): Promise<void> {
+  write(encode: () => Promise<Buffer>, commit?: () => void): Promise<void> {
     return new Promise((resolve, reject) => {
-      if (this.queued) {
-        this.queued.encode = encode;
-        this.queued.waiters.push({ resolve, reject });
+      const tail = this.queue.at(-1);
+      if (tail && !tail.commit && !commit) {
+        tail.encode = encode;
+        tail.waiters.push({ resolve, reject });
         return;
       }
-      this.queued = { encode, waiters: [{ resolve, reject }] };
+      this.queue.push({ encode, commit, waiters: [{ resolve, reject }] });
       void this.pump();
     });
   }
@@ -132,12 +134,11 @@ export class CoalescingFileWriter {
     }
     this.running = true;
     try {
-      while (this.queued) {
-        const job = this.queued;
-        this.queued = null;
+      for (let job = this.queue.shift(); job; job = this.queue.shift()) {
         try {
           const content = await job.encode();
           await writeFileAtomicWithBackup(this.filePath, content);
+          job.commit?.();
           for (const waiter of job.waiters) {
             waiter.resolve();
           }
