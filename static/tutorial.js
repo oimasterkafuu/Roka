@@ -1,1646 +1,764 @@
-(function () {
-  // 教程演示特例：固定使用 12×16 沙盘，不代表房间地图尺寸。
-  const BOARD_ROWS = 12;
-  const BOARD_COLS = 16;
-  const PLAYER_ID = 1;
-  const ENEMY_ID = 2;
-  const SCALE_CLASS = 3;
-  // 以下计时仅用于互动教程演示，不代表正式对局固定时长。
-  const TICK_MS = 650;
-  // 连通/孤军演示特例：放慢节奏，便于看清断链 → 宽限期 → 衰减。
-  const DEMO_TICK_MS = 1100;
-  const MIN_ZOOM = 1;
-  const MAX_ZOOM = 2.25;
-  const CLICK_TOLERANCE = 6;
-  const PAN_TRIGGER_PIXELS = 18;
-  const TARGET_TUTORIAL_ZOOM = 1.25;
-  const CAMERA_START_OFFSET_X = -160;
-  const CAMERA_START_OFFSET_Y = 100;
-
-  // 正式规则常量；下列封顶仅是本教程沙包的演示特例。
-  const BUILD_COST = 50;
-  const ENEMY_CROWN_CAP = 60; // 教程演示特例：敌方主城兵力封顶 60。
-  const BURST_START_TURN = 26;
-  const BURST_END_TURN = 50;
-  const PLAIN_GROWTH_INTERVAL = 50;
-  const ISOLATED_DECAY_RATIO = 0.05;
-  const ISOLATED_GRACE_TICKS = 10;
-
-  // 地图 ASCII 稿：. 空地  ^ 山脉  ~ 沼泽  G 己方主城  # 敌方主城  C 敌方指挥所  e 敌方空地
-  // 注意：[1,13] 与 [2,14] 两座敌方哨站只经指挥所连通——指挥所被毁后它们会沦为孤军。
-  const MAP_ASCII = [
-    '................',
-    '.G........^^.e..',
-    '..........^.eCe.',
-    '..........^.e#..',
-    '..........^.ee..',
-    '..........^.....',
-    '....^^....~..^..',
-    '....^.....~..^..',
-    '....^.....~..^..',
-    '....^...........',
-    '................',
-    '................',
-  ];
-
-  // 带守军的格子（ASCII 之外的兵力表）：敌方空地守军 / 中立哨站守军
-  const ENEMY_PLAIN_ARMY = [
-    [1, 13, 8],
-    [2, 12, 10],
-    [2, 14, 8],
-    [3, 12, 10],
-    [4, 12, 8],
-    [4, 13, 12],
-  ];
-  const NEUTRAL_PLAIN_ARMY = [
-    [2, 5, 4],
-    [3, 4, 6],
-  ];
-
-  const POS = {
-    playerCrown: [1, 1],
-    firstMove: [1, 2],
-    queueTarget: [1, 4],
-    halfFrom: [1, 4],
-    shiftFrom: [2, 4],
-    buildPlain: [2, 2],
-    enemyCity: [2, 13],
-    enemyCrown: [3, 13],
-  };
-
-  // 连通演示区（左下角）：指挥所锚点 — 要道 — 两座哨站
-  const DEMO = {
-    anchor: [11, 1],
-    link: [10, 1],
-    outposts: [
-      [10, 2],
-      [10, 3],
-    ],
-  };
-  const DEMO_CELLS = [DEMO.anchor, DEMO.link, DEMO.outposts[0], DEMO.outposts[1]];
-  const DEMO_CELL_SET = new Set(
-    DEMO_CELLS.map(function (cell) {
-      return cell[0] + ',' + cell[1];
-    }),
-  );
-
-  const DIRECTIONS = [
-    { x: -1, y: 0, key: ['w', 'arrowup'], arrow: '↑' },
-    { x: 1, y: 0, key: ['s', 'arrowdown'], arrow: '↓' },
-    { x: 0, y: -1, key: ['a', 'arrowleft'], arrow: '←' },
-    { x: 0, y: 1, key: ['d', 'arrowright'], arrow: '→' },
-  ];
-  const DIRE_CHARS = ['↑', '↓', '←', '→'];
-  const DIRE_CLASSES = ['arrow_u', 'arrow_d', 'arrow_l', 'arrow_r'];
-
-  const STEP_LIST = [
+(() => {
+  const get = (id) => document.getElementById(id);
+  const board = get('map');
+  const viewport = get('tutorial-viewport');
+  const { TutorialSandbox, ROWS, COLS, setups, BURST_START_TURN, BURST_END_TURN } =
+    window.RokaTutorialEngine ?? {};
+  const directions = { up: [-1, 0, '↑'], down: [1, 0, '↓'], left: [0, -1, '←'], right: [0, 1, '→'] };
+  const moveKeys = { w: 'up', s: 'down', a: 'left', d: 'right' };
+  const modes = ['智能分兵', '半兵', '全冲'];
+  const indexOf = (row, col) => row * COLS + col;
+  const at = (frame, row, col) => frame.grid_type[indexOf(row, col)];
+  const ownership = (code) => (code < 200 ? code % 50 : 0);
+  const inBounds = (row, col) => row >= 0 && row < ROWS && col >= 0 && col < COLS;
+  const same = (left, right) => left[0] === right[0] && left[1] === right[1];
+  const march = (x, y, dx, dy, mode = 2) => ({ kind: 'm', x, y, dx, dy, mode });
+  const chapters = [
     {
-      title: '拖动地图',
-      body: '在地图或背景上按住鼠标左键并拖动，即可平移视角。',
-      hint: '把地图拖动到画面中央。',
+      id: 'camera',
+      title: '镜头与光标',
+      description: '拖动和缩放地图，再选中红方主城，把光标移到上方山脉。',
+      hint: '滚轮或 ＋/− 缩放。点击格子选中，方向键或屏幕方向按钮移动光标。山脉可停光标，但不能推兵进入。',
+      targets: [
+        [3, 1],
+        [2, 1],
+      ],
+      goals: [
+        ['平移地图', 'pan'],
+        ['缩放地图', 'zoom'],
+        ['选主城后把光标移到山脉', 'cursor'],
+      ],
+    },
+    {
+      id: 'orders',
+      title: '推兵与待发队列',
+      description: '从主城向右排队。看清箭头、撤回和清空，再用三种模式各结算一次。',
+      hint: '连按两次 D 后按 E 撤回队尾，再按 Q 清空余下订单。用空格重新选主城，D 后结算。再试 Z、D 并结算，最后 Shift+D 并结算。手机可先切到推兵模式，再用方向按钮和分兵选择。',
+      targets: [
+        [3, 1],
+        [3, 2],
+        [3, 3],
+        [3, 4],
+      ],
+      goals: [
+        ['E 撤回队尾', 'undo'],
+        ['Q 清空队列', 'clear'],
+        ['全冲实际占地', 'push2'],
+        ['半兵实际出队', 'push1'],
+        ['智能分兵实际出队', 'push0'],
+      ],
+    },
+    {
+      id: 'groups',
+      title: '多线、多选与编队',
+      description: '练习扩选和全选，再用空格选中两座主城。保存并调用编队，同向发出两条订单。',
+      hint: 'Shift+点第二座主城或 Shift+方向可扩选。Ctrl/Command+A 选中正常己方格。空格选中全部主城后，用 Ctrl/Command+1 保存，按 1 调用，再按 D 结算。Alt/Option 加数字访问 10–19。',
+      targets: [
+        [3, 1],
+        [5, 1],
+      ],
+      goals: [
+        ['扩选两个格子', 'extend'],
+        ['全选可操控格', 'all'],
+        ['选择两座主城', 'crowns'],
+        ['保存并调用编队', 'group'],
+        ['一次 Tick 并行结算两条订单', 'parallel'],
+      ],
+    },
+    {
+      id: 'intercept',
+      title: '两路协同截击',
+      description: '从桥北和桥南各发一支部队，在同一 Tick 夺桥。观察西侧绿方领土失去补给。',
+      hint: '用鼠标分别选中两格红方前锋。北侧按 S，南侧按 W。都入队后再结算。首支部队削弱守军，第二支夺桥；同一玩家的可执行订单仍按入队序结算。',
+      targets: [
+        [2, 5],
+        [3, 5],
+        [4, 5],
+        [3, 4],
+      ],
+      goals: [['同一 Tick 从两侧夺桥，并让西侧领地断链', 'cut']],
+    },
+    {
+      id: 'build',
+      title: '建设与发育',
+      description: '在两块高兵力格分别练习 X 后 C、直接 C。用前线 20 兵试一次 X，观察执行校验。',
+      hint: 'X 建指挥所、C 升主城各花 50。普通格按 C 连排两步，共需 100；单线每 Tick 最多成功一步，多线可同 Tick 建升。升级后防守兵力会少 100，每 Tick 增加一座主城的产兵。沼泽不产兵也不能建造。最后推进到爆发期，看普通格也开始产兵。',
+      targets: [
+        [3, 2],
+        [3, 3],
+        [3, 4],
+      ],
+      goals: [
+        ['用 X 后 C 建成左侧主城', 'upgrade'],
+        ['用一次 C 连排建升，建成右侧主城', 'chain'],
+        ['观察兵力不足的建造被丢弃', 'dropped'],
+        ['观察单线爆发期的普通格产兵', 'burst'],
+      ],
+    },
+    {
+      id: 'supply',
+      title: '断链、衰减与重连',
+      description: '首次结算时，对手会夺走连通格。观察宽限，等待衰减，再夺回连接。',
+      hint: '右侧两块红地会减半，南侧仍有指挥所锚点。先观察断链，再等到第 11 Tick。随后从桥西 60 兵格按 D 夺回连接。恢复时当前兵力大于 1 且孤军期间未接兵的格子翻倍。',
+      targets: [
+        [3, 2],
+        [3, 3],
+        [3, 4],
+        [5, 6],
+      ],
+      goals: [
+        ['目睹断链进入 10 Tick 宽限', 'grace'],
+        ['目睹第 11 Tick 开始衰减', 'decay'],
+        ['夺回连接，恢复补给', 'reconnect'],
+      ],
+    },
+    {
+      id: 'fog',
+      title: '迷雾与队伍视野',
+      description:
+        '红方主城提供 5×5 视野，前方普通格提供 3×3，右上蓝方队友也提供视野。结算后看前方指挥所怎样留下记忆。',
+      hint: '逐步结算到 Tick 3。正常迷雾下，观察断线后的灰化建筑和重连后重新侦察到的建筑。用时间滑块回看；已探索模式开局即显示山脉与沼泽，全部可视可对照视野之外发生了什么。',
+      targets: [
+        [3, 0],
+        [3, 4],
+        [3, 5],
+        [0, 10],
+      ],
+      goals: [
+        ['在正常迷雾中看到灰化建筑记忆和重侦更新', 'memory'],
+        ['比较三种迷雾', 'modes'],
+        ['切换到蓝方队友，核对共享视野', 'team'],
+        ['回看一帧历史', 'history'],
+      ],
+    },
+    {
+      id: 'campaign',
+      title: '实战考核',
+      description: '扩张、建设、截断桥西补给，再攻下对手最后一座主城。保护自己的主城。',
+      hint: '第 3 Tick 南侧对手会向你的主城发兵。可以先用西侧 80 兵建立指挥所，再用两路 12 兵截桥。主城兵力可沿中路增援；进攻兵力必须严格大于守军。火力不足时可重玩。',
+      targets: [
+        [3, 2],
+        [3, 3],
+        [3, 5],
+        [3, 9],
+      ],
+      goals: [
+        ['占领西侧中立格', 'expand'],
+        ['成功建造指挥所', 'fortify'],
+        ['截断桥西领土', 'sever'],
+        ['占领敌方最后主城', 'victory'],
+      ],
+    },
+    {
+      id: 'free',
+      title: '自由沙盒',
+      description: '继续试验多线队列、围攻与建设，或去大厅找房间、读文字规则和看公开回放。',
+      hint: '同向多选、分不同方向入队、连续建造都可以自由尝试。要恢复初始棋盘，点重玩。',
       targets: [],
-    },
-    {
-      title: '滚轮缩放',
-      body: '滚动鼠标滚轮可以缩放地图：拉远纵览全局，拉近看清细节。',
-      hint: '将地图放大到合适尺寸。',
-      targets: [],
-    },
-    {
-      title: '选中主城',
-      body: '移动和攻击前，需要先选中命令对象。带王冠的格子是你的主城：最重要的据点，也是兵力之源。点击你的主城，选中它。',
-      hint: '选中后会出现白色边框。',
-      targets: [POS.playerCrown],
-    },
-    {
-      title: '推兵（WASD）',
-      body: '保持选中，按 W/A/S/D 或方向键向相邻格推兵。默认全兵推出：只留 1 兵看守，其余全部派出。推入空地即占领，推入己方格即增援。',
-      hint: '用键盘占领高亮空地。',
-      targets: [POS.firstMove],
-    },
-    {
-      title: '操作队列',
-      body: '快速连按两次 D（或 →）：推兵指令会进入操作队列，每 Tick 自动执行一条，格子上的小箭头标示排队方向。实战中可按 Q 清空队列、按 E 撤销队尾一条。',
-      hint: '连按排队，占领高亮格。',
-      targets: [POS.queueTarget],
-    },
-    {
-      title: 'Z 半兵',
-      body: '按 Z 进入半兵待发状态（选中格显示 50%）：下一次推兵按智能分兵的理论推出量减半取整，用后自动失效，再按 Z 可取消。适合分头扩张、保留后劲。',
-      hint: '选中高亮格，按 Z 后推出一次半兵。',
-      targets: [POS.halfFrom],
-    },
-    {
-      title: 'Shift 智能分兵',
-      body: '按住 Shift 推兵 = 智能分兵：为其他三个方向的非己方相邻格保留「守军兵力 - 1」之和 + 1 的兵力，其余才推出，目标方向不参与保留计算。高亮格南侧与东侧的两座中立哨站会被计入保留。Shift 不会消耗 Z 的待发状态。',
-      hint: '把兵力调到高亮格（或用任意己方格），按住 Shift 推一次兵。',
-      targets: [POS.shiftFrom],
-    },
-    {
-      title: '空格跳回主城',
-      body: '领土再大也能快速回家：按空格跳回离你最近的主城并自动选中。主城已在视野内时镜头保持不动，不在视野内时才会居中过去。',
-      hint: '按一下空格。',
-      targets: [],
-    },
-    {
-      title: '生产规则',
-      body: '主城每 Tick +1 兵；正常状态的普通领土与指挥所每 50 Tick +1 兵；第 26~50 Tick 是全局爆发期，正常普通领土每 Tick 额外 +1。教程演示会在地图外圈显示红边提示；沼泽与中立格永不产兵。多占地、保连通，经济才滚得快。',
-      hint: '阅读后点击「继续」。',
-      targets: [],
-      manual: true,
-    },
-    {
-      title: 'X 建造指挥所',
-      body: '在己方普通地块（兵力 ≥ 50）按 X，消耗 50 兵建造指挥所，下一 Tick 建成。建造与推兵共用操作队列：入队只校验地形，执行时才校验归属与兵力，条件不满足会自动跳过；排队时格子右下角会显示小角标。指挥所每 50 Tick +1 兵，更是关键的连通锚点。',
-      hint: '把 50 兵调到高亮空地（或任意己方空地），按 X 建造。',
-      targets: [POS.buildPlain],
-    },
-    {
-      title: 'C 升级主城',
-      body: '选中己方指挥所（兵力 ≥ 50）按 C，再消耗 50 兵升级为主城——每多一座主城，每 Tick 多产 1 兵。进阶技巧：在普通空地直接按 C 会自动连排「建指挥所 + 升级主城」两步，两个 Tick 建成，两个角标并排显示（共需 100 兵）。',
-      hint: '给高亮指挥所补足 50 兵后，选中它按 C 升级。',
-      targets: [],
-      dynamic: 'playerCity',
-    },
-    {
-      title: '连通与孤军',
-      body: '己方格经己方格四方向连通到任意己方主城或指挥所 = 正常；组队时只计算队内存活成员的格子与锚点。与所有锚点断开的领土会沦为孤军：兵力立即减半（1 兵保持为 1）、无法操作；前 10 Tick 为宽限期不衰减，此后每 2 Tick 衰减 5%，归零变中立；恢复连通时，只有未接兵且当前兵力大于 1 的格子翻倍。请看左下角演示区。',
-      hint: '观察左下角演示区。',
-      targets: DEMO_CELLS,
-      manual: true,
-      waitDemo: true,
-    },
-    {
-      title: '攻占敌方指挥所',
-      body: '进攻规则：攻击兵力必须严格大于防守兵力才能占领；占领后新兵力 = 攻击兵力 − 守军兵力。兵力不足时占领失败，但双方都会扣掉等量兵力（防守方最低减到 0，归属不变）。占领建筑 = 摧毁建筑：敌方指挥所被铲平，变为普通地块。失去锚点的敌方领土还会沦为孤军。先撕开守卫空地，集兵后拿下高亮指挥所（守军 35）。',
-      hint: '集兵超过 35，再进攻高亮指挥所。',
-      targets: [POS.enemyCity],
-      failHint:
-        '兵力不足，没能占领（守军也被等量消耗了一些）！攻击必须严格大于守军（35）。先集兵到相邻格，再进攻。',
-    },
-    {
-      title: '攻占敌方主城',
-      body: '最终目标：攻陷敌方主城。占领敌方最后一座主城即获胜：残余领土不会转移给你，而是兵力减半后全部沦为孤军、逐渐衰减消亡。敌方主城会持续产兵（教程中封顶 60），拖得越久越强——从后方主城不断调兵，在旧指挥所废墟上集兵，一击必杀！',
-      hint: '集兵后攻击高亮主城。',
-      targets: [POS.enemyCrown, POS.enemyCity],
-      failHint: '兵力不足，没能占领（守军被等量消耗）！继续从后方调兵，超过守军后再攻。',
-    },
-    {
-      title: '教程完成',
-      body: '你已掌握 Roka 的全部核心操作：推兵、队列、Z/Shift 分兵、建造升级、连通与攻城。实战中还可按 Enter 聊天、T 队伍聊天、Esc 投降。',
-      hint: '回到首页创建或加入房间开始实战，也可以查看回放学习其他玩家的操作。',
-      targets: [],
+      goals: [],
     },
   ];
 
-  const STEP_BUILD_CITY = 9;
-  const STEP_UPGRADE_CROWN = 10;
-  const STEP_DEMO = 11;
-  const STEP_ENEMY_CITY = 12;
-  const STEP_ENEMY_CROWN = 13;
+  const action = (name) => document.querySelector(`[data-action="${name}"]`);
+  const fogControls = get('tutorial-fog-controls');
+  const groupTools = get('tutorial-group-tools');
+  const historyInput = get('tutorial-history');
+  let state;
+  let generation = 0;
 
-  const dom = {};
-  let state = null;
-  let tickTimer = 0;
-
-  function createTile(terrain, owner, army) {
-    return {
-      terrain: terrain,
-      owner: owner,
-      army: army,
-    };
+  function camera() {
+    const { pan, zoom } = state;
+    board.style.transform = `translate(calc(-50% + ${pan[0]}px), calc(-50% + ${pan[1]}px)) scale(${zoom})`;
   }
 
-  function createMatrix(rows, cols, factory) {
-    const matrix = new Array(rows);
-    for (let i = 0; i < rows; i += 1) {
-      matrix[i] = new Array(cols);
-      for (let j = 0; j < cols; j += 1) {
-        matrix[i][j] = factory(i, j);
-      }
-    }
-    return matrix;
+  function zoom(delta) {
+    const next = Math.max(0.7, Math.min(2, state.zoom + delta));
+    if (next !== state.zoom) state.flags.add('zoom');
+    state.zoom = next;
+    camera();
+    renderLesson();
   }
 
-  function createInitialState() {
-    return {
-      board: createMatrix(BOARD_ROWS, BOARD_COLS, function () {
-        return createTile('plain', 0, 0);
-      }),
-      visible: createMatrix(BOARD_ROWS, BOARD_COLS, function () {
-        return true;
-      }),
-      discovered: createMatrix(BOARD_ROWS, BOARD_COLS, function () {
-        return true;
-      }),
-      isolated: createMatrix(BOARD_ROWS, BOARD_COLS, function () {
-        return false;
-      }),
-      isolatedAge: createMatrix(BOARD_ROWS, BOARD_COLS, function () {
-        return 0;
-      }),
-      selected: { x: -1, y: -1 },
-      queue: [],
-      turn: 0,
-      currentStep: 0,
-      running: false,
-      paused: true,
-      pauseReason: '教学暂停：先熟悉地图控制。',
-      didPan: false,
-      didZoom: false,
-      halfPending: false,
-      didHalfPush: false,
-      didSmartSplit: false,
-      didJump: false,
-      failedTarget: null,
-      enemyDefeated: false,
-      demo: { active: false, startTurn: 0, cut: false, decayHintShown: false, done: false },
-      demoHint: '',
-      panX: 0,
-      panY: 0,
-      zoom: MIN_ZOOM,
-      pointer: {
-        active: false,
-        pointerId: -1,
-        startX: 0,
-        startY: 0,
-        startPanX: 0,
-        startPanY: 0,
-        moved: false,
-        downCell: null,
-        downOnBack: false,
-      },
-    };
-  }
-
-  function setupScenarioBoard() {
-    for (let i = 0; i < BOARD_ROWS; i += 1) {
-      for (let j = 0; j < BOARD_COLS; j += 1) {
-        const ch = (MAP_ASCII[i] || '')[j] || '.';
-        if (ch === '^') {
-          state.board[i][j] = createTile('mountain', 0, 0);
-        } else if (ch === '~') {
-          state.board[i][j] = createTile('swamp', 0, 0);
-        } else if (ch === 'G') {
-          // 教程演示特例：玩家主城初始为 100 兵。
-          state.board[i][j] = createTile('crown', PLAYER_ID, 100);
-        } else if (ch === '#') {
-          state.board[i][j] = createTile('crown', ENEMY_ID, 25);
-        } else if (ch === 'C') {
-          state.board[i][j] = createTile('city', ENEMY_ID, 35);
-        } else if (ch === 'e') {
-          state.board[i][j] = createTile('plain', ENEMY_ID, 0);
-        } else {
-          state.board[i][j] = createTile('plain', 0, 0);
-        }
-      }
-    }
-    for (let i = 0; i < ENEMY_PLAIN_ARMY.length; i += 1) {
-      const cell = ENEMY_PLAIN_ARMY[i];
-      const tile = state.board[cell[0]][cell[1]];
-      if (tile.owner === ENEMY_ID && tile.terrain === 'plain') {
-        tile.army = cell[2];
-      }
-    }
-    for (let i = 0; i < NEUTRAL_PLAIN_ARMY.length; i += 1) {
-      const cell = NEUTRAL_PLAIN_ARMY[i];
-      const tile = state.board[cell[0]][cell[1]];
-      if (tile.owner === 0 && tile.terrain === 'plain') {
-        tile.army = cell[2];
-      }
-    }
-  }
-
-  function inBounds(x, y) {
-    return x >= 0 && y >= 0 && x < BOARD_ROWS && y < BOARD_COLS;
-  }
-
-  function tileAt(x, y) {
-    if (!inBounds(x, y)) {
-      return null;
-    }
-    return state.board[x][y];
-  }
-
-  function isAdjacent(a, b, x, y) {
-    return Math.abs(a - x) + Math.abs(b - y) === 1;
-  }
-
-  function isPassable(x, y) {
-    const tile = tileAt(x, y);
-    return Boolean(tile) && tile.terrain !== 'mountain';
-  }
-
-  function isOwnTile(x, y) {
-    const tile = tileAt(x, y);
-    return Boolean(tile) && tile.owner === PLAYER_ID;
-  }
-
-  function isDemoCell(x, y) {
-    return DEMO_CELL_SET.has(x + ',' + y);
-  }
-
-  function setPaused(paused, reason) {
-    state.paused = paused;
-    state.pauseReason = reason || '';
-  }
-
-  function encodeVisibleTile(tile) {
-    if (tile.terrain === 'mountain') {
-      return { code: 201, army: 0 };
-    }
-    if (tile.terrain === 'swamp') {
-      if (tile.owner > 0) {
-        return { code: 150 + tile.owner, army: tile.army };
-      }
-      return { code: 204, army: 0 };
-    }
-    if (tile.terrain === 'city') {
-      return { code: 50 + tile.owner, army: tile.army };
-    }
-    if (tile.terrain === 'crown') {
-      return { code: 100 + tile.owner, army: tile.army };
-    }
-    if (tile.owner > 0 || tile.army > 0) {
-      return { code: tile.owner, army: tile.army };
-    }
-    return { code: 200, army: 0 };
-  }
-
-  function getDisplayCell(x, y) {
-    const tile = tileAt(x, y);
-    if (!tile) {
-      return { code: 200, army: 0 };
-    }
-    return encodeVisibleTile(tile);
-  }
-
-  function refreshVisibility() {
-    // Roka 默认不开启迷雾远征：教程同样全图可见。
-    state.visible = createMatrix(BOARD_ROWS, BOARD_COLS, function () {
-      return true;
+  function archive() {
+    const normal = state.sandbox.frame('normal', 1);
+    state.history.push({
+      normal: [normal, state.sandbox.frame('normal', 2)],
+      explored: [state.sandbox.frame('explored', 1), state.sandbox.frame('explored', 2)],
+      visible: [state.sandbox.frame('visible')],
     });
-    state.discovered = createMatrix(BOARD_ROWS, BOARD_COLS, function () {
-      return true;
-    });
+    state.historyIndex = state.history.length - 1;
   }
 
-  function getStepTargets(index) {
-    const step = STEP_LIST[index] || STEP_LIST[STEP_LIST.length - 1];
-    const targets = Array.isArray(step.targets) ? step.targets : [];
-    const set = new Set();
-    for (let i = 0; i < targets.length; i += 1) {
-      const cell = targets[i];
-      if (!Array.isArray(cell) || cell.length !== 2) {
-        continue;
-      }
-      set.add(cell[0] + ',' + cell[1]);
-    }
-    if (step.dynamic === 'playerCity') {
-      for (let x = 0; x < BOARD_ROWS; x += 1) {
-        for (let y = 0; y < BOARD_COLS; y += 1) {
-          const tile = tileAt(x, y);
-          if (tile && tile.owner === PLAYER_ID && tile.terrain === 'city') {
-            set.add(x + ',' + y);
-            return set;
-          }
-        }
-      }
-    }
-    return set;
+  function frame() {
+    if (state.chapter.id !== 'fog') return state.sandbox.frame();
+    return state.history[state.historyIndex][state.mode][
+      state.mode === 'visible' || state.observer !== 2 ? 0 : 1
+    ];
   }
 
-  function buildQueueRouteFlags() {
-    const flags = new Array(4);
-    for (let d = 0; d < 4; d += 1) {
-      flags[d] = createMatrix(BOARD_ROWS, BOARD_COLS, function () {
-        return false;
-      });
-    }
-    for (let i = 0; i < state.queue.length; i += 1) {
-      const cmd = state.queue[i];
-      if (cmd.kind !== 'm') {
-        continue;
-      }
-      const dx = cmd.toX - cmd.fromX;
-      const dy = cmd.toY - cmd.fromY;
-      for (let d = 0; d < DIRECTIONS.length; d += 1) {
-        if (DIRECTIONS[d].x === dx && DIRECTIONS[d].y === dy) {
-          flags[d][cmd.fromX][cmd.fromY] = true;
-          break;
-        }
-      }
-    }
-    return flags;
+  function queueText(op) {
+    if (op.kind !== 'm') return `${op.kind === 'b' ? '建' : '升'} (${op.x + 1},${op.y + 1})`;
+    return `${modes[op.mode]} (${op.x + 1},${op.y + 1})→(${op.dx + 1},${op.dy + 1})`;
   }
 
-  function buildQueuedBadges() {
-    const badges = createMatrix(BOARD_ROWS, BOARD_COLS, function () {
-      return '';
-    });
-    for (let i = 0; i < state.queue.length; i += 1) {
-      const cmd = state.queue[i];
-      if ((cmd.kind === 'b' || cmd.kind === 'c') && inBounds(cmd.x, cmd.y)) {
-        badges[cmd.x][cmd.y] += cmd.kind;
-      }
+  function renderBoard() {
+    const view = frame();
+    if (state.chapter.id === 'fog' && state.mode === 'normal' && state.observer !== 2) {
+      const target = indexOf(3, 5);
+      if (view.fog[target] === 1 && view.grid_type[target] === 52) state.remembered = true;
+      if (view.fog[target] === 0 && view.grid_type[target] === 102) state.rescouted = true;
+      if (state.remembered && state.rescouted) state.flags.add('memory');
     }
-    return badges;
-  }
-
-  function buildCellClass(code) {
-    let cls = 's' + SCALE_CLASS;
-    if (code < 200) {
-      if (code < 50) {
-        cls += ' c' + code;
-      } else if (code < 100) {
-        cls += ' c' + (code - 50) + ' city';
-      } else if (code < 150) {
-        cls += ' c' + (code - 100) + ' general';
-      } else {
-        cls += ' c' + (code - 150) + ' swamp';
-      }
-    } else if (code === 200) {
-      cls += ' empty';
-    } else if (code === 201) {
-      cls += ' mountain empty';
-    } else if (code === 204) {
-      cls += ' swamp';
-    }
-    return cls;
-  }
-
-  function canIssueFromSelectedTo(x, y) {
-    if (state.selected.x < 0 || state.selected.y < 0) {
-      return false;
-    }
-    if (!inBounds(x, y) || !isAdjacent(state.selected.x, state.selected.y, x, y)) {
-      return false;
-    }
-    if (!isPassable(x, y)) {
-      return false;
-    }
-    if (state.demo.active && isDemoCell(state.selected.x, state.selected.y)) {
-      return false;
-    }
-    const from = tileAt(state.selected.x, state.selected.y);
-    if (!from) {
-      return false;
-    }
-    const ownSelected = from.owner === PLAYER_ID;
-    if (!ownSelected && state.queue.length === 0) {
-      return false;
-    }
-    if (state.queue.length === 0 && from.army <= 1) {
-      return false;
-    }
-    return true;
-  }
-
-  function applyMapTransform() {
-    dom.map.style.setProperty('--pan-x', state.panX + 'px');
-    dom.map.style.setProperty('--pan-y', state.panY + 'px');
-    dom.map.style.setProperty('--zoom', String(state.zoom));
-  }
-
-  function centerOnCell(x, y) {
-    const td = dom.map.querySelector('td[data-x="' + x + '"][data-y="' + y + '"]');
-    if (!td) {
-      return;
-    }
-    const rect = td.getBoundingClientRect();
-    state.panX += window.innerWidth / 2 - (rect.left + rect.width / 2);
-    state.panY += window.innerHeight / 2 - (rect.top + rect.height / 2);
-    applyMapTransform();
-  }
-
-  function applyInitialCamera() {
-    centerOnCell(POS.playerCrown[0], POS.playerCrown[1]);
-    state.panX += CAMERA_START_OFFSET_X;
-    state.panY += CAMERA_START_OFFSET_Y;
-    applyMapTransform();
-  }
-
-  function renderMap() {
-    const targets = getStepTargets(state.currentStep);
-    const routeFlags = buildQueueRouteFlags();
-    const badges = buildQueuedBadges();
-    let html = '<table><tbody>';
-    for (let x = 0; x < BOARD_ROWS; x += 1) {
-      html += '<tr>';
-      for (let y = 0; y < BOARD_COLS; y += 1) {
-        const display = getDisplayCell(x, y);
-        let cls = buildCellClass(display.code);
-        let txt = '';
-        let selectedHalfMode = false;
-
-        if (state.selected.x === x && state.selected.y === y) {
-          if (state.halfPending) {
-            cls += ' selected selected50';
-            selectedHalfMode = true;
-          } else {
-            cls += ' selected';
-          }
-        } else if (canIssueFromSelectedTo(x, y)) {
-          cls += ' attackable';
-        }
-
-        if (state.isolated[x][y]) {
-          cls += ' isolated';
-          if (state.isolatedAge[x][y] <= ISOLATED_GRACE_TICKS) {
-            cls += ' isolated-fresh';
-          }
-        }
-
-        if (targets.has(x + ',' + y)) {
-          cls += ' tutorial-target';
-        }
-
-        if (display.code < 200 && (display.army > 0 || display.code === 50)) {
-          txt = String(display.army);
-          if (SCALE_CLASS === 1) {
-            txt = '<div class="txt">' + txt + '</div>';
-          }
-        }
-        if (selectedHalfMode) {
-          txt = '50%';
-        }
-
-        for (let d = 0; d < 4; d += 1) {
-          if (routeFlags[d][x][y]) {
-            txt += '<div class="' + DIRE_CLASSES[d] + '">' + DIRE_CHARS[d] + '</div>';
-          }
-        }
-
-        const badge = badges[x][y];
-        if (badge.indexOf('b') >= 0) {
-          txt += '<div class="build-badge build-b' + (badge.indexOf('c') >= 0 ? ' with-c' : '') + '"></div>';
-        }
-        if (badge.indexOf('c') >= 0) {
-          txt += '<div class="build-badge build-c"></div>';
-        }
-
-        html += '<td data-x="' + x + '" data-y="' + y + '" class="' + cls + '">' + txt + '</td>';
-      }
-      html += '</tr>';
-    }
-    html += '</tbody></table>';
-    dom.map.innerHTML = html;
-    applyMapTransform();
-  }
-
-  function formatTurn(turn) {
-    return Math.floor(turn / 2) + (turn % 2 === 1 ? '.' : '');
-  }
-
-  function collectStats(owner) {
-    let army = 0;
-    let land = 0;
-    for (let x = 0; x < BOARD_ROWS; x += 1) {
-      for (let y = 0; y < BOARD_COLS; y += 1) {
-        const tile = tileAt(x, y);
-        if (!tile || tile.owner !== owner) {
-          continue;
-        }
-        army += Math.max(0, tile.army);
-        land += 1;
+    const queue = state.sandbox.queue();
+    const current = state.selection[0];
+    const body = document.createElement('tbody');
+    for (let row = 0; row < ROWS; row++) {
+      const line = body.insertRow();
+      for (let col = 0; col < COLS; col++) {
+        const cell = line.insertCell();
+        const index = indexOf(row, col);
+        const code = view.grid_type[index];
+        const fog = view.fog?.[index] ?? 0;
+        const owner = fog ? view.fog_color?.[index] : ownership(code);
+        const terrain =
+          code === 201
+            ? 'mountain'
+            : code === 204 || (code >= 150 && code < 200)
+              ? 'swamp'
+              : code >= 100 && code < 150
+                ? 'general'
+                : code >= 50 && code < 100
+                  ? 'city'
+                  : 'empty';
+        cell.dataset.cell = `${row},${col}`;
+        cell.className = terrain;
+        if (owner) cell.classList.add(`c${owner}`);
+        if (fog === 1) cell.classList.add('fog', 'fog-memory');
+        if (fog === 2) cell.classList.add('fog-unexplored');
+        if (view.isolated[index])
+          cell.classList.add('tutorial-isolated', `tutorial-isolated-${view.isolated[index]}`);
+        if (state.chapter.targets.some((point) => same(point, [row, col])))
+          cell.classList.add('tutorial-target');
+        if (current && same(current, [row, col])) cell.classList.add('tutorial-cursor');
+        else if (state.selection.some((point) => same(point, [row, col])))
+          cell.classList.add('selected-secondary');
+        if (current && same(current, [row, col]) && controllable(view, row, col))
+          cell.classList.add('tutorial-owned');
+        if (!fog && (view.army_cnt[index] || owner)) cell.textContent = view.army_cnt[index];
+        cell.title =
+          fog === 2
+            ? '未探索'
+            : fog === 1
+              ? `视野外 · ${terrain === 'city' ? '最后所见指挥所' : terrain === 'general' ? '最后所见主城' : '已探索'}`
+              : view.isolated[index] === 1
+                ? '孤军 · 宽限'
+                : view.isolated[index] === 2
+                  ? '孤军 · 衰减'
+                  : '';
+        const markers = queue
+          .filter((op) => op.x === row && op.y === col)
+          .map((op) => {
+            if (op.kind !== 'm') return op.kind === 'b' ? '建' : '升';
+            return Object.values(directions).find(
+              ([dy, dx]) => row + dy === op.dx && col + dx === op.dy,
+            )?.[2];
+          });
+        if (markers.length) appendMarker(cell, 'tutorial-marker', markers.join(''));
+        const groups = [...state.groups].filter(([, points]) =>
+          points.some((point) => same(point, [row, col])),
+        );
+        if (groups.length)
+          appendMarker(cell, 'control-group-label', groups.map(([number]) => number).join('·'));
       }
     }
-    return { army: army, land: land };
+    const table = document.createElement('table');
+    table.setAttribute('aria-label', '训练地图');
+    table.append(body);
+    board.replaceChildren(table);
+    get('tutorial-turn').textContent = `Tick ${view.turn}`;
+    get('tutorial-pending').textContent = queue.length
+      ? `待发 ${queue.length} · ${queue.map(queueText).join(' / ')}`
+      : '待发 0 条';
+    get('tutorial-settled').textContent = state.settled;
   }
 
-  function renderLeaderboard() {
-    const p1 = collectStats(PLAYER_ID);
-    const p2 = collectStats(ENEMY_ID);
-    let html = '<tr><td>队伍</td><td>玩家</td><td>兵力</td><td>领土</td></tr>';
-    html +=
-      '<tr class="' +
-      (p1.land <= 0 ? 'dead' : '') +
-      '"><td>1</td><td class="leaderboard-name c1">你（教程）</td><td>' +
-      p1.army +
-      '</td><td>' +
-      p1.land +
-      '</td></tr>';
-    html +=
-      '<tr class="' +
-      (p2.land <= 0 ? 'dead' : '') +
-      '"><td>2</td><td class="leaderboard-name c2">敌方</td><td>' +
-      p2.army +
-      '</td><td>' +
-      p2.land +
-      '</td></tr>';
-    dom.leaderboard.innerHTML = html;
+  function appendMarker(cell, className, text) {
+    const marker = document.createElement('span');
+    marker.className = className;
+    marker.textContent = text;
+    cell.append(marker);
   }
 
-  function renderHud() {
-    dom.turnCounter.textContent = '回合 ' + formatTurn(state.turn);
-    if (state.running && state.turn >= BURST_START_TURN && state.turn <= BURST_END_TURN) {
-      dom.map.classList.add('burst');
-      dom.map.style.setProperty('--burst-alpha', ((0.7 * (BURST_END_TURN + 1 - state.turn)) / 25).toFixed(3));
-    } else {
-      dom.map.classList.remove('burst');
-    }
-  }
-
-  function renderStepPanel() {
-    const step = STEP_LIST[state.currentStep] || STEP_LIST[STEP_LIST.length - 1];
-    const stage = state.currentStep < 8 ? '第一阶段 · 基础操作' : '第二阶段 · 进阶技巧';
-    dom.stepProgress.textContent = stage + '　—　步骤 ' + (state.currentStep + 1) + ' / ' + STEP_LIST.length;
-    dom.stepTitle.textContent = step.title;
-    dom.stepBody.textContent = step.body;
-    let hint = step.hint;
-    if (step.waitDemo && state.demoHint) {
-      hint = state.demoHint;
-    }
-    if (state.failedTarget && step.failHint) {
-      hint = step.failHint;
-    }
-    dom.stepHint.textContent = hint;
-    const canNext = Boolean(step.manual) && (!step.waitDemo || state.demo.done);
-    dom.nextBtn.style.display = canNext ? '' : 'none';
-  }
-
-  function renderAll() {
-    renderStepPanel();
-    renderMap();
-    renderLeaderboard();
-    renderHud();
-  }
-
-  function addQueueCommand(cmd) {
-    state.queue.push(cmd);
-  }
-
-  function clearQueue() {
-    state.queue = [];
-    renderAll();
-    evaluateStepProgress();
-  }
-
-  function popQueue() {
-    if (!state.queue.length) {
-      return;
-    }
-    const cmd = state.queue.pop();
-    if (cmd.kind === 'm' && state.selected.x === cmd.toX && state.selected.y === cmd.toY) {
-      state.selected.x = cmd.fromX;
-      state.selected.y = cmd.fromY;
-    }
-    renderAll();
-    evaluateStepProgress();
-  }
-
-  // 智能分兵：B 为其他三个方向上非己方相邻格的「兵力 - 1」之和，保留 = B + 1；
-  // 理论推出 = max(0, A - B - 1)；半兵（Z）取理论推出减半取整；全兵推出 A - 1。
-  function computePush(fromX, fromY, toX, toY, mode) {
-    const from = tileAt(fromX, fromY);
-    const total = from.army;
-    const cap = Math.max(0, total - 1);
-    if (mode === 2) {
-      return cap;
-    }
-
-    let defense = 0;
-    for (let d = 0; d < DIRECTIONS.length; d += 1) {
-      const nx = fromX + DIRECTIONS[d].x;
-      const ny = fromY + DIRECTIONS[d].y;
-      if (nx === toX && ny === toY) {
-        continue;
-      }
-      const neighbor = tileAt(nx, ny);
-      if (!neighbor || neighbor.terrain === 'mountain') {
-        continue;
-      }
-      if (neighbor.owner === PLAYER_ID) {
-        continue;
-      }
-      defense += neighbor.army - 1;
-    }
-
-    const theoretical = Math.max(0, total - defense - 1);
-    const push = mode === 1 ? Math.floor(theoretical / 2) : theoretical;
-    return Math.min(push, cap);
-  }
-
-  function applyCaptureIfEnemyDefeated() {
-    // 占领敌方最后一座主城：敌方出局，残余领土【不】转移给己方——全部保持敌方归属；
-    // 指挥所降级为普通地块以确保无锚点可重连，尚未孤军的格子按断链规则减半
-    // （1 兵保持为 1，减半后归零直接变为中立），之后全部打入孤军按孤军规则衰减至中立。
-    for (let x = 0; x < BOARD_ROWS; x += 1) {
-      for (let y = 0; y < BOARD_COLS; y += 1) {
-        const tile = tileAt(x, y);
-        if (!tile || tile.owner !== ENEMY_ID) {
-          continue;
-        }
-        if (tile.terrain === 'city' || tile.terrain === 'crown') {
-          tile.terrain = 'plain';
-        }
-        if (!state.isolated[x][y]) {
-          tile.army = tile.army === 1 ? 1 : Math.floor(tile.army / 2);
-          if (tile.army <= 0) {
-            tile.owner = 0;
-            tile.army = 0;
-            state.isolated[x][y] = false;
-            state.isolatedAge[x][y] = 0;
-            continue;
-          }
-        }
-        state.isolated[x][y] = true;
-        state.isolatedAge[x][y] = 1;
-      }
-    }
-
-    state.enemyDefeated = true;
-    state.queue = [];
-  }
-
-  function executeMove(cmd) {
-    if (!inBounds(cmd.fromX, cmd.fromY) || !inBounds(cmd.toX, cmd.toY)) {
-      return false;
-    }
-    if (!isAdjacent(cmd.fromX, cmd.fromY, cmd.toX, cmd.toY)) {
-      return false;
-    }
-
-    const from = tileAt(cmd.fromX, cmd.fromY);
-    const to = tileAt(cmd.toX, cmd.toY);
-    if (!from || !to || from.owner !== PLAYER_ID || state.isolated[cmd.fromX][cmd.fromY] || from.army <= 1) {
-      return false;
-    }
-    if (to.terrain === 'mountain') {
-      return false;
-    }
-
-    const movingArmy = computePush(cmd.fromX, cmd.fromY, cmd.toX, cmd.toY, cmd.mode);
-    if (movingArmy <= 0) {
-      markFailedTarget(cmd.toX, cmd.toY);
-      return false;
-    }
-
-    if (to.owner === PLAYER_ID) {
-      from.army -= movingArmy;
-      to.army += movingArmy;
-      return true;
-    }
-
-    if (movingArmy > to.army) {
-      // 攻击兵力严格大于防守兵力才占领：防守兵力全灭，新兵力 = 推出兵力 − 守军兵力；建筑被摧毁变为普通地。
-      const capturedEnemyCrown = to.terrain === 'crown' && to.owner === ENEMY_ID;
-      const defense = to.army;
-      from.army -= movingArmy;
-      to.owner = PLAYER_ID;
-      to.army = movingArmy - defense;
-      if (to.terrain === 'city' || to.terrain === 'crown') {
-        to.terrain = 'plain';
-      }
-      if (capturedEnemyCrown) {
-        applyCaptureIfEnemyDefeated();
-      }
-      return true;
-    }
-
-    // 未严格大于守军：进攻失败但双方互损——进攻方损失全部推出兵力，
-    // 防守方减去等量兵力（最低到 0，归属与建筑不变）。对课程目标给出失败提示。
-    from.army -= movingArmy;
-    to.army -= movingArmy;
-    markFailedTarget(cmd.toX, cmd.toY);
-    return true;
-  }
-
-  // 进攻未占领（推出 0 或未严格大于守军）且目标是当前课程高亮格时，给出失败提示。
-  function markFailedTarget(x, y) {
-    const targets = getStepTargets(state.currentStep);
-    if (targets.has(x + ',' + y)) {
-      state.failedTarget = x + ',' + y;
-    }
-  }
-
-  // 建造在执行时才校验归属/兵力/连通，条件不满足自动跳过，不消耗队列之外的任何东西。
-  function tryBuildCity(x, y) {
-    const tile = tileAt(x, y);
-    if (!tile || tile.owner !== PLAYER_ID || state.isolated[x][y] || tile.terrain !== 'plain') {
-      return false;
-    }
-    if (tile.army < BUILD_COST) {
-      return false;
-    }
-    tile.army -= BUILD_COST;
-    tile.terrain = 'city';
-    return true;
-  }
-
-  function tryUpgradeCrown(x, y) {
-    const tile = tileAt(x, y);
-    if (!tile || tile.owner !== PLAYER_ID || state.isolated[x][y] || tile.terrain !== 'city') {
-      return false;
-    }
-    if (tile.army < BUILD_COST) {
-      return false;
-    }
-    tile.army -= BUILD_COST;
-    tile.terrain = 'crown';
-    return true;
-  }
-
-  // 每 Tick 执行一条有效操作；无效操作自动跳过并继续尝试后续操作。
-  function executeQueueHead() {
-    while (state.queue.length > 0) {
-      const cmd = state.queue.shift();
-      if (cmd.kind === 'b') {
-        if (tryBuildCity(cmd.x, cmd.y)) {
-          return;
-        }
-        continue;
-      }
-      if (cmd.kind === 'c') {
-        if (tryUpgradeCrown(cmd.x, cmd.y)) {
-          return;
-        }
-        continue;
-      }
-      if (executeMove(cmd)) {
-        return;
-      }
-    }
-  }
-
-  function applyGrowth() {
-    const burst = state.turn >= BURST_START_TURN && state.turn <= BURST_END_TURN;
-    const plainGrowth = state.turn % PLAIN_GROWTH_INTERVAL === 0;
-    for (let x = 0; x < BOARD_ROWS; x += 1) {
-      for (let y = 0; y < BOARD_COLS; y += 1) {
-        const tile = tileAt(x, y);
-        if (!tile || tile.owner <= 0) {
-          continue;
-        }
-        if (tile.terrain === 'crown') {
-          if (tile.owner === ENEMY_ID && tile.army >= ENEMY_CROWN_CAP) {
-            continue;
-          }
-          tile.army += 1;
-          continue;
-        }
-        if (tile.terrain === 'city') {
-          // 指挥所与普通领土一样每 50 Tick +1（仅正常状态），不吃爆发期加成。
-          if (plainGrowth && !state.isolated[x][y]) {
-            tile.army += 1;
-          }
-          continue;
-        }
-        if (tile.terrain !== 'plain' || state.isolated[x][y]) {
-          continue;
-        }
-        if (plainGrowth) {
-          tile.army += 1;
-        }
-        if (burst) {
-          tile.army += 1;
-        }
-      }
-    }
-  }
-
-  function computeConnected(ownerId) {
-    const connected = createMatrix(BOARD_ROWS, BOARD_COLS, function () {
-      return false;
-    });
-    const visitQueue = [];
-    for (let x = 0; x < BOARD_ROWS; x += 1) {
-      for (let y = 0; y < BOARD_COLS; y += 1) {
-        const tile = tileAt(x, y);
-        if (tile && tile.owner === ownerId && (tile.terrain === 'crown' || tile.terrain === 'city')) {
-          connected[x][y] = true;
-          visitQueue.push([x, y]);
-        }
-      }
-    }
-    let head = 0;
-    while (head < visitQueue.length) {
-      const cell = visitQueue[head];
-      head += 1;
-      for (let d = 0; d < DIRECTIONS.length; d += 1) {
-        const nx = cell[0] + DIRECTIONS[d].x;
-        const ny = cell[1] + DIRECTIONS[d].y;
-        if (!inBounds(nx, ny) || connected[nx][ny]) {
-          continue;
-        }
-        const neighbor = tileAt(nx, ny);
-        if (!neighbor || neighbor.owner !== ownerId || neighbor.terrain === 'mountain') {
-          continue;
-        }
-        connected[nx][ny] = true;
-        visitQueue.push([nx, ny]);
-      }
-    }
-    return connected;
-  }
-
-  function neutralizeTile(tile, x, y) {
-    tile.owner = 0;
-    tile.army = 0;
-    if (tile.terrain === 'city' || tile.terrain === 'crown') {
-      tile.terrain = 'plain';
-    }
-    state.isolated[x][y] = false;
-    state.isolatedAge[x][y] = 0;
-  }
-
-  function applyIsolatedDecay(tile, x, y) {
-    const decay = Math.max(1, Math.ceil(tile.army * ISOLATED_DECAY_RATIO));
-    if (tile.army - decay <= 0) {
-      neutralizeTile(tile, x, y);
-      return;
-    }
-    tile.army -= decay;
-  }
-
-  // 重算双方连通（以己方主城/指挥所为锚点）：断链减半（1 兵保持为 1）、
-  // 前 10 Tick 宽限期只快速闪烁不衰减，此后每 2 Tick 衰减 5%、重连时 1 兵不翻倍。
-  function applyConnectivity() {
-    const owners = [PLAYER_ID, ENEMY_ID];
-    for (let o = 0; o < owners.length; o += 1) {
-      const ownerId = owners[o];
-      const connected = computeConnected(ownerId);
-      for (let x = 0; x < BOARD_ROWS; x += 1) {
-        for (let y = 0; y < BOARD_COLS; y += 1) {
-          const tile = tileAt(x, y);
-          if (!tile || tile.owner !== ownerId) {
-            continue;
-          }
-          if (connected[x][y]) {
-            if (state.isolated[x][y]) {
-              state.isolated[x][y] = false;
-              state.isolatedAge[x][y] = 0;
-              if (tile.army > 1) tile.army *= 2;
-            }
-            continue;
-          }
-          if (!state.isolated[x][y]) {
-            state.isolated[x][y] = true;
-            state.isolatedAge[x][y] = 1;
-            tile.army = tile.army === 1 ? 1 : Math.floor(tile.army / 2);
-            if (tile.army <= 0) {
-              neutralizeTile(tile, x, y);
-            }
-            continue;
-          }
-          state.isolatedAge[x][y] += 1;
-          if (state.isolatedAge[x][y] > ISOLATED_GRACE_TICKS && state.isolatedAge[x][y] % 2 === 1) {
-            applyIsolatedDecay(tile, x, y);
-          }
-        }
-      }
-    }
-  }
-
-  // 连通演示：征用左下角演示区，剧本化展示 断链 → 孤军衰减 → 重连翻倍。
-  function clearDemoSurroundings() {
-    for (let i = 0; i < DEMO_CELLS.length; i += 1) {
-      const cell = DEMO_CELLS[i];
-      for (let d = 0; d < DIRECTIONS.length; d += 1) {
-        const nx = cell[0] + DIRECTIONS[d].x;
-        const ny = cell[1] + DIRECTIONS[d].y;
-        if (!inBounds(nx, ny) || DEMO_CELL_SET.has(nx + ',' + ny)) {
-          continue;
-        }
-        const neighbor = tileAt(nx, ny);
-        if (neighbor && neighbor.terrain === 'plain' && neighbor.owner !== 0) {
-          neighbor.owner = 0;
-          neighbor.army = 0;
-        }
-      }
-    }
-  }
-
-  function startConnectivityDemo() {
-    state.demo = { active: true, startTurn: state.turn, cut: false, decayHintShown: false, done: false };
-    startTickLoop(); // 演示期间放慢节奏
-    clearDemoSurroundings();
-    const anchor = tileAt(DEMO.anchor[0], DEMO.anchor[1]);
-    anchor.terrain = 'city';
-    anchor.owner = PLAYER_ID;
-    anchor.army = 30;
-    const link = tileAt(DEMO.link[0], DEMO.link[1]);
-    link.terrain = 'plain';
-    link.owner = PLAYER_ID;
-    link.army = 12;
-    const out1 = tileAt(DEMO.outposts[0][0], DEMO.outposts[0][1]);
-    out1.terrain = 'plain';
-    out1.owner = PLAYER_ID;
-    out1.army = 25;
-    const out2 = tileAt(DEMO.outposts[1][0], DEMO.outposts[1][1]);
-    out2.terrain = 'plain';
-    out2.owner = PLAYER_ID;
-    out2.army = 20;
-    state.demoHint = '观察左下角演示区：指挥所经要道连接着两座前线哨站。';
-    centerOnCell(DEMO.link[0], DEMO.link[1]);
-  }
-
-  function runDemoScript() {
-    const demo = state.demo;
-    if (!demo || !demo.active) {
-      return;
-    }
-    const phase = state.turn - demo.startTurn;
-    if (!demo.cut && phase >= 2) {
-      demo.cut = true;
-      const link = tileAt(DEMO.link[0], DEMO.link[1]);
-      link.owner = ENEMY_ID;
-      link.army = 8;
-      state.demoHint =
-        '敌方小队突袭了要道！哨站与指挥所断开，沦为孤军：兵力立即减半（1 兵保持为 1）。注意它们开始快速闪烁——前 10 Tick 只是宽限期，兵力不会继续减少。';
-    }
-    if (demo.cut && !demo.decayHintShown && phase >= 12) {
-      demo.decayHintShown = true;
-      state.demoHint =
-        '宽限期结束（闪烁随之变慢）：孤军开始每 2 Tick 衰减 5%（至少 1 点）——看，哨站兵力正在缓慢流失。';
-    }
-    if (demo.cut && !demo.done && phase >= 18) {
-      demo.done = true;
-      demo.active = false;
-      startTickLoop(); // 演示结束，恢复正常节奏
-      const link = tileAt(DEMO.link[0], DEMO.link[1]);
-      link.owner = PLAYER_ID;
-      link.army = 10;
-      state.demoHint = '增援收复要道：未接兵的孤军恢复连通，兵力大于 1 的格子翻倍。演示结束，点击「继续」。';
-    }
-  }
-
-  function tick() {
-    if (!state.running || state.paused) {
-      return;
-    }
-
-    state.turn += 1;
-
-    applyGrowth();
-    executeQueueHead();
-    runDemoScript();
-    applyConnectivity();
-    refreshVisibility();
-    renderAll();
-    evaluateStepProgress();
-  }
-
-  function startTickLoop() {
-    if (tickTimer) {
-      window.clearInterval(tickTimer);
-    }
-    tickTimer = window.setInterval(tick, state.demo.active ? DEMO_TICK_MS : TICK_MS);
-  }
-
-  function startGame() {
-    state.running = true;
-    state.turn = 0;
-    state.queue = [];
-    state.selected = { x: -1, y: -1 };
-    state.halfPending = false;
-    setPaused(false, '');
-
-    refreshVisibility();
-    renderAll();
-  }
-
-  function isOwned(pos) {
-    const tile = tileAt(pos[0], pos[1]);
-    return Boolean(tile) && tile.owner === PLAYER_ID;
-  }
-
-  function isSelected(pos) {
-    return state.selected.x === pos[0] && state.selected.y === pos[1];
-  }
-
-  function countPlayerTerrain(terrain) {
-    let count = 0;
-    for (let x = 0; x < BOARD_ROWS; x += 1) {
-      for (let y = 0; y < BOARD_COLS; y += 1) {
-        const tile = tileAt(x, y);
-        if (tile && tile.owner === PLAYER_ID && tile.terrain === terrain) {
-          count += 1;
-        }
-      }
-    }
-    return count;
-  }
-
-  function evaluateStepProgress() {
-    switch (state.currentStep) {
-      case 0:
-        if (state.didPan) {
-          nextStep();
-        }
-        break;
-      case 1:
-        if (state.zoom >= TARGET_TUTORIAL_ZOOM) {
-          nextStep();
-        }
-        break;
-      case 2:
-        if (isSelected(POS.playerCrown)) {
-          nextStep();
-        }
-        break;
-      case 3:
-        if (isOwned(POS.firstMove)) {
-          nextStep();
-        }
-        break;
-      case 4:
-        if (isOwned(POS.queueTarget)) {
-          nextStep();
-        }
-        break;
-      case 5:
-        if (state.didHalfPush) {
-          nextStep();
-        }
-        break;
-      case 6:
-        if (state.didSmartSplit) {
-          nextStep();
-        }
-        break;
-      case 7:
-        if (state.didJump) {
-          nextStep();
-        }
-        break;
-      case STEP_BUILD_CITY:
-        if (countPlayerTerrain('city') > 0) {
-          nextStep();
-        }
-        break;
-      case STEP_UPGRADE_CROWN:
-        if (countPlayerTerrain('crown') >= 2) {
-          nextStep();
-        }
-        break;
-      case STEP_ENEMY_CITY:
-        if (isOwned(POS.enemyCity)) {
-          nextStep();
-        }
-        break;
-      case STEP_ENEMY_CROWN:
-        if (state.enemyDefeated || isOwned(POS.enemyCrown)) {
-          nextStep();
-        }
-        break;
-      default:
-        break;
-    }
-  }
-
-  function enterStep(index) {
-    if (index < 0) {
-      index = 0;
-    }
-    if (index >= STEP_LIST.length) {
-      index = STEP_LIST.length - 1;
-    }
-    state.currentStep = index;
-    state.failedTarget = null;
-
-    if (index === 0) {
-      setPaused(true, '教学暂停：请先拖动地图。');
-      state.running = false;
-    } else if (index === 1) {
-      setPaused(true, '教学暂停：请继续滚轮放大地图。');
-      state.running = false;
-    } else if (index === 2) {
-      if (!state.running) {
-        startGame();
-      }
-    } else if (index === STEP_DEMO) {
-      startConnectivityDemo();
-    } else if (index === STEP_LIST.length - 1) {
-      setPaused(true, '教程结束。');
-      state.running = false;
-      state.queue = [];
-    }
-
-    renderAll();
-    if (index === STEP_ENEMY_CITY) {
-      centerOnCell(POS.enemyCity[0], POS.enemyCity[1]);
-    }
-    if (index === STEP_ENEMY_CROWN) {
-      centerOnCell(POS.enemyCrown[0], POS.enemyCrown[1]);
-    }
-    window.setTimeout(evaluateStepProgress, 0);
-  }
-
-  function nextStep() {
-    const next = Math.min(STEP_LIST.length - 1, state.currentStep + 1);
-    if (next === state.currentStep) {
-      return;
-    }
-    enterStep(next);
-  }
-
-  // 推兵入队：Shift = 智能分兵；Z 待发时半兵；否则全兵。Shift 优先且不消耗 Z 待发状态。
-  function tryQueueAttackTo(x, y, shift) {
-    if (!state.running || !canIssueFromSelectedTo(x, y)) {
-      return false;
-    }
-    const mode = shift ? 0 : state.halfPending ? 1 : 2;
-    addQueueCommand({
-      kind: 'm',
-      fromX: state.selected.x,
-      fromY: state.selected.y,
-      toX: x,
-      toY: y,
-      mode: mode,
-    });
-    if (mode === 0) {
-      state.didSmartSplit = true;
-    }
-    if (mode === 1) {
-      state.didHalfPush = true;
-    }
-    if (!shift) {
-      state.halfPending = false;
-    }
-    state.selected = { x: x, y: y };
-    renderAll();
-    evaluateStepProgress();
-    return true;
-  }
-
-  // 建造入队只校验地形（山脉/沼泽禁止）；归属、兵力、连通在执行时才校验。
-  function enqueueBuild(op) {
-    if (!state.running || state.selected.x < 0 || state.selected.y < 0) {
-      return;
-    }
-    const sx = state.selected.x;
-    const sy = state.selected.y;
-    if (state.demo.active && isDemoCell(sx, sy)) {
-      return;
-    }
-    const tile = tileAt(sx, sy);
-    if (!tile || tile.terrain === 'mountain' || tile.terrain === 'swamp') {
-      return;
-    }
-    if (op === 'b') {
-      // X 建指挥所：普通地块（已有建筑则无效）
-      if (tile.terrain !== 'plain') {
-        return;
-      }
-      addQueueCommand({ kind: 'b', x: sx, y: sy });
-    } else {
-      // C：己方指挥所直接升级主城；其余可建地块连续入队「建 + 升」两步
-      if (tile.terrain === 'crown') {
-        return;
-      }
-      if (tile.terrain === 'city' && tile.owner === PLAYER_ID) {
-        addQueueCommand({ kind: 'c', x: sx, y: sy });
-      } else {
-        addQueueCommand({ kind: 'b', x: sx, y: sy });
-        addQueueCommand({ kind: 'c', x: sx, y: sy });
-      }
-    }
-    renderAll();
-    evaluateStepProgress();
-  }
-
-  // 目标格当前是否完整显示在视野内（用于空格跳转：可见则不拖动镜头）。
-  function isCellOnScreen(x, y) {
-    const td = dom.map.querySelector('td[data-x="' + x + '"][data-y="' + y + '"]');
-    if (!td) {
-      return false;
-    }
-    const rect = td.getBoundingClientRect();
-    return (
-      rect.left >= 0 && rect.right <= window.innerWidth && rect.top >= 0 && rect.bottom <= window.innerHeight
+  function renderLesson() {
+    const { chapter, flags } = state;
+    const complete = !state.failed && chapter.goals.every(([, goal]) => flags.has(goal));
+    get('tutorial-progress').textContent = `${state.chapterIndex + 1} / ${chapters.length}`;
+    get('tutorial-title').textContent = chapter.title;
+    const turn = frame().turn;
+    const burst = !state.multiLine && turn >= BURST_START_TURN && turn <= BURST_END_TURN;
+    get('tutorial-match-mode').textContent = state.multiLine ? '多线争锋' : burst ? '单线 · 爆发期' : '单线';
+    board.classList.toggle('burst', burst);
+    get('tutorial-description').textContent = chapter.description;
+    get('tutorial-hint').textContent = chapter.hint;
+    get('tutorial-status').textContent =
+      state.failed || (complete && chapter.goals.length ? '本关完成' : state.message);
+    get('tutorial-objectives').replaceChildren(
+      ...chapter.goals.map(([text, goal]) => {
+        const item = document.createElement('li');
+        item.classList.toggle('done', flags.has(goal));
+        item.textContent = `${flags.has(goal) ? '✓' : '○'} ${text}`;
+        return item;
+      }),
     );
-  }
-
-  function jumpToNearestCrown() {
-    if (!state.running) {
-      return;
+    action('previous').disabled = state.chapterIndex === 0;
+    action('reset').disabled = false;
+    action('next').disabled = !complete || state.chapterIndex === chapters.length - 1;
+    action('tick').disabled = state.ended || (chapter.id === 'fog' && state.history.length >= 4);
+    action('advance').hidden = chapter.id !== 'supply' && chapter.id !== 'build';
+    action('advance').textContent =
+      chapter.id === 'build' ? `推进到 Tick ${BURST_START_TURN}` : '推进到 Tick 11';
+    action('advance').disabled =
+      chapter.id === 'build' ? turn >= BURST_START_TURN : !flags.has('grace') || turn >= 11;
+    fogControls.hidden = chapter.id !== 'fog';
+    groupTools.hidden = !state.multiLine;
+    for (const name of ['extend', 'all']) action(name).disabled = !state.multiLine;
+    for (const name of ['input', 'split', 'crowns', 'build', 'upgrade', 'undo', 'clear']) {
+      action(name).disabled = chapter.id === 'fog' || state.ended;
     }
-    const refX = state.selected.x >= 0 ? state.selected.x : BOARD_ROWS / 2 - 0.5;
-    const refY = state.selected.y >= 0 ? state.selected.y : BOARD_COLS / 2 - 0.5;
-    let bestX = -1;
-    let bestY = -1;
-    let bestDist = -1;
-    for (let x = 0; x < BOARD_ROWS; x += 1) {
-      for (let y = 0; y < BOARD_COLS; y += 1) {
-        const tile = tileAt(x, y);
-        if (!tile || tile.owner !== PLAYER_ID || tile.terrain !== 'crown') {
-          continue;
-        }
-        const dist = Math.abs(x - refX) + Math.abs(y - refY);
-        if (bestDist < 0 || dist < bestDist) {
-          bestDist = dist;
-          bestX = x;
-          bestY = y;
-        }
-      }
-    }
-    if (bestX < 0) {
-      return;
-    }
-    state.selected = { x: bestX, y: bestY };
-    state.didJump = true;
-    renderAll();
-    // 目标已在视野内时只移动光标；不在视野内才把镜头居中过去。
-    if (!isCellOnScreen(bestX, bestY)) {
-      centerOnCell(bestX, bestY);
-    }
-    evaluateStepProgress();
-  }
-
-  function handleTileClick(x, y) {
-    if (!inBounds(x, y)) {
-      return;
-    }
-
-    if (!state.running) {
-      return;
-    }
-
-    if (state.demo.active && isDemoCell(x, y)) {
-      return;
-    }
-
-    if (isOwnTile(x, y) && state.visible[x][y]) {
-      state.selected = { x: x, y: y };
-    } else {
-      state.selected = { x: -1, y: -1 };
-    }
-
-    renderAll();
-    evaluateStepProgress();
-  }
-
-  function findCellFromEventTarget(target) {
-    if (!target || typeof target.closest !== 'function') {
-      return null;
-    }
-    const td = target.closest('td');
-    if (!td) {
-      return null;
-    }
-    const x = Number.parseInt(String(td.dataset.x || ''), 10);
-    const y = Number.parseInt(String(td.dataset.y || ''), 10);
-    if (!Number.isFinite(x) || !Number.isFinite(y)) {
-      return null;
-    }
-    return { x: x, y: y };
-  }
-
-  function isMapTarget(target) {
-    if (!target) {
-      return false;
-    }
-    if (target === dom.mapBack) {
-      return true;
-    }
-    if (typeof target.closest === 'function' && target.closest('#map')) {
-      return true;
-    }
-    return false;
-  }
-
-  function onPointerDown(event) {
-    if (event.button !== 0 || !isMapTarget(event.target)) {
-      return;
-    }
-    state.pointer.active = true;
-    state.pointer.pointerId = event.pointerId;
-    state.pointer.startX = event.clientX;
-    state.pointer.startY = event.clientY;
-    state.pointer.startPanX = state.panX;
-    state.pointer.startPanY = state.panY;
-    state.pointer.moved = false;
-    state.pointer.downCell = findCellFromEventTarget(event.target);
-    state.pointer.downOnBack = event.target === dom.mapBack;
-    dom.map.classList.add('dragging');
-
-    if (typeof event.target.setPointerCapture === 'function') {
-      try {
-        event.target.setPointerCapture(event.pointerId);
-      } catch {
-        // noop
-      }
+    action('split').textContent = `推兵 · ${modes[state.touchMode ?? (state.half ? 1 : 2)]}`;
+    action('input').textContent = state.touchPush ? '推兵模式' : '光标模式';
+    action('input').setAttribute('aria-pressed', state.touchPush);
+    action('extend').setAttribute('aria-pressed', state.touchExtend);
+    if (chapter.id === 'fog') {
+      historyInput.max = state.history.length - 1;
+      historyInput.value = state.historyIndex;
     }
   }
 
-  function onPointerMove(event) {
-    if (!state.pointer.active || state.pointer.pointerId !== event.pointerId) {
-      return;
-    }
-    const dx = event.clientX - state.pointer.startX;
-    const dy = event.clientY - state.pointer.startY;
-
-    if (Math.abs(dx) > CLICK_TOLERANCE || Math.abs(dy) > CLICK_TOLERANCE) {
-      state.pointer.moved = true;
-    }
-
-    state.panX = state.pointer.startPanX + dx;
-    state.panY = state.pointer.startPanY + dy;
-    applyMapTransform();
-
-    if (!state.didPan && Math.sqrt(dx * dx + dy * dy) > PAN_TRIGGER_PIXELS) {
-      state.didPan = true;
-    }
-    if (state.currentStep === 0 && state.didPan) {
-      evaluateStepProgress();
-    }
+  function render() {
+    renderBoard();
+    renderLesson();
   }
 
-  function onPointerUp(event) {
-    if (!state.pointer.active || state.pointer.pointerId !== event.pointerId) {
-      return;
-    }
-
-    const moved = state.pointer.moved;
-    const downCell = state.pointer.downCell;
-    const downOnBack = state.pointer.downOnBack;
-
-    state.pointer.active = false;
-    state.pointer.pointerId = -1;
-    state.pointer.downCell = null;
-    state.pointer.downOnBack = false;
-
-    dom.map.classList.remove('dragging');
-
-    if (!moved) {
-      if (downCell) {
-        handleTileClick(downCell.x, downCell.y);
-      } else if (downOnBack && state.running) {
-        state.selected = { x: -1, y: -1 };
-        renderAll();
-      }
-    }
-  }
-
-  function onWheel(event) {
-    if (!isMapTarget(event.target)) {
-      return;
-    }
-    event.preventDefault();
-
-    const oldZoom = state.zoom;
-    if (event.deltaY > 0) {
-      state.zoom = Math.max(MIN_ZOOM, state.zoom - 0.08);
-    } else {
-      state.zoom = Math.min(MAX_ZOOM, state.zoom + 0.08);
-    }
-
-    if (oldZoom !== state.zoom) {
-      applyMapTransform();
-      if (!state.didZoom) {
-        state.didZoom = true;
-      }
-      if (state.currentStep === 1) {
-        evaluateStepProgress();
-      }
-    }
-  }
-
-  function tryMoveByDirection(dx, dy, shift) {
-    if (state.selected.x < 0 || state.selected.y < 0) {
-      return;
-    }
-    const x = state.selected.x + dx;
-    const y = state.selected.y + dy;
-    if (!inBounds(x, y)) {
-      return;
-    }
-    if (tryQueueAttackTo(x, y, shift)) {
-      return;
-    }
-    // 命令无效（兵力不足、选中非己方格等）时光标也保持可移动，仅山脉不可移入。
-    if (state.running && isPassable(x, y)) {
-      state.selected = { x: x, y: y };
-      renderAll();
-      evaluateStepProgress();
-    }
-  }
-
-  function onKeyDown(event) {
-    const target = event.target;
-    const tag = target && target.tagName ? String(target.tagName).toLowerCase() : '';
-    if (tag === 'input' || tag === 'textarea') {
-      return;
-    }
-
-    const key = String(event.key || '').toLowerCase();
-    const shift = Boolean(event.shiftKey);
-
-    for (let i = 0; i < DIRECTIONS.length; i += 1) {
-      if (DIRECTIONS[i].key.indexOf(key) >= 0) {
-        event.preventDefault();
-        tryMoveByDirection(DIRECTIONS[i].x, DIRECTIONS[i].y, shift);
-        return;
-      }
-    }
-
-    if (key === 'q') {
-      event.preventDefault();
-      clearQueue();
-      return;
-    }
-    if (key === 'e') {
-      event.preventDefault();
-      popQueue();
-      return;
-    }
-    if (key === ' ') {
-      event.preventDefault();
-      jumpToNearestCrown();
-      return;
-    }
-    if (key === 'z') {
-      event.preventDefault();
-      if (!state.running) {
-        return;
-      }
-      state.halfPending = !state.halfPending;
-      renderAll();
-      return;
-    }
-    if (key === 'x') {
-      event.preventDefault();
-      enqueueBuild('b');
-      return;
-    }
-    if (key === 'c') {
-      event.preventDefault();
-      enqueueBuild('c');
-    }
-  }
-
-  function bindEvents() {
-    dom.homeBtn.addEventListener('click', function () {
-      location.href = '/';
-    });
-
-    dom.resetBtn.addEventListener('click', function () {
-      resetTutorial();
-    });
-
-    dom.nextBtn.addEventListener('click', function () {
-      const step = STEP_LIST[state.currentStep];
-      if (step && step.manual && (!step.waitDemo || state.demo.done)) {
-        nextStep();
-      }
-    });
-
-    dom.map.addEventListener('pointerdown', onPointerDown);
-    dom.mapBack.addEventListener('pointerdown', onPointerDown);
-    document.addEventListener('pointermove', onPointerMove);
-    document.addEventListener('pointerup', onPointerUp);
-    document.addEventListener('pointercancel', onPointerUp);
-
-    dom.map.addEventListener('wheel', onWheel, { passive: false });
-    dom.mapBack.addEventListener('wheel', onWheel, { passive: false });
-
-    document.addEventListener('keydown', onKeyDown);
-  }
-
-  function resetTutorial() {
-    state = createInitialState();
-    setupScenarioBoard();
-    refreshVisibility();
-    renderAll();
-    applyInitialCamera();
-    enterStep(0);
-  }
-
-  async function loadUser() {
+  async function enter(chapterIndex) {
+    const chapter = chapters[chapterIndex];
+    if (!chapter) return;
+    const request = ++generation;
     try {
-      const res = await fetch('/api/auth/me');
-      if (!res.ok) {
-        return false;
-      }
-      await res.json();
-      return true;
-    } catch {
-      return false;
+      const sandbox = await TutorialSandbox.create(chapter.id);
+      if (request !== generation) return;
+      state = {
+        chapter,
+        chapterIndex,
+        sandbox,
+        multiLine: Boolean(setups[chapter.id].multiLine),
+        selection: [],
+        groups: new Map(),
+        flags: new Set(),
+        half: false,
+        pan: [0, 0],
+        zoom: 1,
+        touchPush: false,
+        touchExtend: false,
+        touchMode: null,
+        gesture: null,
+        message: '',
+        settled: '',
+        ended: false,
+        failed: '',
+        history: [],
+        historyIndex: 0,
+        mode: 'normal',
+        observer: 1,
+        observedModes: new Set(['normal']),
+        remembered: false,
+        rescouted: false,
+        directChain: null,
+        leftBuilt: false,
+      };
+      get('tutorial-fog').value = 'normal';
+      get('tutorial-observer').value = '1';
+      get('tutorial-group').value = '0';
+      if (chapter.id === 'fog') archive();
+      camera();
+      render();
+    } catch (error) {
+      get('tutorial-title').textContent = '沙盘加载失败';
+      get('tutorial-status').textContent = error.message;
     }
   }
 
-  function cacheDom() {
-    dom.map = document.getElementById('map');
-    dom.mapBack = document.getElementById('map_back');
-    dom.turnCounter = document.getElementById('turn-counter');
-    dom.leaderboard = document.getElementById('game-leaderboard');
-    dom.stepProgress = document.getElementById('tutorial-step-progress');
-    dom.stepTitle = document.getElementById('tutorial-step-title');
-    dom.stepBody = document.getElementById('tutorial-step-body');
-    dom.stepHint = document.getElementById('tutorial-step-hint');
-    dom.nextBtn = document.getElementById('tutorial-next-btn');
-    dom.homeBtn = document.getElementById('room-home-btn');
-    dom.resetBtn = document.getElementById('tutorial-reset-btn');
+  function controllable(view, row, col) {
+    const index = indexOf(row, col);
+    return !view.fog?.[index] && !view.isolated[index] && ownership(at(view, row, col)) === 1;
   }
 
-  async function main() {
-    cacheDom();
-    await loadUser();
-    bindEvents();
-    resetTutorial();
-    startTickLoop();
+  function extendSelection(point, prepend = false) {
+    const previous = state.selection.filter((other) => !same(point, other));
+    state.selection = prepend ? [point, ...previous] : [...previous, point];
+    if (state.selection.length > 1) state.flags.add('extend');
   }
 
-  main();
+  function select(point, extend) {
+    if (state.chapter.id === 'fog' || state.ended) return;
+    if (!point) {
+      state.selection = [];
+      state.half = false;
+    } else if (extend && state.multiLine) {
+      if (!state.selection.some((other) => same(point, other))) extendSelection(point);
+    } else {
+      state.selection = ownership(at(frame(), ...point)) === 1 ? [point] : [];
+    }
+    render();
+  }
+
+  function moveCursor(direction, extend) {
+    const origin = state.selection[0];
+    if (!origin) return;
+    const [rowDelta, colDelta] = directions[direction];
+    const point = [origin[0] + rowDelta, origin[1] + colDelta];
+    if (!inBounds(...point)) return;
+    if (same(origin, [3, 1]) && same(point, [2, 1])) state.flags.add('cursor');
+    if (extend && state.multiLine) extendSelection(point, true);
+    else state.selection = [point];
+    render();
+  }
+
+  function push(direction, smart = false, touch = false) {
+    const view = frame();
+    const [rowDelta, colDelta] = directions[direction];
+    const pending = state.sandbox.queue();
+    const multiple = state.multiLine && state.selection.length > 1;
+    const mode = smart ? 0 : touch && state.touchMode !== null ? state.touchMode : state.half ? 1 : 2;
+    let queued = false;
+    const positions = [];
+    for (const [row, col] of multiple ? state.selection : state.selection.slice(0, 1)) {
+      const target = [row + rowDelta, col + colDelta];
+      const blocked = !inBounds(...target) || at(view, ...target) === 201;
+      const chained = multiple
+        ? pending.some((op) => op.kind === 'm' && op.dx === row && op.dy === col)
+        : pending.length > 0;
+      if (
+        !blocked &&
+        at(view, row, col) !== 201 &&
+        (chained || (controllable(view, row, col) && view.army_cnt[indexOf(row, col)] > 1))
+      ) {
+        state.sandbox.enqueue(march(row, col, ...target, mode));
+        queued = true;
+      }
+      const next = blocked ? [row, col] : target;
+      if (!positions.some((point) => same(point, next))) positions.push(next);
+    }
+    if (queued && !smart) state.half = false;
+    state.selection = positions;
+    render();
+  }
+
+  function build(upgrade) {
+    if (!state.selection.length) return;
+    const [row, col] = state.selection[0];
+    const code = at(frame(), row, col);
+    if (code === 201 || code === 204 || (code >= 150 && code < 200)) return;
+    if ((!upgrade && code >= 50 && code !== 200) || (upgrade && code >= 100 && code !== 200)) return;
+    if (!upgrade || code !== 51) state.sandbox.enqueue({ kind: 'b', x: row, y: col });
+    if (upgrade) state.sandbox.enqueue({ kind: 'c', x: row, y: col });
+    if (upgrade && same([row, col], [3, 3]) && code === 1) {
+      state.directChain = state.sandbox
+        .queue()
+        .slice(-2)
+        .map((op) => op.seq);
+    }
+    render();
+  }
+
+  function editQueue(clear) {
+    const queue = state.sandbox.queue();
+    if (!queue.length) return;
+    if (!clear) {
+      const last = queue.at(-1);
+      if (last.kind === 'm' && state.selection[0] && same(state.selection[0], [last.dx, last.dy])) {
+        state.selection = [
+          [last.x, last.y],
+          ...state.selection.slice(1).filter((point) => !same(point, [last.x, last.y])),
+        ];
+      }
+    }
+    state.sandbox.editQueue(clear);
+    state.flags.add(clear ? 'clear' : 'undo');
+    render();
+  }
+
+  function selectOwn(crowns) {
+    const view = frame();
+    const points = [];
+    view.grid_type.forEach((code, index) => {
+      const row = Math.floor(index / COLS);
+      const col = index % COLS;
+      if (crowns ? code === 101 : controllable(view, row, col)) points.push([row, col]);
+    });
+    const cursor = state.selection[0];
+    if (crowns && !state.multiLine) {
+      const center = cursor ?? [(ROWS - 1) / 2, (COLS - 1) / 2];
+      const distance = ([row, col]) => Math.abs(row - center[0]) + Math.abs(col - center[1]);
+      points.sort((left, right) => distance(left) - distance(right));
+      state.selection = points.slice(0, 1);
+    } else {
+      if (!crowns && cursor) {
+        const primary = points.findIndex((point) => same(point, cursor));
+        if (primary > 0) points.unshift(...points.splice(primary, 1));
+      }
+      state.selection = points;
+    }
+    if (state.selection.length) state.flags.add(crowns ? 'crowns' : 'all');
+    render();
+  }
+
+  function useGroup(number, save) {
+    if (save && state.selection.length)
+      state.groups.set(number, state.multiLine ? [...state.selection] : state.selection.slice(0, 1));
+    if (!save && state.groups.has(number)) {
+      state.selection = [...state.groups.get(number)];
+      if (state.selection.length > 1) state.flags.add('group');
+    }
+    render();
+  }
+
+  function scriptedOrders(turn) {
+    const { id } = state.chapter;
+    if (id === 'supply' && turn === 1) state.sandbox.enqueue(march(2, 3, 3, 3), '2');
+    if (id === 'campaign' && turn === 3) state.sandbox.enqueue(march(4, 1, 3, 1), '2');
+    if (id === 'fog') {
+      if (turn === 1) state.sandbox.enqueue(march(2, 2, 3, 2), '2');
+      if (turn === 2) state.sandbox.enqueue({ kind: 'c', x: 3, y: 5 }, '2');
+      if (turn === 3) state.sandbox.enqueue(march(3, 1, 3, 2));
+    }
+  }
+
+  function tick(count = 1) {
+    if (state.ended) return;
+    for (let step = 0; step < count; step++) {
+      const before = state.sandbox.frame();
+      if (state.chapter.id === 'fog' && before.turn >= 3) break;
+      scriptedOrders(before.turn + 1);
+      const pending = state.sandbox.queue();
+      const result = state.sandbox.step();
+      const after = state.sandbox.frame();
+      const { flags } = state;
+      const front = indexOf(3, 4);
+      if (
+        state.chapter.id === 'build' &&
+        after.turn === BURST_START_TURN &&
+        before.grid_type[front] === 1 &&
+        !before.isolated[front] &&
+        after.grid_type[front] === 1 &&
+        after.army_cnt[front] === before.army_cnt[front] + 1
+      ) {
+        flags.add('burst');
+      }
+      const dropped = result.removedSeq.filter((seq) => !result.executed.some((op) => op.seq === seq));
+      state.settled = `Tick ${result.turn} · 已执行 ${result.executed.length} 条`;
+      if (result.executed.length) state.settled += ` · ${result.executed.map(queueText).join(' / ')}`;
+      if (dropped.length) state.settled += ` · 丢弃 ${dropped.map((seq) => `#${seq}`).join('、')}`;
+      if (state.chapter.id === 'fog') {
+        archive();
+        state.settled = `观察时间已推进到 Tick ${after.turn}`;
+      }
+      if (result.executed.length >= 2 && result.executed.every((op) => op.kind === 'm'))
+        flags.add('parallel');
+      for (const op of result.executed) {
+        if (
+          op.kind === 'm' &&
+          (op.mode !== 2 ||
+            (ownership(at(before, op.dx, op.dy)) === 0 && ownership(at(after, op.dx, op.dy)) === 1))
+        )
+          flags.add(`push${op.mode}`);
+        if (op.kind === 'b') {
+          flags.add('fortify');
+          if (op.x === 3 && op.y === 2) state.leftBuilt = true;
+        }
+        if (op.kind === 'c' && op.x === 3 && op.y === 2 && state.leftBuilt) flags.add('upgrade');
+        if (op.kind === 'c' && state.directChain?.[1] === op.seq) flags.add('chain');
+      }
+      if (pending.some((op) => op.kind === 'b' && op.x === 3 && op.y === 4 && dropped.includes(op.seq)))
+        flags.add('dropped');
+      if (ownership(at(after, 3, 5)) === 1 && after.isolated[indexOf(3, 4)] > 0) {
+        flags.add('sever');
+        if (result.executed.filter((op) => op.kind === 'm' && op.dx === 3 && op.dy === 5).length >= 2)
+          flags.add('cut');
+      }
+      if (ownership(at(after, 3, 3)) === 1) flags.add('expand');
+      const isolation = after.isolated[indexOf(3, 4)];
+      if (isolation === 1) flags.add('grace');
+      if (isolation === 2) flags.add('decay');
+      if (
+        flags.has('decay') &&
+        !isolation &&
+        ownership(at(after, 3, 4)) === 1 &&
+        ownership(at(after, 3, 3)) === 1
+      )
+        flags.add('reconnect');
+      if (result.gameEnd && state.chapter.id !== 'fog') {
+        state.ended = true;
+        if (ownership(at(after, 3, 9)) === 1) flags.add('victory');
+        if (state.chapter.id === 'campaign' && !state.chapter.goals.every(([, goal]) => flags.has(goal))) {
+          state.failed = flags.has('victory')
+            ? '已攻下主城，但仍有考核目标未完成。重玩后再试。'
+            : '你的最后一座主城失守。重玩可重新布置。';
+        } else if (state.chapter.id === 'free') state.message = '沙盘已终局。重玩可开启新一局。';
+        break;
+      }
+    }
+    render();
+  }
+
+  function changeMode() {
+    state.mode = get('tutorial-fog').value;
+    state.observedModes.add(state.mode);
+    if (state.observedModes.size === 3) state.flags.add('modes');
+    render();
+  }
+
+  function keydown(event) {
+    if (
+      !state ||
+      state.ended ||
+      state.chapter.id === 'fog' ||
+      event.defaultPrevented ||
+      event.isComposing ||
+      event.target.closest('input, select, textarea, [contenteditable]')
+    )
+      return;
+    const key = event.key.toLowerCase();
+    if (key === ' ' && event.target.closest('button, a, summary')) return;
+    const mac = /^mac/i.test(navigator.userAgentData?.platform || navigator.platform);
+    const primary = mac ? event.metaKey : event.ctrlKey;
+    const other = mac ? event.ctrlKey : event.metaKey;
+    const digit = /^[0-9]$/.test(key) ? key : /^Digit[0-9]$/.test(event.code) ? event.code.slice(-1) : null;
+    if (digit !== null && !event.shiftKey && !other) {
+      event.preventDefault();
+      useGroup(Number(digit) + (event.altKey ? 10 : 0), primary);
+      return;
+    }
+    if (primary && !other && !event.altKey && !event.shiftKey && key === 'a' && state.multiLine) {
+      event.preventDefault();
+      selectOwn(false);
+      return;
+    }
+    if (primary || other || event.altKey) return;
+    const cursor = key.startsWith('arrow') ? key.slice(5) : '';
+    if (Object.hasOwn(directions, cursor)) moveCursor(cursor, event.shiftKey);
+    else if (Object.hasOwn(moveKeys, key)) push(moveKeys[key], event.shiftKey);
+    else if (key === 'z') {
+      state.half = !state.half;
+      state.touchMode = null;
+      renderLesson();
+    } else if (key === ' ') selectOwn(true);
+    else if (key === 'x' || key === 'c') build(key === 'c');
+    else if (key === 'q' || key === 'e') editQueue(key === 'q');
+    else return;
+    event.preventDefault();
+  }
+
+  function dispatch(name) {
+    if (!state) return;
+    if (name === 'next' || name === 'previous' || name === 'reset') {
+      void enter(state.chapterIndex + (name === 'next' ? 1 : name === 'previous' ? -1 : 0));
+    } else if (name === 'zoom-in' || name === 'zoom-out') zoom(name === 'zoom-in' ? 0.15 : -0.15);
+    else if (name === 'center') {
+      state.pan = [0, 0];
+      state.zoom = 1;
+      camera();
+    } else if (name === 'tick') tick();
+    else if (name === 'advance') tick((state.chapter.id === 'build' ? BURST_START_TURN : 11) - frame().turn);
+    else if (name === 'input') state.touchPush = !state.touchPush;
+    else if (name === 'split') {
+      state.touchPush = true;
+      state.touchMode = ((state.touchMode ?? 2) + 1) % 3;
+    } else if (name === 'extend') state.touchExtend = !state.touchExtend;
+    else if (name === 'crowns' || name === 'all') selectOwn(name === 'crowns');
+    else if (name === 'build' || name === 'upgrade') build(name === 'upgrade');
+    else if (name === 'undo' || name === 'clear') editQueue(name === 'clear');
+    else if (name === 'save-group' || name === 'load-group')
+      useGroup(Number(get('tutorial-group').value), name === 'save-group');
+    renderLesson();
+  }
+
+  function start() {
+    if (!TutorialSandbox) {
+      get('tutorial-title').textContent = '沙盘资源加载失败，请刷新重试';
+      return;
+    }
+    document
+      .querySelectorAll('[data-action]')
+      .forEach((button) => button.addEventListener('click', () => dispatch(button.dataset.action)));
+    document.querySelectorAll('[data-cursor]').forEach((button) =>
+      button.addEventListener('click', () => {
+        if (!state || state.ended || state.chapter.id === 'fog') return;
+        if (state.touchPush) push(button.dataset.cursor, false, true);
+        else moveCursor(button.dataset.cursor, state.touchExtend);
+      }),
+    );
+    get('tutorial-fog').addEventListener('change', changeMode);
+    get('tutorial-observer').addEventListener('change', (event) => {
+      state.observer = Number(event.target.value);
+      if (state.observer === 3 && state.mode !== 'visible') state.flags.add('team');
+      render();
+    });
+    historyInput.addEventListener('input', () => {
+      state.historyIndex = Number(historyInput.value);
+      if (state.historyIndex < state.history.length - 1) state.flags.add('history');
+      render();
+    });
+    viewport.addEventListener('pointerdown', (event) => {
+      if (!state || state.gesture || event.button !== 0) return;
+      const point = event.target.closest('td')?.dataset.cell.split(',').map(Number);
+      state.gesture = {
+        id: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        pan: [...state.pan],
+        point,
+        moved: false,
+      };
+      viewport.setPointerCapture(event.pointerId);
+    });
+    viewport.addEventListener('touchstart', (event) => event.preventDefault(), { passive: false });
+    viewport.addEventListener('pointermove', (event) => {
+      const gesture = state?.gesture;
+      if (gesture?.id !== event.pointerId) return;
+      const dx = event.clientX - gesture.x;
+      const dy = event.clientY - gesture.y;
+      if (Math.hypot(dx, dy) > 6) gesture.moved = true;
+      if (!gesture.moved) return;
+      state.pan = [gesture.pan[0] + dx, gesture.pan[1] + dy];
+      camera();
+      if (Math.hypot(dx, dy) >= 18 && !state.flags.has('pan')) {
+        state.flags.add('pan');
+        renderLesson();
+      }
+    });
+    viewport.addEventListener('pointerup', (event) => {
+      const gesture = state?.gesture;
+      if (gesture?.id !== event.pointerId) return;
+      state.gesture = null;
+      if (viewport.hasPointerCapture(event.pointerId)) viewport.releasePointerCapture(event.pointerId);
+      if (!gesture.moved) select(gesture.point, event.shiftKey || state.touchExtend);
+    });
+    viewport.addEventListener('lostpointercapture', (event) => {
+      if (state?.gesture?.id === event.pointerId) state.gesture = null;
+    });
+    viewport.addEventListener(
+      'wheel',
+      (event) => {
+        if (!state || !event.deltaY) return;
+        event.preventDefault();
+        zoom(event.deltaY < 0 ? 0.12 : -0.12);
+      },
+      { passive: false },
+    );
+    document.addEventListener('keydown', keydown);
+    void enter(0);
+  }
+
+  start();
 })();

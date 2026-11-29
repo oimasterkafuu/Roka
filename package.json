@@ -1,11 +1,11 @@
 {
   "name": "roka",
-  "version": "3.12.0",
+  "version": "3.13.0",
   "description": "Roka - 实时方格领土战争",
   "main": "dist/server.js",
   "scripts": {
-    "dev": "node scripts/build-replay-worker.mjs && ROKA_STATIC_CDN=0 tsx src/server.ts",
-    "build": "node scripts/build-replay-worker.mjs && node scripts/build-pages.mjs && node scripts/intro/build-intro.mjs && tsc -p tsconfig.json",
+    "dev": "node scripts/build-replay-worker.mjs && node scripts/build-tutorial-engine.mjs && ROKA_STATIC_CDN=0 tsx src/server.ts",
+    "build": "node scripts/build-replay-worker.mjs && node scripts/build-tutorial-engine.mjs && node scripts/build-pages.mjs && node scripts/intro/build-intro.mjs && tsc -p tsconfig.json",
     "start": "node dist/server.js",
     "lint": "eslint \"src/**/*.ts\"",
     "lint:fix": "eslint \"src/**/*.ts\" --fix",
@@ -41,6 +41,7 @@
     "test:ai-difficulty-room": "node --test scripts/test-ai-difficulty-room.mjs",
     "test:multiline-v2": "node scripts/test-multiline-v2.mjs",
     "test:cursor-control-groups": "node --test scripts/test-cursor-control-groups.mjs",
+    "test:tutorial": "node --test scripts/test-tutorial-sandbox.mjs scripts/test-tutorial-ui.mjs",
     "test:rebind-sync": "node scripts/test-rebind-init-sync.mjs",
     "test:ready-counts": "node scripts/test-ready-counts.mjs",
     "test:spectator-broadcast": "node scripts/test-spectator-broadcast.mjs",

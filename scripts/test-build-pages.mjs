@@ -87,14 +87,13 @@ const pages = {
     'map-example-board',
   ],
   'tutorial.html': [
-    'game',
     'map',
-    'map_back',
-    'tutorial-top-left',
-    'room-home-btn',
-    'tutorial-reset-btn',
-    'tutorial-step-banner',
-    'tutorial-next-btn',
+    'tutorial-viewport',
+    'tutorial-objectives',
+    'tutorial-history',
+    'tutorial-tick',
+    'tutorial-pending',
+    'tutorial-settled',
   ],
   'updating.html': [],
 };
@@ -245,12 +244,12 @@ for (const name of specialPages) {
 for (const name of expectedPages.filter(
   (name) =>
     !sharedHeaderPages.includes(name) &&
-    !['replays.html', 'tutorial-text.html', 'updating.html'].includes(name),
+    !['replays.html', 'tutorial-text.html', 'tutorial.html', 'updating.html'].includes(name),
 )) {
   assert.ok(!htmlFor(name).startsWith('<!doctype html>'), `${name}: preserve quirks mode`);
 }
-for (const name of ['replays.html', 'tutorial-text.html', 'updating.html']) {
-  assert.match(htmlFor(name), /^<!doctype html>/, `${name}: preserve standards mode`);
+for (const name of ['replays.html', 'tutorial-text.html', 'tutorial.html', 'updating.html']) {
+  assert.match(htmlFor(name), /^<!doctype html>/, `${name}: use standards mode`);
 }
 
 const index = htmlFor('index.html');
@@ -290,8 +289,9 @@ assertScriptOrder('game.html', game, [
 ]);
 
 const tutorial = htmlFor('tutorial.html');
-assert.ok(tutorial.includes('class="tutorial-back-link" href="/tutorial"'));
-assertScriptOrder('tutorial.html', tutorial, ['/main/blink-clock.js?v={{V}}', '/tutorial.js?v={{V}}']);
+assert.ok(tutorial.includes('href="/tutorial"'));
+assert.ok(tutorial.includes('href="/replays"'));
+assertScriptOrder('tutorial.html', tutorial, ['/tutorial-engine.js?v={{V}}', '/tutorial.js?v={{V}}']);
 
 const tutorialText = htmlFor('tutorial-text.html');
 assert.ok(!tutorialText.includes('data-goto="/"'), 'tutorial-text: former private home control removed');

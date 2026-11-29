@@ -11,6 +11,7 @@ yarn-error.log*
 # Build output
 dist/
 static/main/replay-worker.bundle.js
+static/tutorial-engine.js
 coverage/
 *.tsbuildinfo
 
