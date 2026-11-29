@@ -1230,11 +1230,7 @@ export class GameEngine {
           if (!this.isolated[i][j]) {
             this.armyCnt[i][j] = this.armyCnt[i][j] === 1 ? 1 : Math.floor(this.armyCnt[i][j] / 2);
             if (this.armyCnt[i][j] <= 0) {
-              this.owner[i][j] = 0;
-              this.armyCnt[i][j] = 0;
-              this.isolated[i][j] = false;
-              this.isolatedAge[i][j] = 0;
-              this.isolatedReinforced[i][j] = false;
+              this.neutralizeTerritory(i, j);
               continue;
             }
           }
@@ -1370,8 +1366,10 @@ export class GameEngine {
     const wasCrown = this.gridType[dx][dy] === -2;
     const defense = this.armyCnt[dx][dy];
     this.armyCnt[x][y] -= cnt;
+    if (defender > 0) {
+      this.fogVision?.observeTerritoryLoss(dx * this.m + dy, defender, attacker);
+    }
     if (this.gridType[dx][dy] === -1 || wasCrown) {
-      this.fogVision?.observeBuildingLoss(dx * this.m + dy, defender, attacker);
       this.gridType[dx][dy] = 0;
     }
     this.owner[dx][dy] = attacker;
@@ -1414,18 +1412,23 @@ export class GameEngine {
     );
   }
 
+  private neutralizeTerritory(row: number, col: number): void {
+    this.fogVision?.observeTerritoryLoss(row * this.m + col, this.owner[row][col], null);
+    this.owner[row][col] = 0;
+    this.armyCnt[row][col] = 0;
+    this.isolated[row][col] = false;
+    this.isolatedAge[row][col] = 0;
+    this.isolatedReinforced[row][col] = false;
+  }
+
   private applyIsolatedDecay(x: number, y: number): void {
     const current = this.armyCnt[x][y];
     const decay = Math.max(1, Math.ceil(current * ISOLATED_DECAY_RATIO));
     if (current - decay <= 0) {
-      this.owner[x][y] = 0;
-      this.armyCnt[x][y] = 0;
+      this.neutralizeTerritory(x, y);
       if (this.gridType[x][y] === -1 || this.gridType[x][y] === -2) {
         this.gridType[x][y] = 0;
       }
-      this.isolated[x][y] = false;
-      this.isolatedAge[x][y] = 0;
-      this.isolatedReinforced[x][y] = false;
       return;
     }
     this.armyCnt[x][y] = current - decay;
@@ -1523,11 +1526,7 @@ export class GameEngine {
           this.isolatedAge[i][j] = 1;
           this.armyCnt[i][j] = this.armyCnt[i][j] === 1 ? 1 : Math.floor(this.armyCnt[i][j] / 2);
           if (this.armyCnt[i][j] <= 0) {
-            this.owner[i][j] = 0;
-            this.armyCnt[i][j] = 0;
-            this.isolated[i][j] = false;
-            this.isolatedAge[i][j] = 0;
-            this.isolatedReinforced[i][j] = false;
+            this.neutralizeTerritory(i, j);
           }
           continue;
         }
