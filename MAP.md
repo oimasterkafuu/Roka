@@ -70,7 +70,8 @@ src/game-engine.ts ── 对局核心（Tick 循环、战斗、连通、投降�
 │   ├── notify.js           # 浏览器通知共享模块（首页与对局页共用）
 │   ├── username.js         # 统一用户名组件：rating 颜色 + 点击跳主页 + 颜色全局缓存
 │   ├── mention-autocomplete.js  # @提及输入补全（data-mention 输入框，候选下拉）
-│   ├── sw-register.js      # SW 注册（首页/对局页加载，注册 URL 带 ?v={{V}}）+ sw.js 部署更新兜底 SW + updating.html 更新提示页
+│   ├── sw-register.js      # SW 注册（首页/对局页加载，注册 URL 带 ?v={{V}}）+ sw.js 部署更新兜底 SW
+│   ├── sw-fallback.json    # GitHub CDN 固定提交的导航兜底配置，updating.html 为最终兜底页
 │   ├── profile.html|.js    # 个人主页（含推广大使徽章与邀请分享）
 │   ├── ambassadors.html|.js # 独立推广大使感谢墙与转化聚合
 │   ├── admin.html|.js      # 后台管理页（用户列表/封禁/权限分配）
@@ -368,9 +369,9 @@ _一句话：@提及候选下拉与键盘插入。_
 `notifyEvent(tag, title, body)`：仅在标签页后台（不可见或无焦点）且权限已授予时弹 Notification；去重两道保险——localStorage 时间戳互斥（5 秒窗口内同 tag 只有一个标签页弹）+ Notification `tag` 参数浏览器自动替换。`maybePromptNotificationPermission()`：`permission === 'default'` 时弹解释窗（复用 `.alert` 样式，说明进房/开局/上线/建房四类触发时机），由「开启通知」按钮手势调 `requestPermission()`；`denied` 永不打扰，解释窗每个浏览器最多弹一次（localStorage 持久化）。
 _一句话：Notification 权限引导 + 后台去重弹通知。_
 
-**static/sw-register.js + sw.js + updating.html** — 部署更新兜底 Service Worker 三件套。
-`sw-register.js` 由 index.html 与 game.html 加载，`load` 后注册 `/sw.js`（失败静默）；`sw.js` 安装时预缓存 `/updating.html`（公开路径，无需登录），仅拦截页面导航请求（`mode==='navigate'`）：网络失败或响应 ≥500（反代在进程退出时返回 502/503）时以缓存的更新页兜底，其余请求直通网络不缓存；`updating.html` 为自包含「正在更新」提示页，每 3 秒轮询 `/`，服务恢复后 `location.reload()` 回原页面（地址栏保持原 URL，SW 会把导航交回真实页面）。
-_一句话：服务器重启期间 SW 接管导航显示「正在更新」页并自动恢复。_
+**static/sw-register.js + sw.js + sw-fallback.json + updating.html** — 部署更新兜底 Service Worker。
+`sw-register.js` 由 index.html 与 game.html 加载，`load` 后注册 `/sw.js`。`src/server/static-assets.ts` 生成同源包装脚本，分别按文件提交固定 Worker 和配置的 CDN URL。`sw.js` 安装时只预缓存 `/updating.html`。同源 GET 导航遇到网络错误或 HTTP 5xx 时读取配置，验证后最多重定向一次，其他请求直通网络。配置也由静态文件服务公开提供。未能重定向时显示缓存更新页，每 3 秒轮询 `/` 并在服务恢复后刷新。
+`scripts/test-sw-fallback.mjs` 用模拟网络验证 Worker，`scripts/test-static-cdn.mjs` 和 `scripts/test-per-file-cdn.mjs` 验证静态服务与配置提交固定。
 
 ### 样式表（static/styles/，main.css 只做 @import 聚合）
 
@@ -492,7 +493,7 @@ _一句话：服务器重启期间 SW 接管导航显示「正在更新」页并
 | 改地图生成                       | `src/map/`（公共件在 map-core.ts；尺寸比例在 map-size.ts）                                                                                                                                                                                               |
 | 改对局页渲染                     | `static/main/render-update.js`（帧合并）、`static/styles/map.css`（视觉）                                                                                                                                                                                |
 | 改首页 feed/公告样式             | `static/styles/home.css` + `static/styles/profile.css`（双改）                                                                                                                                                                                           |
-| 部署/自动更新                    | `src/server/webhook-updater.ts`（排队状态机/宽限清算/dry-run）+ `src/server/lobby-service.ts`（updateQueued/清算入口）+ `src/game-engine.ts`（forceFinish）+ `static/sw.js`/`updating.html`（SW 更新页）+ `.github/workflows/bump-version-and-merge.yml` |
+| 部署/自动更新                    | `src/server/webhook-updater.ts`（排队状态机/宽限清算/dry-run）+ `src/server/lobby-service.ts`（updateQueued/清算入口）+ `src/game-engine.ts`（forceFinish）+ `static/sw.js`/`sw-fallback.json`/`updating.html`（导航兜底）+ `.github/workflows/bump-version-and-merge.yml` |
 
 - **scripts/test-ready-counts.mjs** — `pnpm run test:ready-counts`（纳入 `pnpm test`）：真实 LobbyService 分组门槛、偶数组、观战排除、room_update/房间列表计数、执行等待房渲染分支检查双计数与精确按钮文字、三档房主稳定排序。
 

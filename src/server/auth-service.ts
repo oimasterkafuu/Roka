@@ -53,6 +53,9 @@ class AuthService {
     ) {
       return normalizedMethod === 'GET';
     }
+    if (normalizedPathname === '/sw-fallback.json') {
+      return normalizedMethod === 'GET' || normalizedMethod === 'HEAD';
+    }
     if (
       normalizedPathname === '/api/auth/login' ||
       normalizedPathname === '/api/auth/register' ||
