@@ -66,7 +66,7 @@ function render() {
     }
   }
   // 遍历唯一大队列绘制待发箭头。
-  for (var i = 0; i < route.length; i++) {
+  for (var i = 0; !is_replay && i < route.length; i++) {
     var queued = route[i];
     if (queued.build) {
       // 同一格可能同时排有“建指挥所 + 升级主城”两步，角标需要累积
@@ -85,7 +85,7 @@ function render() {
     !fog[selx][sely] &&
     displayGrid[selx][sely] < 200 &&
     displayGrid[selx][sely] % 50 == player;
-  var canAttackFromSelected = selx >= 0 && sely >= 0 && (ownSelected || anyRouteQueued());
+  var canAttackFromSelected = selx >= 0 && sely >= 0 && (ownSelected || (!is_replay && anyRouteQueued()));
   const secondarySelection = new Set(extra_selected_cells.map(([row, col]) => row * m + col));
   const showControlGroups = !is_replay && player > 0;
   for (var i = 0; i < n; i++) {
@@ -166,12 +166,13 @@ function render() {
       if (groupLabel !== undefined && txt && scale <= 2) {
         txt = '<div class="control-group-army">' + txt + '</div>';
       }
+      if (fogState) txt = '';
       for (var d = 0; d < 4; d++)
-        if (!fogState && have_route[d][i][j]) {
+        if (fogState !== 2 && have_route[d][i][j]) {
           if (scale > 1) txt += '<div class="' + dire_class[d] + '">' + dire_char[d] + '</div>';
           else txt += '<div class="' + dire_class[d] + '"><div class="txt">' + dire_char[d] + '</div></div>';
         }
-      if (!fogState && have_build[i][j]) {
+      if (fogState !== 2 && have_build[i][j]) {
         var hasB = have_build[i][j].indexOf('b') >= 0;
         var hasC = have_build[i][j].indexOf('c') >= 0;
         if (hasB) txt += '<div class="build-badge build-b' + (hasC ? ' with-c' : '') + '"></div>';
@@ -181,7 +182,6 @@ function render() {
         cls += ' has-control-group';
         txt += '<span class="control-group-label" title="' + groupLabel + '">' + groupLabel + '</span>';
       }
-      if (fogState === 2 || fogMemory) txt = '';
       // 格子元素走 init_map 构建的缓存表（issue #87）：避免每帧每格两次
       // id 选择器查找；cell_html 影子表避免每帧 innerHTML 序列化读取。
       var cell = cell_elems[i][j];
@@ -194,6 +194,66 @@ function render() {
       }
     }
   }
+}
+
+function acknowledgeRoute(seqs, droppedSeqs) {
+  if (!Array.isArray(seqs) || !seqs.length || !route.length || is_replay) return;
+  const removed = new Set(seqs);
+  const dropped = new Set(Array.isArray(droppedSeqs) ? droppedSeqs : []);
+  if (
+    player > 0 &&
+    dropped.size &&
+    route.some((op) => !op.build && removed.has(op.seq) && dropped.has(op.seq))
+  ) {
+    const arrivals = new Map();
+    for (const op of route) {
+      if (op.build) continue;
+      const step = dire[op.d];
+      if (!step) continue;
+      const destination = (op.x + step.x) * m + op.y + step.y;
+      const incoming = arrivals.get(destination);
+      if (incoming) incoming.push(op);
+      else arrivals.set(destination, [op]);
+    }
+    const selected = getSelectedCells();
+    const selectedKeys = new Set(selected.map(([row, col]) => row * m + col));
+    const rollback = selected.map((cell) => {
+      const [row, col] = cell;
+      if (fog[row][col] !== 1) return cell;
+      let candidate = cell;
+      let key = row * m + col;
+      let beforeSeq = Infinity;
+      const visited = new Set();
+      while (!visited.has(key)) {
+        visited.add(key);
+        const incoming = arrivals.get(key)?.filter((op) => op.seq < beforeSeq);
+        if (!incoming?.length) return candidate;
+        if (incoming.length !== 1) return cell;
+        const [op] = incoming;
+        if (removed.has(op.seq)) {
+          if (!dropped.has(op.seq)) return candidate;
+          candidate = [op.x, op.y];
+        } else if (candidate !== cell) {
+          return candidate;
+        }
+        key = op.x * m + op.y;
+        beforeSeq = op.seq;
+      }
+      return cell;
+    });
+    const counts = new Map();
+    for (const [row, col] of rollback) {
+      const key = row * m + col;
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    setSelectedCells(
+      rollback.map((cell, index) => {
+        const key = cell[0] * m + cell[1];
+        return selectedKeys.has(key) || counts.get(key) > 1 ? selected[index] : cell;
+      }),
+    );
+  }
+  route = route.filter((op) => !removed.has(op.seq));
 }
 
 function update(data, options) {
@@ -285,12 +345,7 @@ function update(data, options) {
     }
     general_order = general_kept.concat(general_new);
   }
-  // 按 seq 摘除本地大队列。
-  var seqs = Array.isArray(data.lst_moves) ? data.lst_moves : [];
-  if (seqs.length)
-    route = route.filter(function (op) {
-      return seqs.indexOf(op.seq) < 0;
-    });
+  acknowledgeRoute(data.lst_moves, data.dropped_moves);
   render();
   lb = data.leaderboard.sort(function (a, b) {
     if (a.army != b.army) return a.army > b.army ? -1 : 1;

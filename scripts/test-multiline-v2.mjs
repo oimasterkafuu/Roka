@@ -97,6 +97,11 @@ async function tick(ctx) {
   const frame = await tick(c);
   check('失效移动被丢弃', c.e.pmove[0].length === 0 && c.e.__attacks.length === 1);
   check('失效 seq 出现在 lst_moves', frame.lst_moves.includes(1) && frame.lst_moves.includes(2));
+  check('dropped_moves 区分失效与成功操作', frame.dropped_moves?.join(',') === '1');
+  check(
+    '其他玩家不收到失效 seq',
+    c.frames.filter(({ sid }) => sid !== 'a').every(({ data }) => !data.dropped_moves),
+  );
 }
 
 {

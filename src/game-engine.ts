@@ -222,10 +222,6 @@ export class GameEngine {
   /** 本 Tick 每名玩家所有出队操作的 seq（执行或丢弃）。 */
   private readonly lstMoves: number[][];
 
-  /**
-   * 本 Tick 每名玩家被执行操作前丢弃的失效队首操作数（用于客户端精确同步队列显示）。
-   */
-
   private readonly watching: boolean[];
 
   private readonly spec: boolean[];
@@ -910,10 +906,14 @@ export class GameEngine {
       const snapshot = this.buildSnapshotFor(p, povTeam);
 
       const fullSnapshot = stat || p === -1 || this.turn % 50 === 0 || randomInt(51) === 0;
+      const removed = p === -1 ? [] : [...this.lstMoves[p]];
+      const executed = removed.length ? new Set(this.executedTurnMoves[p].map((op) => op.seq)) : null;
+      const dropped = executed ? removed.filter((seq) => !executed.has(seq)) : [];
 
       const payload: UpdatePayload = {
         ...this.snapshotFields(snapshot, fullSnapshot ? undefined : this.playerSnapshotLast[p]),
-        lst_moves: p === -1 ? [] : [...this.lstMoves[p]],
+        lst_moves: removed,
+        ...(dropped.length ? { dropped_moves: dropped } : {}),
         leaderboard,
         turn: this.turn,
         kills,
@@ -1371,6 +1371,7 @@ export class GameEngine {
     const defense = this.armyCnt[dx][dy];
     this.armyCnt[x][y] -= cnt;
     if (this.gridType[dx][dy] === -1 || wasCrown) {
+      this.fogVision?.observeBuildingLoss(dx * this.m + dy, defender, attacker);
       this.gridType[dx][dy] = 0;
     }
     this.owner[dx][dy] = attacker;
