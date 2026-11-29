@@ -46,3 +46,14 @@ function replayFogAt(history, mode, cell, turn) {
   }
   return low & 1 ? 0 : 1;
 }
+
+function replayMemoryAt(changes, turn) {
+  var low = 0;
+  var high = changes ? changes.length / 2 : 0;
+  while (low < high) {
+    var middle = (low + high) >>> 1;
+    if (changes[middle * 2] <= turn) low = middle + 1;
+    else high = middle;
+  }
+  return low ? changes[low * 2 - 1] : 0;
+}

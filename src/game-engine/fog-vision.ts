@@ -2,7 +2,7 @@ import type { FogMode, ReplayTeamVision } from '../types';
 import { FOG_BUILDING_VISION_RADIUS, FOG_VISION_RADIUS } from './constants';
 import type { BoardState, FlatMapArrays } from './map-encoding';
 
-export type VisionSnapshot = FlatMapArrays & { fog: number[] | null };
+export type VisionSnapshot = FlatMapArrays & { fog: number[] | null; fog_color?: number[] };
 
 type VisibilityInput = Pick<BoardState, 'n' | 'm' | 'gridType' | 'owner' | 'isolated'>;
 
@@ -46,6 +46,7 @@ export class FogVision {
   private readonly visible = new Map<number, Uint8Array>();
   private readonly exploration = new Map<number, Uint32Array>();
   private readonly buildingMemory = new Map<number, Uint8Array>();
+  private readonly colorMemory = new Map<number, Uint8Array>();
   private readonly snapshots = new Map<number, VisionSnapshot>();
   private readonly zeroFog: number[];
 
@@ -59,6 +60,7 @@ export class FogVision {
       if (team <= 0) continue;
       this.visible.set(team, new Uint8Array(area));
       this.buildingMemory.set(team, new Uint8Array(area));
+      this.colorMemory.set(team, new Uint8Array(area));
       if (mode === 'normal') {
         this.exploration.set(team, new Uint32Array(Math.ceil(area / 32)));
       }
@@ -69,12 +71,15 @@ export class FogVision {
     this.invalidateSnapshots();
     computeTeamVisibility(board, this.playerTeams, this.visible);
     for (const [team, visible] of this.visible) {
-      const remembered = this.buildingMemory.get(team)!;
+      const buildings = this.buildingMemory.get(team)!;
+      const colors = this.colorMemory.get(team)!;
       for (let row = 0; row < board.n; row += 1) {
         for (let col = 0; col < board.m; col += 1) {
           const index = row * board.m + col;
           if (visible[index]) {
-            remembered[index] = buildingCode(board.gridType[row][col], board.owner[row][col]);
+            const owner = board.owner[row][col];
+            buildings[index] = buildingCode(board.gridType[row][col], owner);
+            colors[index] = owner;
           }
         }
       }
@@ -101,15 +106,21 @@ export class FogVision {
     if (cached) return cached;
     const explored = this.exploration.get(team);
     const remembered = this.buildingMemory.get(team)!;
+    const colors = this.colorMemory.get(team)!;
     const grid_type = full.grid_type.slice();
     const army_cnt = full.army_cnt.slice();
     const isolated = full.isolated.slice();
     const fog = new Array<number>(visible.length).fill(0);
+    const fog_color = new Array<number>(visible.length).fill(0);
     for (let index = 0; index < visible.length; index += 1) {
-      if (visible[index]) continue;
+      const terrain = grid_type[index];
+      if (visible[index]) {
+        fog_color[index] = terrain < 200 ? terrain % 50 : 0;
+        continue;
+      }
       const known = !explored || (explored[index >>> 5] & (1 << (index & 31))) !== 0;
       fog[index] = known ? 1 : 2;
-      const terrain = grid_type[index];
+      if (known) fog_color[index] = colors[index];
       if (!known) grid_type[index] = 200;
       else if (remembered[index]) grid_type[index] = remembered[index];
       else if (terrain === 204 || (terrain >= 150 && terrain < 200)) grid_type[index] = 204;
@@ -117,7 +128,7 @@ export class FogVision {
       army_cnt[index] = 0;
       isolated[index] = 0;
     }
-    const snapshot = { grid_type, army_cnt, isolated, fog };
+    const snapshot = { grid_type, army_cnt, isolated, fog, fog_color };
     this.snapshots.set(team, snapshot);
     return snapshot;
   }
@@ -131,7 +142,7 @@ export class FogVision {
     for (const [team, visible] of this.visible) {
       let history = timeline.get(team);
       if (!history) {
-        history = { omniscientFrom: null, cells: new Map(), buildings: new Map() };
+        history = { omniscientFrom: null, cells: new Map(), buildings: new Map(), colors: new Map() };
         timeline.set(team, history);
       }
       if (history.omniscientFrom !== null) continue;
@@ -139,15 +150,12 @@ export class FogVision {
         history.omniscientFrom = turn;
         continue;
       }
+      const buildings = this.buildingMemory.get(team)!;
+      const colors = this.colorMemory.get(team)!;
       for (let index = 0; index < visible.length; index += 1) {
         if (visible[index]) {
-          const code = this.buildingMemory.get(team)[index];
-          const remembered = history.buildings.get(index);
-          if ((remembered?.at(-1) ?? 0) !== code) {
-            if (remembered) remembered.push(turn, code);
-            else history.buildings.set(index, [turn, code]);
-            added += remembered ? 32 : 192;
-          }
+          added += recordMemory(history.buildings, index, turn, buildings[index]);
+          added += recordMemory(history.colors, index, turn, colors[index]);
         }
         const changes = history.cells.get(index);
         if (visible[index] === ((changes?.length ?? 0) & 1)) continue;
@@ -158,4 +166,15 @@ export class FogVision {
     }
     return added;
   }
+}
+
+function recordMemory(history: Map<number, number[]>, index: number, turn: number, value: number): number {
+  const changes = history.get(index);
+  if ((changes?.at(-1) ?? 0) === value) return 0;
+  if (changes) {
+    changes.push(turn, value);
+    return 32;
+  }
+  history.set(index, [turn, value]);
+  return 192;
 }

@@ -150,7 +150,7 @@ _一句话：每 tick 排行榜与终局名次计算。_
 `buildFullVisionArrays` 产出 `{grid_type, army_cnt, isolated}`；grid_type 编码：山 201、中立 200、沼泽 204/owner+150、指挥所 owner+50、主城 owner+100、普通格 owner；isolated：0 正常/1 宽限期/2 衰减期。前端渲染直接消费，**改动需前后端同步**。
 _一句话：棋盘状态 → 扁平协议数组编码。_
 
-**src/game-engine/fog-vision.ts** — 按队伍计算当前视野，维护正常模式探索位集和最后所见建筑记忆，生成实时过滤快照并记录回放可见性时间线。
+**src/game-engine/fog-vision.ts** — 按队伍计算当前视野，维护正常模式探索位集和最后所见建筑与领土颜色，生成带 `fog` 和 `fog_color` 的过滤快照并记录回放视野与记忆时间线。玩家和观战者用最后下发的快照作差分基线。
 _一句话：队伍视野、建筑记忆与过滤快照。_
 
 **src/game-engine/replay-helpers.ts** — 帧差分与克隆工具。
@@ -243,7 +243,7 @@ _一句话：公告单文件 JSON 存储，原子串行写。_
 
 **src/rpl.ts / src/rpl-check.ts** — 跨端的自适应操作编码、严格解码、文件和终局 CRC。协议布局见 README。
 
-**src/replay-worker.js / scripts/build-replay-worker.mjs / src/game-engine/browser-crypto.js** — esbuild 构建同源 worker，使用同步 SHA-256 种子前缀复用引擎；进度、错误和终局校验后的一块可转移棋盘数据返回主线程。
+**src/replay-worker.js / scripts/build-replay-worker.mjs / src/game-engine/browser-crypto.js** — esbuild 构建同源 worker，使用同步 SHA-256 种子前缀复用引擎；进度、错误和终局校验后的回放返回主线程，棋盘帧数组和领土颜色时间线共用可转移缓冲区。
 
 
 **src/text-render.ts** — 服务端富文本渲染，公告与动态共用唯一入口 `renderRichText`。
@@ -312,7 +312,7 @@ _一句话：共享常量：方向表、回放魔数、转义工具、进出消�
 **static/main/render-update.js** — 帧渲染器：`render()` 全量重算格子 class/内容（归属着色、selected/attackable/isolated、迷雾格 `fog` 遮罩、队列箭头（全局队列局逐条队列绘制，着色与普通对局完全一致，不区分队列）、建造角标；深灰格无地形和内容，浅灰格仅显示自然地形；兵力数字超过 4 位时经 `armyCountShrinkClass` 套 em 缩字类只缩不放大，issue #116），仅变化时写 DOM（格子元素与内容走 main.js `init_map` 构建的 `cell_elems`/`cell_html` 缓存表，随 n/m 重建，免每帧 id 选择器查找与 innerHTML 序列化读取，issue #87）；`update(data, options)` 消费 `is_diff` 差分或全量帧（含可选 fog 数组合并），`options.silent` 为静默路径——只应用局面补丁即返回，跳过视野查询/渲染/榜单/统计图等（回放跳转中间帧用，见 replay-controls.js `jumpToFrame`），按 `lst_moves` 序号数组同步本地队列，渲染排行榜/回合计数/爆发期红边（每帧把排序后的榜单写入全局 `lb`/`gameLeaderboard` 供聊天色块门闸查榜），处理 `kills[client_id]` 与 `game_end` 结算弹窗。排行榜名字列统一走 `username.js` 组件（`usernameLinkHtml`，td 保留 `.cN` 作局内配色色块背景，名字链接为 rating 颜色 + 点击跳主页，每帧 `usernameEnsureColors` 批量补色带缓存去重）；「你被 X 击败了」弹窗的击败者名同走组件。兵力/领土列宽锁定（issue #93）：`lb_lock_digits` 记录本局显示过的最大位数（封顶 6、只增不减），经 CSS 变量 `--lb-army-w`/`--lb-land-w` 给 `td.lb-army`/`td.lb-land` 下发 ch 单位 min-width（含 0.5ch 非等宽字体余量），`resetLeaderboardColumnLock` 在 init_map 时重置；回放由 replay-stats.js 预处理一次锁定到全程最大值。回放模式每帧经 `applyReplayFogView` 按 `replay_view_team` 和当前 Tick 二分查询服务端时间线；实时模式由 update 帧是否携带 `fog` 字段置 `fog_mode`，并每帧 `refreshSpectateViewTabs(data.leaderboard)` 维护观战视角 tabs。实时对局（含迷雾观战）的玩家列显示真实用户名链接与实时帧携带的 AI 标记，并用 `fogTeamGame` 判定是否显示队伍表头及每行队号（至少两名玩家同队时显示）；回放保留队伍列并显示真实用户名。组队局回放的排行榜按团队合并：每队一个整体条目显示团队总兵力/领土并按总兵力排序，队内成员按兵力排序缩进附后（成员行显示真实用户名）。每帧末尾调用 `refreshReplayStatsFrame()`（replay-stats.js）刷新统计图游标。
 _一句话：帧渲染器：update 帧合并 + 地图/榜单更新。_
 
-**static/main/replay-binary.js** — 启动观看 worker、上报进度并接收检查点、正反差分和队伍视野；按格二分查询视野及最后所见建筑。
+**static/main/replay-binary.js** — 启动观看 worker、上报进度并接收检查点、正反差分和队伍视野；按格二分查询视野及最后所见建筑与领土颜色。`render-update.js` 合并实时 `fog_color` 全量或差分，回放则从时间线读取相同的颜色，统一以灰化配色渲染记忆。
 
 **static/main/replay-cache.js** — 浏览器 IndexedDB 回放缓存：原始哈希 ID 为键，存原始 RKL1 ArrayBuffer、缓存版本、下载/最近查看时间、字节长度以及响应的 ETag/Last-Modified（缺失时以首次下载时间+长度兜底）；命中校验当前 `replay_binary_magic` 与版本，不向服务器重新验证不可变 ID。写前同事务按最近查看时间淘汰至 1 GiB / 200 条；禁用、损坏或配额不足时回退网络。
 _一句话：回放原始回放的本地 LRU 缓存。_
@@ -442,7 +442,7 @@ _一句话：Notification 权限引导 + 后台去重弹通知。_
 
 - **scripts/test-deploy-update.mjs** — `pnpm run test:deploy-update`：部署更新 UX 回归——`ROKA_DEPLOY_GRACE_MS=4000` + `ROKA_DEPLOY_DRY_RUN=1` 起临时服务：对局中触发 webhook 进入排队（queued:true + `deploy_queued` 广播 + `room_update.update_queued` + 宽限提示）、排队期就绪被拒不开局、宽限到期按当前名次清算（game_end 帧 + 回放 id + rating 生效）、dry-run 结束后解除排队可重新开局。
 
-- **scripts/test-fog.mjs** 与 **scripts/test-fog-exploration.mjs**：`pnpm run test:fog` 覆盖三态真实 Socket 房间、Bot 权限、全量/diff/观战、断联与探索、地图生成器、逐 Tick 回放以及 Chromium 1440/390。
+- **scripts/test-fog.mjs** 与 **scripts/test-fog-exploration.mjs**：`pnpm run test:fog` 覆盖三态真实 Socket 房间、Bot 权限、颜色记忆与全量/diff/观战、断联与探索、地图生成器、逐 Tick 回放以及 Chromium 1440/390 跳转渲染。
 - **scripts/benchmark-fog-exploration.mjs**：`node --expose-gc scripts/benchmark-fog-exploration.mjs` 测 8 队大型地图 2000 Tick 的运行、回放体积和 Chromium 跳转。
 
 - **scripts/test-multiline.mjs** — `pnpm run test:multiline`：单线串行（`multi_line: false`）引擎级套件（直驱 dist/game-engine.js）——同 Tick 两个不同出发点各发一条指令时每 Tick 只执行一条、第二条原地等待下 Tick；单链逐 Tick 推进节奏；失效队首被丢弃且 seq 进 `lst_moves`（丢弃 + 执行同帧汇报）；执行首条有效指令后本 Tick 不再处理后续（后续失效指令也不当场丢弃）；建造 b/c 同样每 Tick 一条；E 撤回摘除大队列队尾、Q 清空整个大队列（issue #120）；单线 `init_map` 保持旧协议（无 `multi_line` 标记，`next_seq/queue_ops` 保留）。需先 `pnpm run build`。

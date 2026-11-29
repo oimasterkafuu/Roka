@@ -14,15 +14,25 @@ self.onmessage = async ({ data }) => {
       (total, frame) => total + keys.reduce((sum, key) => sum + frame[key].length, 0),
       0,
     );
-    const packed = new Uint32Array(words);
+    let colorWords = 0;
+    for (const { colors } of replay.vision.values()) {
+      for (const changes of colors.values()) colorWords += changes.length;
+    }
+    const packed = new Uint32Array(words + colorWords);
     let offset = 0;
+    const pack = (values) => {
+      packed.set(values, offset);
+      const start = offset;
+      offset += values.length;
+      return packed.subarray(start, offset);
+    };
     for (const frame of frames)
       for (const key of keys) {
-        const values = frame[key];
-        packed.set(values, offset);
-        frame[key] = packed.subarray(offset, offset + values.length);
-        offset += values.length;
+        frame[key] = pack(frame[key]);
       }
+    for (const { colors } of replay.vision.values()) {
+      for (const [cell, changes] of colors) colors.set(cell, pack(changes));
+    }
     self.postMessage({ replay }, [packed.buffer]);
   } catch (error) {
     self.postMessage({ error: error.message });

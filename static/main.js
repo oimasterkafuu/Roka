@@ -319,6 +319,7 @@ function init_map(_n, _m, general) {
   isolated = Array(n);
   have_build = Array(n);
   fog = Array(n);
+  fog_color = is_replay ? new Uint8Array(n * m) : null;
   replay_building_memory = [];
   for (var i = 0; i < n; i++) {
     isolated[i] = Array(m);

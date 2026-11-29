@@ -8,6 +8,75 @@ import { buildFullVisionArrays } from '../dist/game-engine/map-encoding.js';
 import {encodeRpl,decodeRpl} from '../dist/rpl.js';
 
 const grid = (rows, cols, value) => Array.from({ length: rows }, () => Array(cols).fill(value));
+const context = vm.createContext({});
+vm.runInContext(readFileSync('static/main/replay-binary.js', 'utf8'), context);
+
+for (const mode of ['normal', 'explored']) {
+  const territoryBoard = {
+    n: 5,
+    m: 5,
+    gridType: grid(5, 5, 0),
+    owner: grid(5, 5, 0),
+    armyCnt: grid(5, 5, 0),
+    isolated: grid(5, 5, false),
+    isolatedAge: grid(5, 5, 0),
+  };
+  const vision = new FogVision(mode, 25, [1, 2, 3]);
+  const history = new Map();
+  const getSnapshot = (team = 1) => vision.snapshot(team, buildFullVisionArrays(territoryBoard));
+  const target = 13;
+  const neverSeen = 24;
+  const snapshots = [];
+  const check = (turn, fog, color) => {
+    vision.advance(territoryBoard);
+    vision.recordTimeline(history, turn, () => true);
+    const snapshot = getSnapshot();
+    snapshots[turn] = snapshot;
+    assert.equal(snapshot.fog[target], fog);
+    assert.equal(snapshot.fog_color[target], color);
+    assert.equal(snapshot.fog[neverSeen], mode === 'normal' ? 2 : 1);
+    assert.equal(snapshot.fog_color[neverSeen], 0);
+    if (fog) {
+      assert.equal(snapshot.grid_type[target], 200);
+      assert.equal(snapshot.army_cnt[target], 0);
+      assert.equal(snapshot.isolated[target], 0);
+    }
+  };
+  territoryBoard.owner[2][2] = 1;
+  territoryBoard.owner[2][3] = 2;
+  territoryBoard.owner[4][4] = 3;
+  territoryBoard.armyCnt[2][3] = 99;
+  territoryBoard.isolated[2][3] = true;
+  check(0, 0, 2);
+  territoryBoard.isolated[2][2] = true;
+  check(1, 1, 2);
+  territoryBoard.owner[2][3] = 3;
+  territoryBoard.gridType[2][3] = -1;
+  territoryBoard.owner[0][0] = 1;
+  check(2, 1, 2);
+  vision.invalidateSnapshots();
+  assert.equal(Object.hasOwn(getSnapshot(0), 'fog_color'), false);
+  assert.equal(getSnapshot().fog_color[target], 2);
+  territoryBoard.isolated[2][2] = false;
+  check(3, 0, 3);
+  territoryBoard.owner[2][3] = 0;
+  territoryBoard.gridType[2][3] = 0;
+  territoryBoard.armyCnt[2][3] = 0;
+  check(4, 0, 0);
+  territoryBoard.isolated[2][2] = true;
+  check(5, 1, 0);
+  const recorded = history.get(1);
+  assert.deepEqual(recorded.colors.get(target), [0, 2, 3, 3, 4, 0]);
+  assert.equal(recorded.colors.has(neverSeen), false);
+  for (const turn of [2, 0, 5, 3, 1, 4, 2]) {
+    assert.equal(context.replayFogAt(recorded, mode, target, turn), snapshots[turn].fog[target]);
+    assert.equal(
+      context.replayMemoryAt(recorded.colors.get(target), turn),
+      snapshots[turn].fog_color[target],
+    );
+  }
+}
+
 const visibilityBoard = {
   n: 7,
   m: 7,
@@ -187,6 +256,7 @@ const config = {
 };
 const keys = ['grid_type', 'army_cnt', 'isolated', 'fog'];
 const views = new Map(ids.map((id) => [id, []]));
+let playerColorDeltas = 0;
 let saved;
 const callbacks = {
   emitInitMap() {},
@@ -228,8 +298,14 @@ const engine = await GameEngine.create(config, ids, ids, 'exploration-test', {
     const current = Object.fromEntries(
       keys.map((key) => [key, frame.is_diff ? prior[key].slice() : frame[key].slice()]),
     );
+    if (Object.hasOwn(frame, 'fog_color')) {
+      if (frame.is_diff) assert.equal(frame.fog_color.length % 2, 0);
+      else assert.equal(frame.fog_color.length, engine.n * engine.m);
+      current.fog_color = frame.is_diff ? prior.fog_color.slice() : frame.fog_color.slice();
+      if (frame.is_diff && frame.fog_color.length) playerColorDeltas++;
+    }
     if (frame.is_diff) {
-      for (const key of keys) {
+      for (const key of Object.keys(current)) {
         for (let pair = 0; pair < frame[key].length; pair += 2)
           current[key][frame[key][pair]] = frame[key][pair + 1];
       }
@@ -273,6 +349,7 @@ const march = [
 ];
 const site = 15 * 19 + 18;
 const natural = 15 * 19 + 16;
+const territory = 15 * 19 + 17;
 const ally = views.get('Bea');
 await engine.sendMap(false);
 assert.equal(ally[0].fog[natural], 2);
@@ -299,6 +376,7 @@ await engine.gameTick();
 const visibleTurn = engine.turn;
 assert.equal(ally[visibleTurn].grid_type[site], 53);
 assert.equal(ally[visibleTurn].fog[site], 0);
+assert.equal(ally[visibleTurn].fog_color[territory], 3);
 engine.addMove('Carol', ...origin, 16, 18, 2);
 await engine.gameTick();
 const shallowTurn = engine.turn;
@@ -308,6 +386,9 @@ assert.equal(ally[shallowTurn].army_cnt[site], 0);
 assert.equal(ally[shallowTurn].isolated[site], 0);
 assert.equal(ally[shallowTurn].fog[natural], 2);
 assert.equal(ally[shallowTurn].grid_type[natural], 200);
+assert.equal(ally[shallowTurn].fog[territory], 1);
+assert.equal(ally[shallowTurn].grid_type[territory], 200);
+assert.equal(ally[shallowTurn].fog_color[territory], 3);
 engine.surrender('Carol');
 assert.equal(await engine.gameTick(), true);
 assert.ok(
@@ -317,9 +398,9 @@ assert.ok(
     .fog.every((state) => state === 0),
 );
 assert.ok(!Object.hasOwn(saved,'exploration'));
+assert.ok(playerColorDeltas > 0, 'player deltas carry color changes');
 const binary=Buffer.from(await encodeRpl(saved));
 const decoded=await GameEngine.buildReplayFromActions(await decodeRpl(binary));
-const context=vm.createContext({});vm.runInContext(readFileSync('static/main/replay-binary.js','utf8'),context);
 assert.equal(decoded.meta.fog_mode, 'normal');
 for (const [player, team] of config.player_teams.entries()) {
   const live = views.get(ids[player]);
@@ -332,6 +413,13 @@ for (const [player, team] of config.player_teams.entries()) {
         live[turn].fog[cell],
         `${team}/${turn}/${cell}`,
       );
+      if (live[turn].fog_color) {
+        assert.equal(
+          context.replayMemoryAt(recorded.colors.get(cell), turn),
+          live[turn].fog_color[cell],
+          `color ${team}/${turn}/${cell}`,
+        );
+      }
     }
     if (recorded.cells.has(cell)) firstSeen.push([cell, recorded.cells.get(cell)[0]]);
   }
@@ -374,15 +462,16 @@ try {
     await page.locator('#tabs-replay-view .inline-button').nth(1).click();
     const state = (turn) =>
       page.evaluate(
-        ({ turn, site, natural }) => {
+        ({ turn, site, natural, territory }) => {
           jumpToFrame(turn);
-          return [site, natural].map((index) => {
+          return [site, natural, territory].map((index) => {
             const row = Math.floor(index / m),
               col = index % m,
               cell = cell_elems[row][col];
             const style = getComputedStyle(cell);
             return {
               fog: fog[row][col],
+              memoryColor: fog_color[index],
               cls: cell.className,
               text: cell.textContent,
               image: style.backgroundImage,
@@ -391,9 +480,11 @@ try {
             };
           });
         },
-        { turn, site, natural },
+        { turn, site, natural, territory },
       );
-    const [deepSite, deepMountain] = await state(0);
+    const [deepSite, deepMountain, deepTerritory] = await state(0);
+    assert.equal(deepTerritory.memoryColor, 0);
+    assert.doesNotMatch(deepTerritory.cls, /\bc\d+\b|fog-color-memory/);
     assert.equal(deepSite.fog, 2);
     assert.match(deepSite.cls, /fog-unexplored/);
     assert.equal(deepSite.image, 'none');
@@ -402,9 +493,17 @@ try {
     assert.match(deepMountain.cls, /fog-unexplored/);
     assert.equal(deepMountain.image, 'none');
     assert.equal(deepMountain.text, '');
-    const [liveSite] = await state(visibleTurn);
+    const [liveSite, , liveTerritory] = await state(visibleTurn);
     assert.match(liveSite.cls, /c3 city/);
-    const [oldSite, oldMountain] = await state(shallowTurn);
+    const [oldSite, oldMountain, oldTerritory] = await state(shallowTurn);
+    assert.equal(oldTerritory.memoryColor, ally[shallowTurn].fog_color[territory]);
+    assert.match(oldTerritory.cls, /\bc3 fog fog-color-memory\b/);
+    assert.equal(oldTerritory.text, '');
+    assert.equal(oldTerritory.image, 'none');
+    assert.equal(oldTerritory.color, liveTerritory.color);
+    assert.notEqual(oldTerritory.filter, liveTerritory.filter);
+    assert.deepEqual((await state(0))[2], deepTerritory);
+    assert.deepEqual((await state(shallowTurn))[2], oldTerritory);
     assert.equal(oldSite.fog, 1);
     assert.match(oldSite.cls, /c3 city fog fog-memory/);
     assert.equal(oldSite.color, liveSite.color);
@@ -437,5 +536,5 @@ try {
   await browser.close();
 }
 console.log(
-  'PASS: isolated vision, all generators, team snapshots and deltas, deterministic RKL1 and Chromium seeks at 1440/390',
+  'PASS: isolated vision, all generators, territory memory, team snapshots and deltas, deterministic RKL1 and Chromium seeks at 1440/390',
 );
