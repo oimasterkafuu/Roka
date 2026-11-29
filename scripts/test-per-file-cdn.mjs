@@ -27,13 +27,18 @@ try {
   write('font.woff2', 'font');
   const first = commit();
   write('a.js', 'a2');
+  write('sw-fallback.json', '{"originPort":444}');
+  const unpinned = new StaticAssetDelivery('2.0.1', cwd, {});
+  assert(unpinned.worker('').includes('self.ROKA_SW_FALLBACK_CONFIG_URL=null;'));
   const second = commit();
   const delivery = new StaticAssetDelivery('2.0.1', cwd, {});
   assert(delivery.url('/a.js').includes('@' + second + '/'));
   assert(delivery.url('/b.js').includes('@' + first + '/'));
   const stable = delivery.url('/b.js?v=2.0.1');
   const workers = [];
+  const workerSelf = {};
   vm.runInNewContext(delivery.worker(''), {
+    self: workerSelf,
     importScripts(url) {
       workers.push(url);
       if (url.startsWith('https:')) throw new Error('offline');
@@ -41,6 +46,7 @@ try {
   });
   assert.equal(workers.at(-1), '/sw.js?source=1');
   assert(workers.slice(0, -1).every((url) => url.includes('@' + first + '/static/sw.js')));
+  assert(workerSelf.ROKA_SW_FALLBACK_CONFIG_URL.includes('@' + second + '/static/sw-fallback.json'));
 
   write('a.js', 'a3');
   commit();
@@ -50,6 +56,12 @@ try {
   assert.equal(next.url('/b.js?x=1&v=2#hash'), next.url('/b.js') + '?x=1#hash');
   for (const file of ['/main.css', '/styles/base.css', '/font.woff2', '/sw.js'])
     assert(next.url(file).includes('@' + first + '/'));
+  assert.equal(next.worker(''), delivery.worker(''));
+  write('sw-fallback.json', '{"originPort":80}');
+  const configCommit = commit();
+  const updated = new StaticAssetDelivery('2.1.0', cwd, {});
+  assert(updated.worker('').includes('@' + first + '/static/sw.js'));
+  assert(updated.worker('').includes('@' + configCommit + '/static/sw-fallback.json'));
   write('unknown.js', 'local');
   assert.equal(next.url('/unknown.js'), '/unknown.js');
   for (const unsafe of [

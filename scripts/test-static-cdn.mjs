@@ -43,7 +43,9 @@ assert.equal(delivery.url('/../package.json'), '/../package.json');
 assert.equal(delivery.url('/about'), '/about');
 assert.equal(delivery.url('/crown.png'), delivery.bases[0] + 'crown.png');
 const workerImports = [];
+const workerSelf = {};
 vm.runInNewContext(delivery.worker(''), {
+  self: workerSelf,
   importScripts(url) {
     workerImports.push(url);
     if (url.startsWith('https:')) throw new Error('offline');
@@ -51,6 +53,7 @@ vm.runInNewContext(delivery.worker(''), {
 });
 assert.equal(workerImports.at(-1), '/sw.js?source=1');
 assert(workerImports.slice(0, -1).every((url) => url.includes(`@${commit}/static/sw.js`)));
+assert.equal(workerSelf.ROKA_SW_FALLBACK_CONFIG_URL, delivery.bases[0] + 'sw-fallback.json');
 const html = delivery.html(
   '<head></head><img src="/crown.png" srcset="/city.png 1x, /mountain.png 2x"><script src="/notify.js"></script><a href="/api/version">API</a>',
 );
@@ -82,7 +85,7 @@ async function provider(fail) {
     const url = new URL(req.url, 'http://localhost');
     requests.push({ fail, path: url.pathname });
     res.setHeader('Access-Control-Allow-Origin', '*');
-    if (fail || !url.pathname.startsWith(prefix)) {
+    if ((fail && url.pathname !== prefix + 'sw-fallback.json') || !url.pathname.startsWith(prefix)) {
       res.writeHead(404).end();
       return;
     }
@@ -170,9 +173,41 @@ try {
   }
   const wrapper = await (await fetch(base + `/sw.js?v=${version}`)).text();
   assert(wrapper.includes(first + prefix + 'sw.js'));
+  const fallbackConfigUrl = first + prefix + 'sw-fallback.json';
+  assert(wrapper.includes(fallbackConfigUrl));
+  const originConfig = await fetch(base + '/sw-fallback.json', { redirect: 'manual' });
+  assert.equal(originConfig.status, 200);
+  assert.match(originConfig.headers.get('content-type'), /^application\/json/);
+  assert.equal((await fetch(base + '/sw-fallback.json', { method: 'HEAD', redirect: 'manual' })).status, 200);
+  const cdnConfig = await fetch(fallbackConfigUrl);
+  assert.equal(cdnConfig.status, 200);
+  assert.deepEqual(await originConfig.json(), await cdnConfig.json());
+  for (const [pathname, method] of [
+    ['/intro/assets/plan.json', 'GET'],
+    ['/intro/assets/plan.json', 'HEAD'],
+    ['/sw-fallback.json', 'POST'],
+  ]) {
+    const privateResponse = await fetch(base + pathname, { method, redirect: 'manual' });
+    assert.equal(privateResponse.status, 302);
+    assert.equal(privateResponse.headers.get('location'), '/login');
+  }
   const core = await (await fetch(base + '/sw.js?source=1')).text();
   assert(!core.includes('importScripts'));
   assert(core.includes("self.addEventListener('fetch'"));
+  const cdnWorkerUrl = second + prefix + 'sw.js';
+  const cdnWorker = await (await fetch(cdnWorkerUrl)).text();
+  for (const entry of [cdnWorkerUrl, '/sw.js?source=1']) {
+    const sandbox = vm.createContext({
+      URL,
+      self: { location: { href: base + '/sw.js' }, addEventListener() {} },
+      importScripts(url) {
+        if (url !== entry) throw new Error('offline');
+        vm.runInContext(entry === cdnWorkerUrl ? cdnWorker : core, sandbox);
+      },
+    });
+    vm.runInContext(wrapper, sandbox);
+    assert.equal(sandbox.FALLBACK_CONFIG_URL, fallbackConfigUrl);
+  }
   const css = await readFile('static/main.css', 'utf8');
   assert(!css.includes('{{V}}'));
   const imports = [...css.matchAll(/@import\s+(?:url\()?['"]([^'"]+)/g)];
@@ -190,7 +225,11 @@ try {
   if (process.env.ROKA_PLAYWRIGHT_MODULE) {
     const require = createRequire(import.meta.url);
     const { chromium } = require(process.env.ROKA_PLAYWRIGHT_MODULE);
-    browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] });
+    browser = await chromium.launch({
+      headless: true,
+      executablePath: process.env.CHROMIUM_PATH,
+      args: ['--no-sandbox'],
+    });
     const context = await browser.newContext();
     await context.addInitScript(() => localStorage.setItem('roka_intro_offered_v1', '1'));
     const page = await context.newPage(),
@@ -228,6 +267,20 @@ try {
     assert.deepEqual(errors, [], 'actual home/about execute without JS errors');
     assert(requests.filter((request) => !request.fail).length > 10);
     assert(requests.every((request) => request.path.startsWith(prefix)));
+
+    const targetOrigin = JSON.parse(await readFile('static/sw-fallback.json', 'utf8')).publicUrl;
+    const referrers = [];
+    await context.route(targetOrigin + '**', async (route) => {
+      referrers.push(await route.request().headerValue('referer'));
+      await route.fulfill({ contentType: 'text/html', body: '<title>Fallback destination</title>' });
+    });
+    const exited = new Promise((resolve) => child.once('exit', resolve));
+    child.kill('SIGTERM');
+    await exited;
+    await page.goto(base + '/about?token=private#private', { waitUntil: 'load' });
+    assert.equal(await page.title(), 'Fallback destination');
+    assert.equal(page.url(), targetOrigin + 'about?__roka_sw_fallback=1#');
+    assert.deepEqual(referrers, [null]);
     await context.close();
   }
   console.log(
@@ -236,7 +289,7 @@ try {
   );
 } finally {
   await browser?.close();
-  if (child && child.exitCode === null) {
+  if (child && child.exitCode === null && child.signalCode === null) {
     const exited = new Promise((resolve) => child.once('exit', resolve));
     child.kill('SIGTERM');
     const timer = setTimeout(() => child.kill('SIGKILL'), 2000);

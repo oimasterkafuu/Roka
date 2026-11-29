@@ -144,7 +144,12 @@ export class StaticAssetDelivery {
   }
 
   worker(source: string): string {
-    if (!this.enabled || this.url('/sw.js') === '/sw.js') return source;
+    if (!this.enabled) return source;
+    const configPath = '/sw-fallback.json';
+    const configUrl = this.url(configPath);
+    const pinnedConfigUrl = configUrl === configPath ? null : configUrl;
+    const config = `self.ROKA_SW_FALLBACK_CONFIG_URL=${JSON.stringify(pinnedConfigUrl)};\n`;
+    if (this.url('/sw.js') === '/sw.js') return config + source;
     const urls = this.bases.map((base) =>
       base === '/'
         ? '/sw.js?source=1'
@@ -153,7 +158,7 @@ export class StaticAssetDelivery {
     );
     // Worker registration cannot use a cross-origin script URL. This tiny origin
     // wrapper loads the implementation from the same pinned CDN commit.
-    return `/* Origin-scoped registration; implementation is commit-pinned. */\n(function(){var urls=${JSON.stringify(urls)},last;for(var i=0;i<urls.length;i++){try{importScripts(urls[i]);return;}catch(error){last=error;}}throw last;})();\n`;
+    return `/* Origin-scoped registration; implementation is commit-pinned. */\n${config}(function(){var urls=${JSON.stringify(urls)},last;for(var i=0;i<urls.length;i++){try{importScripts(urls[i]);return;}catch(error){last=error;}}throw last;})();\n`;
   }
 
   html(source: string): string {
