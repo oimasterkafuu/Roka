@@ -3,7 +3,8 @@ var WORKER_VERSION = WORKER_URL.searchParams.get('v') || 'local';
 var UPDATING_PAGE_URL = '/updating.html?v=' + encodeURIComponent(WORKER_VERSION);
 var DEPLOY_CACHE = 'roka-deploy-v1';
 var FALLBACK_MARKER = '__roka_sw_fallback';
-var { ROKA_SW_FALLBACK_CONFIG_URL: FALLBACK_CONFIG_URL = '/sw-fallback.json' } = self;
+const FALLBACK_CONFIG_URL =
+  'https://testingcf.jsdelivr.net/gh/oimasterkafuu/Roka@68d5f241d43fdb263bfb75a94bdea43fa8fec064/static/sw-fallback.json';
 var FALLBACK_CONFIG_TIMEOUT_MS = 2500;
 var FALLBACK_PUBLIC_PATHS = new Set([
   '/',
@@ -15,7 +16,6 @@ var FALLBACK_PUBLIC_PATHS = new Set([
   '/tutorial',
   '/tutorial/interactive',
 ]);
-var fallbackAttempt = 0;
 
 self.addEventListener('install', function (event) {
   event.waitUntil(
@@ -35,15 +35,12 @@ self.addEventListener('activate', function (event) {
 });
 
 async function fallbackRedirect(requestedUrl) {
-  if (!FALLBACK_CONFIG_URL) return null;
   var controller = new AbortController();
   var timeout = setTimeout(function () {
     controller.abort();
   }, FALLBACK_CONFIG_TIMEOUT_MS);
   try {
-    var configUrl = new URL(FALLBACK_CONFIG_URL, WORKER_URL);
-    configUrl.searchParams.set('_', WORKER_VERSION + '-' + Date.now() + '-' + ++fallbackAttempt);
-    var response = await fetch(configUrl.href, {
+    var response = await fetch(FALLBACK_CONFIG_URL, {
       cache: 'no-store',
       credentials: 'omit',
       redirect: 'error',
@@ -76,7 +73,7 @@ async function fallbackRedirect(requestedUrl) {
     target.searchParams.set(FALLBACK_MARKER, '1');
     target.hash = '#';
     return new Response(null, {
-      status: 302,
+      status: 301,
       headers: { Location: target.href, 'Referrer-Policy': 'no-referrer' },
     });
   } catch {

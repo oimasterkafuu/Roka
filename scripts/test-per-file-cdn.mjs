@@ -29,11 +29,12 @@ try {
   write('a.js', 'a2');
   write('sw-fallback.json', '{"originPort":444}');
   const unpinned = new StaticAssetDelivery('2.0.1', cwd, {});
-  assert(unpinned.worker('').includes('self.ROKA_SW_FALLBACK_CONFIG_URL=null;'));
+  assert.equal(unpinned.url('/sw-fallback.json'), '/sw-fallback.json');
   const second = commit();
   const delivery = new StaticAssetDelivery('2.0.1', cwd, {});
   assert(delivery.url('/a.js').includes('@' + second + '/'));
   assert(delivery.url('/b.js').includes('@' + first + '/'));
+  assert.equal(unpinned.worker(''), delivery.worker(''));
   const stable = delivery.url('/b.js?v=2.0.1');
   const workers = [];
   const workerSelf = {};
@@ -46,7 +47,7 @@ try {
   });
   assert.equal(workers.at(-1), '/sw.js?source=1');
   assert(workers.slice(0, -1).every((url) => url.includes('@' + first + '/static/sw.js')));
-  assert(workerSelf.ROKA_SW_FALLBACK_CONFIG_URL.includes('@' + second + '/static/sw-fallback.json'));
+  assert.deepEqual(workerSelf, {});
 
   write('a.js', 'a3');
   commit();
@@ -60,8 +61,8 @@ try {
   write('sw-fallback.json', '{"originPort":80}');
   const configCommit = commit();
   const updated = new StaticAssetDelivery('2.1.0', cwd, {});
-  assert(updated.worker('').includes('@' + first + '/static/sw.js'));
-  assert(updated.worker('').includes('@' + configCommit + '/static/sw-fallback.json'));
+  assert(updated.url('/sw-fallback.json').includes('@' + configCommit + '/'));
+  assert.equal(updated.worker(''), next.worker(''));
   write('unknown.js', 'local');
   assert.equal(next.url('/unknown.js'), '/unknown.js');
   for (const unsafe of [

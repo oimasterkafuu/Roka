@@ -6,9 +6,10 @@ const source = readFileSync(new URL('../static/sw.js', import.meta.url), 'utf8')
 const config = JSON.parse(readFileSync(new URL('../static/sw-fallback.json', import.meta.url), 'utf8'));
 const origin = 'https://previous.example';
 const updatingUrl = '/updating.html?v=test';
-const pinnedConfig = `https://cdn.example/gh/oimasterkafuu/Roka@${'a'.repeat(40)}/static/sw-fallback.json`;
+const pinnedConfig =
+  'https://testingcf.jsdelivr.net/gh/oimasterkafuu/Roka@68d5f241d43fdb263bfb75a94bdea43fa8fec064/static/sw-fallback.json';
 
-function runWorker(configUrl) {
+function runWorker() {
   const listeners = new Map();
   const calls = { fetch: [], match: [], precache: [] };
   const updating = new Response('Updating');
@@ -21,13 +22,14 @@ function runWorker(configUrl) {
   vm.runInNewContext(source, {
     self: {
       location: { href: `${origin}/sw.js?v=test` },
-      ROKA_SW_FALLBACK_CONFIG_URL: configUrl,
       addEventListener: (name, listener) => listeners.set(name, listener),
       skipWaiting() {},
     },
     fetch(input, options) {
       calls.fetch.push({ input, options });
-      return typeof input === 'string' ? worker.config(options) : worker.navigation(input);
+      if (input === pinnedConfig) return worker.config(options);
+      assert.equal(typeof input, 'object', 'the worker must fetch only the pinned config URL');
+      return worker.navigation(input);
     },
     caches: {
       async open() {
@@ -41,7 +43,6 @@ function runWorker(configUrl) {
     Response,
     URL,
     AbortController,
-    Date: { now: () => 1234 },
     setTimeout(callback, delay) {
       assert.equal(delay, 2500);
       deadline = callback;
@@ -82,7 +83,7 @@ assert.deepEqual(config, {
 });
 
 {
-  const { worker, calls, install, navigate } = runWorker(pinnedConfig);
+  const { worker, calls, install, navigate } = runWorker();
   await install();
   assert.deepEqual(calls.precache, [updatingUrl]);
   for (const status of [200, 302, 404, 499]) {
@@ -99,9 +100,9 @@ assert.deepEqual(config, {
 console.log('Pass-through verified for successful, 3xx, 4xx and untouched requests.');
 
 {
-  const { worker, calls, navigate } = runWorker(pinnedConfig);
+  const { worker, calls, navigate } = runWorker();
   const failure = await navigate(`${origin}/about?access_token=secret#private`);
-  assert.equal(failure.status, 302);
+  assert.equal(failure.status, 301);
   assert.equal(failure.headers.get('Location'), 'https://roka.oim.moe/about?__roka_sw_fallback=1#');
   assert.equal(failure.headers.get('Referrer-Policy'), 'no-referrer');
 
@@ -110,13 +111,13 @@ console.log('Pass-through verified for successful, 3xx, 4xx and untouched reques
   const changed = await navigate(
     'https://name:password@previous.example/private/reset-token?x=secret#private',
   );
-  assert.equal(changed.status, 302);
+  assert.equal(changed.status, 301);
   assert.equal(changed.headers.get('Location'), 'https://next.example/?__roka_sw_fallback=1#');
 
   const configRequests = calls.fetch.filter(({ options }) => options);
   assert.equal(configRequests.length, 2);
-  for (const [index, { input, options }] of configRequests.entries()) {
-    assert.equal(input, `${pinnedConfig}?_=test-1234-${index + 1}`);
+  for (const { input, options } of configRequests) {
+    assert.equal(input, pinnedConfig);
     assert.equal(options.cache, 'no-store');
     assert.equal(options.credentials, 'omit');
     assert.equal(options.redirect, 'error');
@@ -124,16 +125,23 @@ console.log('Pass-through verified for successful, 3xx, 4xx and untouched reques
     assert(options.signal instanceof AbortSignal);
   }
   assert.deepEqual(calls.match, []);
+  assert.deepEqual(calls.precache, []);
 }
-console.log('Network and 5xx redirects verified, including fresh config requests and URL sanitization.');
+console.log('HTTP 301 verified for network and 5xx failures with valid config at the exact pinned URL.');
 
 {
-  const { worker, calls, updating, expireConfig, navigate } = runWorker(pinnedConfig);
+  const { worker, calls, updating, expireConfig, navigate } = runWorker();
+  async function expectUpdating(reason) {
+    const response = await navigate();
+    assert.equal(response, updating, reason);
+    assert.equal(response.headers.get('Location'), null, reason);
+  }
   for (const invalid of [
     null,
     { ...config, enabled: false },
     { ...config, version: 2 },
     { ...config, originPort: '444' },
+    { ...config, originPort: 444.5 },
     { ...config, originPort: 0 },
     { ...config, originPort: 65536 },
     { ...config, publicUrl: '//roka.oim.moe/' },
@@ -149,49 +157,46 @@ console.log('Network and 5xx redirects verified, including fresh config requests
     { ...config, publicUrl: 'https://roka.oim.moe/#redirect' },
   ]) {
     worker.config = () => Response.json(invalid);
-    assert.equal(await navigate(), updating, JSON.stringify(invalid));
+    await expectUpdating(JSON.stringify(invalid));
   }
   worker.config = () => new Response('{');
-  assert.equal(await navigate(), updating);
+  await expectUpdating('invalid JSON');
   worker.config = () => new Response(null, { status: 503 });
-  assert.equal(await navigate(), updating);
+  await expectUpdating('non-2xx config response');
+  worker.config = ({ redirect }) => {
+    if (redirect === 'error') return Promise.reject(new TypeError('unexpected redirect'));
+    return Response.json(config);
+  };
+  await expectUpdating('CDN redirect');
   worker.config = () => Promise.reject(new Error('CDN offline'));
-  assert.equal(await navigate(), updating);
-  let timedOut = false;
-  worker.config = ({ signal }) => ({
-    ok: true,
-    json: () =>
-      new Promise((_resolve, reject) => {
-        signal.addEventListener('abort', () => {
-          timedOut = true;
-          reject(signal.reason);
+  await expectUpdating('CDN offline');
+  for (const stage of ['fetch', 'body']) {
+    let timedOut = false;
+    worker.config = ({ signal }) => {
+      const stall = () =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => {
+            timedOut = true;
+            reject(signal.reason);
+          });
+          expireConfig();
         });
-        expireConfig();
-      }),
-  });
-  assert.equal(await navigate(), updating);
-  assert(timedOut, 'timeout also aborts reading the config body');
+      return stage === 'fetch' ? stall() : { ok: true, json: stall };
+    };
+    await expectUpdating(`${stage} timeout`);
+    assert(timedOut, `timeout aborts the config ${stage}`);
+  }
   worker.config = () => Response.json(config);
   const requestsBeforeMarker = calls.fetch.length;
   assert.equal(await navigate(`${origin}/about?__roka_sw_fallback=1`), updating);
   assert.equal(calls.fetch.length, requestsBeforeMarker + 1);
   assert(calls.match.every((url) => url === updatingUrl));
+  assert.deepEqual(calls.precache, []);
   worker.cached = undefined;
-  const uncached = await navigate(`${origin}/?__roka_sw_fallback=1`);
+  worker.config = () => Promise.reject(new Error('CDN offline'));
+  const uncached = await navigate();
   assert.equal(uncached.type, 'error');
+  assert.equal(uncached.headers.get('Location'), null);
 }
-console.log('Updating page verified for invalid or unavailable config, timeouts and marked navigations.');
-
-{
-  const { calls, navigate } = runWorker(undefined);
-  assert.equal((await navigate()).status, 302);
-  assert.equal(calls.fetch[1].input, `${origin}/sw-fallback.json?_=test-1234-1`);
-}
-console.log('Same-origin config path verified when CDN delivery is disabled.');
-
-{
-  const { calls, navigate, updating } = runWorker(null);
-  assert.equal(await navigate(), updating);
-  assert.equal(calls.fetch.length, 1);
-}
-console.log('Updating page verified when CDN delivery has no pinned config.');
+console.log('No Location verified for invalid or unavailable config, CDN redirects and timeouts.');
+console.log('Updating page, one-time marker and uncached network error verified.');
