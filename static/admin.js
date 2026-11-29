@@ -12,7 +12,15 @@ var securityLoaded = false;
 var chatLoaded = false;
 var usersLoaded = false;
 var botsLoaded = false;
-var ADMIN_TABS = ['dashboard', 'users', 'security', 'chat', 'bots'];
+var ADMIN_TABS = ['dashboard', 'users', 'security', 'account-associations', 'chat', 'bots'];
+var ASSOCIATION_API = '/api/admin/account-associations';
+var ASSOCIATION_EVIDENCE_LABELS = {
+  browser: '浏览器令牌（高）',
+  session: '临时会话令牌（低）',
+  signal: '粗略信号（低）',
+};
+var associationPage = 1;
+var associationRequest = 0;
 var SECURITY_EVENT_LABELS = {
   username_rejected: '违规用户名拦截',
   username_auto_banned: '用户名自动封禁',
@@ -121,6 +129,7 @@ function showAdminTab(name, loadData) {
   if (name === 'dashboard') loadDashboard();
   if (name === 'users') loadUsers();
   if (name === 'security') loadSecurityEvents(false);
+  if (name === 'account-associations' && currentUsername) loadAccountAssociations(1);
   if (name === 'chat' && !chatLoaded) loadChatAudit(false);
   if (name === 'bots' && viewerIsSuperAdmin) {
     if (!botsLoaded) {
@@ -158,6 +167,107 @@ $('.admin-tabs').on('keydown', '.admin-tab', function (event) {
 
 window.addEventListener('hashchange', function () {
   showAdminTab(location.hash.slice(1), true);
+});
+
+function associationEvidence(evidence) {
+  return evidence
+    .map(function (item) {
+      return ASSOCIATION_EVIDENCE_LABELS[item.kind];
+    })
+    .join('、');
+}
+
+async function fetchAssociationData(url) {
+  var res = await fetch(url, { cache: 'no-store' });
+  if (!res.ok) throw new Error('Account association request failed');
+  return res.json();
+}
+
+function renderAssociationGroup(group) {
+  var $details = $('<details>').addClass('security-record association-group');
+  var $summary = $('<summary>').appendTo($details);
+  $('<strong>')
+    .text(group.accountCount + ' 个账号 · ' + group.deviceCount + ' 台设备')
+    .appendTo($summary);
+  $('<span>')
+    .addClass('security-hint')
+    .text('关联置信度：' + (group.confidence === 'high' ? '高' : '未建立高置信关联'))
+    .appendTo($summary);
+  $('<span>').addClass('association-meta security-hint').text(associationEvidence(group.evidence)).appendTo($summary);
+  $('<span>')
+    .addClass('association-meta security-hint')
+    .text('首次：' + fullTime(group.firstSeenAt) + ' · 最近：' + fullTime(group.lastSeenAt))
+    .appendTo($summary);
+
+  var $accounts = $('<ul>').appendTo($details);
+  var $status = $('<p>').attr('role', 'status').addClass('security-status').appendTo($details);
+  var $more = $('<button type="button" class="btn btn-ghost btn-sm" hidden>').appendTo($details);
+  var nextPage = 1;
+
+  async function loadAccounts() {
+    $more.prop('hidden', true);
+    $status.text('正在加载账号…');
+    try {
+      var data = await fetchAssociationData(
+        ASSOCIATION_API + '/' + encodeURIComponent(group.id) + '?page=' + nextPage,
+      );
+      data.accounts.items.forEach(function (account) {
+        var $item = $('<li>').appendTo($accounts);
+        $('<strong>').text(account.username).appendTo($item);
+        $('<span>').addClass('security-hint').text(associationEvidence(account.evidence)).appendTo($item);
+      });
+      $status.text('已显示 ' + $accounts.children().length + ' / ' + data.accounts.total + ' 个账号');
+      nextPage += 1;
+      if ($accounts.children().length < data.accounts.total && data.accounts.items.length) {
+        $more.text('加载更多账号').prop('hidden', false);
+      }
+    } catch {
+      $status.text('账号列表加载失败。');
+      $more.text('重试').prop('hidden', false);
+    }
+  }
+
+  $details.on('toggle', function () {
+    if (this.open && !$status.text()) loadAccounts();
+  });
+  $more.on('click', loadAccounts);
+  return $details;
+}
+
+async function loadAccountAssociations(page) {
+  var request = ++associationRequest;
+  var $status = $('#association-status').text('正在加载分组…');
+  var $groups = $('#association-groups').empty();
+  $('#association-prev, #association-next, #association-retry').prop('hidden', true);
+  $('#association-page').empty();
+  try {
+    var data = await fetchAssociationData(ASSOCIATION_API + '?page=' + page);
+    if (request !== associationRequest) return;
+    associationPage = data.page;
+    $status.text(data.items.length ? '共 ' + data.total + ' 个分组，按账号数排序。' : '本页暂无账号关联记录。');
+    data.items.forEach(function (group) {
+      $groups.append(renderAssociationGroup(group));
+    });
+    $('#association-page').text(data.total ? '第 ' + data.page + ' 页' : '');
+    $('#association-prev').prop('hidden', data.page <= 1);
+    $('#association-next').prop('hidden', data.page * data.pageSize >= data.total);
+  } catch {
+    if (request !== associationRequest) return;
+    $status.text('分组加载失败。');
+    $('#association-retry')
+      .prop('hidden', false)
+      .off('click')
+      .on('click', function () {
+        loadAccountAssociations(page);
+      });
+  }
+}
+
+$('#association-prev').on('click', function () {
+  loadAccountAssociations(associationPage - 1);
+});
+$('#association-next').on('click', function () {
+  loadAccountAssociations(associationPage + 1);
 });
 
 /* ---------- 顶部与仪表盘 ---------- */

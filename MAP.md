@@ -527,7 +527,14 @@ Anti-Human 迷宫决策：`bot/cutoff.cjs` 共享走廊威胁预算，`bot/front
 - `src/server/username-policy.ts`：独立小词表与 leetspeak/分隔符归一化，仅用于审查，不修改原名；正常名反例避免宽泛短词误伤。原 `username-security.ts` 已删除；注册成功后命中只写待人工复核，不封禁、不清会话，无扫描 timer。
 - `src/server/registration-security.ts`：注册成功后复用用户名策略记录待复核；同一真实 IP 滚动 24 小时成功注册第 3 个账号起拒绝并记录事件，阈值/窗口/期限集中于 `security-audit.ts`。有效永久封禁账号同 IP 新注册只记录 `possible_ban_evasion` 与关联账号，不自动封禁。
 - `src/server/security-audit.ts`：`data/security-audit.json` 0600 原子写，2000 条 / 2 MiB 上限；保存扫描结果、注册拦截和风险关联供重启后查询。管理接口 `GET /api/admin/security/dashboard`、`GET /api/admin/security/events` 均走 `requireAdmin`，全部 `/api/admin/*` 响应 no-store。
-- `scripts/test-admin-security.mjs`：策略、IP 存储/重启/上限、注册防护、扫描幂等、会话失效、管理权限/no-store 与公开 DTO 隐私；`scripts/test-admin-security-ui.mjs` 用真实 Chromium 验证默认仪表盘、超管五标签/普通管理员四标签、hash/键盘、搜索、扫描、风险跳转、旧聊天/Bot DOM、1440/390 无溢出及无 JS 基本结构。两者纳入 `pnpm test`。
+- `scripts/test-admin-security.mjs`：策略、IP 存储/重启/上限、注册防护、扫描幂等、会话失效、管理权限/no-store 与公开 DTO 隐私；`scripts/test-admin-security-ui.mjs` 用真实 Chromium 验证默认仪表盘、超管六标签/普通管理员五标签、hash/键盘、搜索、扫描、风险跳转、旧聊天/Bot DOM、1440/390 无溢出及无 JS 基本结构。两者纳入 `pnpm test`。
+
+### 账号设备关联
+
+- `views/index.pug → static/index.html` 与 `static/account-device.js`：首页认证成功后上报浏览器随机令牌摘要和可选粗略信号摘要。存储不可用时使用临时会话令牌。
+- `src/server/account-device-store.ts`：在 Roka 数据目录原子写入 `account-devices.json`，按认证会话及证据去重，使用可重建的高置信账号设备边计算分组。管理员详情按浏览器设备生成关联边。临时会话和粗略信号保留为弱证据。
+- `src/server.ts`：认证观察入口 `/api/account-device/observe`，管理员分页接口 `/api/admin/account-associations` 和 `/api/admin/account-associations/:id`。公开 DTO 不承载关联数据。
+- `views/admin.pug → static/admin.html` 与 `static/admin.js`、`static/styles/admin.css`：小号管理分页列表和可展开的账号详情。`scripts/test-account-device*.mjs` 覆盖存储、服务端权限与浏览器行为，由 `pnpm run test:account-device` 运行。
 
 ### 聊天审计与反广告（issue #134）
 

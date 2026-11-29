@@ -19,6 +19,8 @@ data/users.bin
 data/feeds.bin
 data/announcement.json
 data/security-audit.json
+data/account-devices.json
+data/account-devices.json.*.tmp
 data/server-bots.json
 data/replays/
 data/observe-*/

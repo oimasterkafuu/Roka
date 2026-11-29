@@ -37,6 +37,7 @@ import {
   MoveMode,
 } from './types';
 import { AuthRequest, AuthService, AuthUser } from './server/auth-service';
+import { AccountDeviceStore, parseAccountDeviceObservation } from './server/account-device-store';
 import { ChatModeration, CHAT_TEXT_MAX } from './server/chat-moderation';
 import { CaptchaService } from './server/captcha-service';
 import { ContributorsService, handleContributorsRequest } from './server/contributors-service';
@@ -91,6 +92,9 @@ const dataDir = process.env.ROKA_DATA_DIR
   : path.join(process.cwd(), 'data');
 const replayStore = new ReplayStore(path.join(dataDir, 'replays'));
 const userStore = new UserStore(dataDir);
+const accountDeviceStore = new AccountDeviceStore(dataDir, runtimeEnv.jwtSecret, (account) =>
+  userStore.resolveUsername(account),
+);
 const feedStore = new FeedStore(dataDir);
 const chatModeration = new ChatModeration(dataDir);
 const securityAudit = new SecurityAuditStore(dataDir);
@@ -515,6 +519,7 @@ if (runtimeEnv.createdKeys.length > 0) {
 const boot = async (listen = true): Promise<void> => {
   await replayStore.ensureReady();
   await userStore.ensureReady();
+  await accountDeviceStore.ensureReady();
   await feedStore.ensureReady();
   await chatModeration.ensureReady();
   await securityAudit.ensureReady();
@@ -583,11 +588,13 @@ const boot = async (listen = true): Promise<void> => {
       return reply.code(403).send({ error: formatBanMessage(banStatus) });
     }
     (request as AuthRequest).authUser = authUser;
-    const clientIp = resolveClientIp(request);
-    if (clientIp) {
-      void userStore
-        .recordActivityIp(authUser.username, clientIp)
-        .catch((error) => app.log.error({ err: error }, 'user IP activity write failed'));
+    if (pathname !== '/api/account-device/observe' && !pathname.startsWith('/api/admin/account-associations')) {
+      const clientIp = resolveClientIp(request);
+      if (clientIp) {
+        void userStore
+          .recordActivityIp(authUser.username, clientIp)
+          .catch((error) => app.log.error({ err: error }, 'user IP activity write failed'));
+      }
     }
     // 任何已认证请求都算一次用户活动；/api/online 自身除外（在线状态查询是被动
     // 轮询，计入会让在线状态自我维持、永不掉线）。
@@ -933,6 +940,15 @@ const boot = async (listen = true): Promise<void> => {
     });
   });
 
+  app.post('/api/account-device/observe', { bodyLimit: 512, logLevel: 'warn' }, async (request, reply) => {
+    const authUser = (request as AuthRequest).authUser;
+    if (!authUser) return reply.code(401).send({ error: '未登录或登录已失效。' });
+    const observation = parseAccountDeviceObservation(request.body);
+    if (!observation) return reply.code(400).send({ error: '设备观察数据无效。' });
+    await accountDeviceStore.observe(authUser.username, authUser.sid, observation);
+    return reply.header('Cache-Control', 'no-store').send({ ok: true });
+  });
+
   // ---------- 后台管理（仅管理员；授予/撤销管理员仅超级管理员） ----------
 
   const adminActionRateLimitPreHandler = app.rateLimit({ max: 60, timeWindow: '1 minute' });
@@ -946,6 +962,24 @@ const boot = async (listen = true): Promise<void> => {
     }
     return authUser;
   };
+
+  const associationPage = (value: unknown): number =>
+    typeof value === 'string' && /^[1-9][0-9]{0,7}$/.test(value) ? Number(value) : 1;
+
+  app.get('/api/admin/account-associations', { logLevel: 'warn' }, async (request, reply) => {
+    if (!requireAdmin(request, reply)) return;
+    const { page } = request.query as { page?: string };
+    return reply.send(accountDeviceStore.listGroups(associationPage(page)));
+  });
+
+  app.get('/api/admin/account-associations/:id', { logLevel: 'warn' }, async (request, reply) => {
+    if (!requireAdmin(request, reply)) return;
+    const { id } = request.params as { id: string };
+    const { page, edgePage } = request.query as { page?: string; edgePage?: string };
+    const group = accountDeviceStore.getGroup(id, associationPage(page), associationPage(edgePage));
+    if (!group) return reply.code(404).send({ error: '未找到该账号关联分组。' });
+    return reply.send(group);
+  });
 
   app.get('/api/admin/referrals', async (request, reply) => {
     const admin = requireAdmin(request, reply);
@@ -969,13 +1003,17 @@ const boot = async (listen = true): Promise<void> => {
     },
   );
 
-  app.get('/admin', async (request, reply) => {
+  const serveAdmin = (request: FastifyRequest, reply: FastifyReply): FastifyReply => {
     const authUser = (request as AuthRequest).authUser;
     if (!authUser || !userStore.isAdminUser(authUser.username)) {
       return reply.redirect('/');
     }
-    return serveAssetTemplate(request, reply, 'admin.html', 'text/html');
-  });
+    return reply
+      .header('Cache-Control', 'no-store')
+      .type('text/html')
+      .send(renderAssetTemplate('admin.html').body);
+  };
+  app.get('/admin', async (request, reply) => serveAdmin(request, reply));
 
   app.get('/api/admin/chat-audit', async (request, reply) => {
     if (!requireAdmin(request, reply)) return;
@@ -1725,11 +1763,11 @@ const boot = async (listen = true): Promise<void> => {
   for (const file of readdirSync(path.join(process.cwd(), 'static')).filter((name) =>
     name.endsWith('.html'),
   )) {
-    app.get('/' + file, async (request, reply) =>
-      file === 'game.html'
-        ? serveGameHtml(request, reply)
-        : serveAssetTemplate(request, reply, file, 'text/html'),
-    );
+    app.get('/' + file, async (request, reply) => {
+      if (file === 'game.html') return serveGameHtml(request, reply);
+      if (file === 'admin.html') return serveAdmin(request, reply);
+      return serveAssetTemplate(request, reply, file, 'text/html');
+    });
   }
 
   app.get('/games/:game_id', async (request, reply) => {
