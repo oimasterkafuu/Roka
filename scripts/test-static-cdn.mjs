@@ -12,6 +12,8 @@ import { StaticAssetDelivery } from '../dist/server/static-assets.js';
 const root = process.cwd();
 const commit = '0123456789abcdef0123456789abcdef01234567';
 const prefix = `/gh/oimasterkafuu/Roka@${commit}/static/`;
+const fallbackConfigUrl =
+  'https://testingcf.jsdelivr.net/gh/oimasterkafuu/Roka@68d5f241d43fdb263bfb75a94bdea43fa8fec064/static/sw-fallback.json';
 const { version } = JSON.parse(await readFile('package.json', 'utf8'));
 const artifact = path.join(root, 'static', `.cdn-build-test-${process.pid}.gz`);
 try {
@@ -28,6 +30,7 @@ try {
 }
 const disabled = new StaticAssetDelivery(version, root, { ROKA_STATIC_CDN: '0' });
 assert.equal(disabled.html('<head></head>'), '<head></head>');
+assert.equal(disabled.worker('worker'), 'worker');
 assert.throws(() => new StaticAssetDelivery(version, root, { ROKA_STATIC_COMMIT: 'main' }));
 assert.throws(
   () =>
@@ -53,7 +56,7 @@ vm.runInNewContext(delivery.worker(''), {
 });
 assert.equal(workerImports.at(-1), '/sw.js?source=1');
 assert(workerImports.slice(0, -1).every((url) => url.includes(`@${commit}/static/sw.js`)));
-assert.equal(workerSelf.ROKA_SW_FALLBACK_CONFIG_URL, delivery.bases[0] + 'sw-fallback.json');
+assert.deepEqual(workerSelf, {});
 const html = delivery.html(
   '<head></head><img src="/crown.png" srcset="/city.png 1x, /mountain.png 2x"><script src="/notify.js"></script><a href="/api/version">API</a>',
 );
@@ -85,7 +88,7 @@ async function provider(fail) {
     const url = new URL(req.url, 'http://localhost');
     requests.push({ fail, path: url.pathname });
     res.setHeader('Access-Control-Allow-Origin', '*');
-    if ((fail && url.pathname !== prefix + 'sw-fallback.json') || !url.pathname.startsWith(prefix)) {
+    if (fail || !url.pathname.startsWith(prefix)) {
       res.writeHead(404).end();
       return;
     }
@@ -173,15 +176,13 @@ try {
   }
   const wrapper = await (await fetch(base + `/sw.js?v=${version}`)).text();
   assert(wrapper.includes(first + prefix + 'sw.js'));
-  const fallbackConfigUrl = first + prefix + 'sw-fallback.json';
-  assert(wrapper.includes(fallbackConfigUrl));
+  assert(!wrapper.includes('sw-fallback.json'));
   const originConfig = await fetch(base + '/sw-fallback.json', { redirect: 'manual' });
   assert.equal(originConfig.status, 200);
   assert.match(originConfig.headers.get('content-type'), /^application\/json/);
   assert.equal((await fetch(base + '/sw-fallback.json', { method: 'HEAD', redirect: 'manual' })).status, 200);
-  const cdnConfig = await fetch(fallbackConfigUrl);
-  assert.equal(cdnConfig.status, 200);
-  assert.deepEqual(await originConfig.json(), await cdnConfig.json());
+  const fallbackConfig = await originConfig.json();
+  assert.deepEqual(fallbackConfig, JSON.parse(await readFile('static/sw-fallback.json', 'utf8')));
   for (const [pathname, method] of [
     ['/intro/assets/plan.json', 'GET'],
     ['/intro/assets/plan.json', 'HEAD'],
@@ -196,17 +197,18 @@ try {
   assert(core.includes("self.addEventListener('fetch'"));
   const cdnWorkerUrl = second + prefix + 'sw.js';
   const cdnWorker = await (await fetch(cdnWorkerUrl)).text();
+  assert.equal(cdnWorker, core);
   for (const entry of [cdnWorkerUrl, '/sw.js?source=1']) {
-    const sandbox = vm.createContext({
+    const workerContext = vm.createContext({
       URL,
       self: { location: { href: base + '/sw.js' }, addEventListener() {} },
       importScripts(url) {
         if (url !== entry) throw new Error('offline');
-        vm.runInContext(entry === cdnWorkerUrl ? cdnWorker : core, sandbox);
+        vm.runInContext(entry === cdnWorkerUrl ? cdnWorker : core, workerContext);
       },
     });
-    vm.runInContext(wrapper, sandbox);
-    assert.equal(sandbox.FALLBACK_CONFIG_URL, fallbackConfigUrl);
+    vm.runInContext(wrapper, workerContext);
+    assert.equal(vm.runInContext('FALLBACK_CONFIG_URL', workerContext), fallbackConfigUrl);
   }
   const css = await readFile('static/main.css', 'utf8');
   assert(!css.includes('{{V}}'));
@@ -268,7 +270,10 @@ try {
     assert(requests.filter((request) => !request.fail).length > 10);
     assert(requests.every((request) => request.path.startsWith(prefix)));
 
-    const targetOrigin = JSON.parse(await readFile('static/sw-fallback.json', 'utf8')).publicUrl;
+    await context.route(fallbackConfigUrl, (route) =>
+      route.fulfill({ json: fallbackConfig, headers: { 'Access-Control-Allow-Origin': '*' } }),
+    );
+    const targetOrigin = fallbackConfig.publicUrl;
     const referrers = [];
     await context.route(targetOrigin + '**', async (route) => {
       referrers.push(await route.request().headerValue('referer'));

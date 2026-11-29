@@ -75,9 +75,9 @@ pnpm run start
 - `ROKA_STATIC_CDN=0`：关闭静态资源 CDN，使用同源资源。
 - `GITHUB_STARGAZERS_TOKEN`：历史配置，当前 Star 服务只读本地表和接收 webhook，不使用此 token 或发起抓取。
 
-同源 GET 页面导航遇到网络错误或 HTTP 5xx 时，Service Worker 会用 2.5 秒的超时读取 `static/sw-fallback.json` 在 GitHub CDN 上的固定提交版本。关闭 CDN 时读取公开的同源 `/sw-fallback.json`。配置指向另一个无显式端口的 HTTPS 源时，浏览器会重定向一次。重定向仅保留固定公开页面的路径，丢弃原查询参数与片段，其余路径回到目标首页。配置不可用、目标与当前源相同或导航已带重定向标记时，显示缓存的更新页，待服务恢复后自动刷新。
+同源 GET 页面导航遇到网络错误或 HTTP 5xx 时，Service Worker 按 `static/sw.js` 中写死的 GitHub CDN 提交 URL 读取 `static/sw-fallback.json`，超时为 2.5 秒，且拒绝 CDN 重定向。此 URL 独立于静态资源 CDN 开关。配置验证通过后，浏览器最多执行一次 HTTP 301 重定向。重定向仅保留固定公开页面的路径，丢弃原查询参数与片段，其余路径回到目标首页。配置不可用、目标与当前源相同或导航已带重定向标记时，显示缓存的更新页，待服务恢复后自动刷新。
 
-入口或回源端口变更时，在 `static/sw-fallback.json` 一处更新 `originPort` 与 `publicUrl`。当前 `originPort` 为 `444`，仅供运维查看，`publicUrl` 为 `https://roka.oim.moe/`。配置发布后，站点提供的新 Service Worker 包装脚本会引用新提交。已安装的 Worker 在更新前继续读取其固定提交版本。
+入口或回源端口变更时，更新并发布 `static/sw-fallback.json`，再将 `static/sw.js` 中的配置 URL 指向该提交。当前 `originPort` 为 `444`，仅供运维查看，`publicUrl` 为 `https://roka.oim.moe/`。已安装的 Worker 在更新前继续读取其固定提交版本。
 
 ## GitHub Star 与支持者墙
 

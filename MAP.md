@@ -370,8 +370,8 @@ _一句话：@提及候选下拉与键盘插入。_
 _一句话：Notification 权限引导 + 后台去重弹通知。_
 
 **static/sw-register.js + sw.js + sw-fallback.json + updating.html** — 部署更新兜底 Service Worker。
-`sw-register.js` 由 index.html 与 game.html 加载，`load` 后注册 `/sw.js`。`src/server/static-assets.ts` 生成同源包装脚本，分别按文件提交固定 Worker 和配置的 CDN URL。`sw.js` 安装时只预缓存 `/updating.html`。同源 GET 导航遇到网络错误或 HTTP 5xx 时读取配置，验证后最多重定向一次，其他请求直通网络。配置也由静态文件服务公开提供。未能重定向时显示缓存更新页，每 3 秒轮询 `/` 并在服务恢复后刷新。
-`scripts/test-sw-fallback.mjs` 用模拟网络验证 Worker，`scripts/test-static-cdn.mjs` 和 `scripts/test-per-file-cdn.mjs` 验证静态服务与配置提交固定。
+`sw-register.js` 由 index.html 与 game.html 加载，`load` 后注册 `/sw.js`。`src/server/static-assets.ts` 的同源包装脚本按提交加载 Worker 实现，配置 URL 由 `sw.js` 中的固定提交常量指定。`sw.js` 安装时只预缓存 `/updating.html`。同源 GET 导航遇到网络错误或 HTTP 5xx 时读取配置，验证后最多返回一次 HTTP 301，其他请求直通网络。配置也由静态文件服务公开提供。未能重定向时显示缓存更新页，每 3 秒轮询 `/` 并在服务恢复后刷新。
+`scripts/test-sw-fallback.mjs` 用模拟网络验证 Worker，`scripts/test-static-cdn.mjs` 和 `scripts/test-per-file-cdn.mjs` 验证静态服务与 Worker 包装脚本。
 
 ### 样式表（static/styles/，main.css 只做 @import 聚合）
 
