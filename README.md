@@ -108,6 +108,8 @@ pnpm run start
 
 后台「小号管理」只展示至少两个账号的分组，展开可按页查看账号与关联边的置信度、分数和证据类型。管理员接口为 `GET /api/admin/account-associations?page=1` 和 `GET /api/admin/account-associations/:id?page=1&edgePage=1`。列表、账号和关联边各每页 20 条，消失的分组详情返回 404。响应禁止缓存且不下发摘要。公开资料和排行榜不包含关联数据。构建后运行 `pnpm run test:account-device` 验证，可用 `pnpm exec playwright install chromium` 准备浏览器。
 
+Rating 排行每组只考虑当前显示分最高的账号，同分按注册时间和用户名升序决定。代表从组内全部有效且未隔离的账号中选出，其不满足计分局数、活跃或封禁条件时，组内无账号上榜。代表随显示分和关联变化重新计算，改密隔离后按独立账号判断。首页前十与个人资料共用过滤后的名次，未上榜的个人资料显示 `-`。积分排行、对局内排行和 Rating 结算各自沿用原规则。构建后运行 `pnpm run test:leaderboard` 验证。
+
 ## 检查与测试
 
 提交前运行：

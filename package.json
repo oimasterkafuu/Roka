@@ -1,6 +1,6 @@
 {
   "name": "roka",
-  "version": "3.14.2",
+  "version": "3.15.0",
   "description": "Roka - 实时方格领土战争",
   "main": "dist/server.js",
   "scripts": {
@@ -54,7 +54,8 @@
     "test:huaxia-season": "pnpm exec tsx scripts/test-huaxia-season.mjs",
     "test:tutorial-huaxia-option": "node scripts/test-tutorial-huaxia-option.mjs",
     "test:strategy": "node scripts/test-strategy-logic.mjs",
-    "test:leaderboard": "node scripts/test-leaderboard-activity.mjs",
+    "test:leaderboard": "pnpm run test:leaderboard-activity && node --test scripts/test-account-alt-leaderboard.mjs",
+    "test:leaderboard-activity": "node scripts/test-leaderboard-activity.mjs",
     "test:rating": "node --test scripts/test-glicko2.mjs",
     "test:storage": "node scripts/test-storage.mjs",
     "test:auto-ban-policy": "pnpm exec tsx scripts/test-auto-ban-policy.mjs",

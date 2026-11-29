@@ -93,7 +93,7 @@ const dataDir = process.env.ROKA_DATA_DIR
   ? path.resolve(process.env.ROKA_DATA_DIR)
   : path.join(process.cwd(), 'data');
 const replayStore = new ReplayStore(path.join(dataDir, 'replays'));
-const userStore = new UserStore(dataDir);
+const userStore = new UserStore(dataDir, (): string[][] => accountDeviceStore.listAccountGroups());
 const accountDeviceStore = new AccountDeviceStore(dataDir, runtimeEnv.jwtSecret, (account) =>
   userStore.getAccountAssociationState(account),
 );

@@ -716,6 +716,13 @@ const migrateRatingScale = (source: UserFile): UserFile => ({
   }),
 });
 
+const compareRatingRank = (left: StoredUser, right: StoredUser): number => {
+  const ratingDiff =
+    publicRating(right.rating ?? GLICKO2.origin, right.ratingGames ?? 0) -
+    publicRating(left.rating ?? GLICKO2.origin, left.ratingGames ?? 0);
+  return ratingDiff || left.createdAt - right.createdAt || left.username.localeCompare(right.username);
+};
+
 export class UserStore {
   private readonly binaryFilePath: string;
 
@@ -736,7 +743,10 @@ export class UserStore {
 
   private readonly authMutationLocks = new Map<string, Promise<void>>();
 
-  constructor(dataDir: string) {
+  constructor(
+    dataDir: string,
+    private readonly listAccountGroups: () => readonly (readonly string[])[] = () => [],
+  ) {
     this.binaryFilePath = path.join(dataDir, 'users.bin');
     this.writer = new CoalescingFileWriter(this.binaryFilePath);
   }
@@ -1625,21 +1635,31 @@ export class UserStore {
   }
 
   private getRatingCandidates(now: number): StoredUser[] {
-    return [...this.usersByKey.values()]
+    const hidden = new Set<StoredUser>();
+    for (const group of this.listAccountGroups()) {
+      let representative: StoredUser | undefined;
+      for (const username of group) {
+        const user = this.usersByKey.get(this.normalize(username));
+        if (!user || user.accountAssociationIsolatedAt !== undefined || user === representative) continue;
+        if (!representative || compareRatingRank(user, representative) < 0) {
+          if (representative) hidden.add(representative);
+          representative = user;
+        } else {
+          hidden.add(user);
+        }
+      }
+    }
+    return Array.from(this.usersByKey.values())
       .filter(
         (user) =>
+          !hidden.has(user) &&
           (user.ratingGames ?? 0) > 0 &&
           !isBanActive(user.bannedUntil, now) &&
           isValidLastGameAt(user.lastGameAt, now) &&
           user.lastGameAt > 0 &&
           now - user.lastGameAt < LEADERBOARD_INACTIVITY_MS,
       )
-      .sort((a, b) => {
-        const ratingDiff =
-          publicRating(b.rating ?? GLICKO2.origin, b.ratingGames ?? 0) -
-          publicRating(a.rating ?? GLICKO2.origin, a.ratingGames ?? 0);
-        return ratingDiff || a.createdAt - b.createdAt || a.username.localeCompare(b.username);
-      });
+      .sort(compareRatingRank);
   }
 
   /**

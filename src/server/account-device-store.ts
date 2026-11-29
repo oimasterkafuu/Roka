@@ -282,6 +282,10 @@ export class AccountDeviceStore {
     this.devices = next;
   }
 
+  listAccountGroups(): string[][] {
+    return this.buildGroups().map(({ accounts }) => accounts.map(({ username }) => username));
+  }
+
   listGroups(page: number) {
     return pageOf(
       this.buildGroups().map((group) => group.summary),
