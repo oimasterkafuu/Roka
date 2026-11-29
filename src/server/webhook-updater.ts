@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { FastifyBaseLogger } from 'fastify';
 
@@ -117,6 +118,10 @@ class WebhookUpdater {
       await this.runCommand('git', ['reset', '--hard', 'origin/main'], 'git reset --hard origin/main');
       await this.runCommand(PNPM_BIN, ['install', '--frozen-lockfile'], 'pnpm install --frozen-lockfile');
       await this.runCommand(PNPM_BIN, ['run', 'build'], 'pnpm run build');
+      const preflightScript = 'scripts/preflight-rating-migration.mjs';
+      if (existsSync(preflightScript)) {
+        await this.runCommand(process.execPath, [preflightScript], `node ${preflightScript}`);
+      }
       this.logger.info('自动更新完成，准备重启进程。');
       shouldDequeue = false;
       this.restartProcess();

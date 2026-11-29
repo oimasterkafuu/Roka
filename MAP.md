@@ -126,7 +126,7 @@ JWT 载荷 `{sub, sid}`，`sid` 经 `userStore.isSessionValid` 校验（独立 s
 _一句话：统一 presence：touch/在线窗口/落盘节流/重启恢复。_
 
 **src/server/webhook-updater.ts** — GitHub push webhook 自动部署与「更新排队」状态机；star 事件由 server.ts 分发给 StargazerService，不进入部署流程。
-`POST /postreceive` 只接受原始 JSON 与 `x-hub-signature-256` HMAC；`isAuthorized` 对原始请求字节校验签名，push/star/ping 共用同一鉴权；**有对局进行中则进入排队状态**：`enterQueuedState` 置 `hasQueuedUpdate`、经 hooks 通知 server 广播（禁开局 + 对局横幅，见 lobby-service `setUpdateQueued`），并启动宽限计时 `UPDATE_GRACE_MS`（默认 120 秒，`ROKA_DEPLOY_GRACE_MS` 可覆盖，主要用于测试）——期间对局继续，最后一局结束（`notifyGameEnded`）立即部署，到期则经 `onGraceExpired` 让 lobby-service 按当前排行榜名次清算残余对局（`settleActiveGamesForUpdate` → 引擎 `forceFinish`），清算完成的 endGame 接力触发部署；部署失败或 `ROKA_DEPLOY_DRY_RUN=1` 演练（跳过 git/pnpm 与重启）时经 `onUpdateAborted` 解除排队状态。流水线：`git fetch/reset --hard origin/main` → `pnpm install --frozen-lockfile` → `pnpm run build` → systemd 下 `exit(0)` 靠守护重启，否则 spawn 延迟重启。
+`POST /postreceive` 只接受原始 JSON 与 `x-hub-signature-256` HMAC；`isAuthorized` 对原始请求字节校验签名，push/star/ping 共用同一鉴权；**有对局进行中则进入排队状态**：`enterQueuedState` 置 `hasQueuedUpdate`、经 hooks 通知 server 广播（禁开局 + 对局横幅，见 lobby-service `setUpdateQueued`），并启动宽限计时 `UPDATE_GRACE_MS`（默认 120 秒，`ROKA_DEPLOY_GRACE_MS` 可覆盖，主要用于测试）——期间对局继续，最后一局结束（`notifyGameEnded`）立即部署，到期则经 `onGraceExpired` 让 lobby-service 按当前排行榜名次清算残余对局（`settleActiveGamesForUpdate` → 引擎 `forceFinish`），清算完成的 endGame 接力触发部署；部署失败或 `ROKA_DEPLOY_DRY_RUN=1` 演练（跳过部署命令与重启）时经 `onUpdateAborted` 解除排队状态。流水线：`git fetch/reset --hard origin/main` → `pnpm install --frozen-lockfile` → `pnpm run build` → 存在时运行 `node scripts/preflight-rating-migration.mjs`（失败则中止）→ systemd 下 `exit(0)` 靠守护重启，否则 spawn 延迟重启。
 
 ### 对局引擎
 
