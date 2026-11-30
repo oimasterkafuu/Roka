@@ -1,13 +1,22 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { after, before, test } from 'node:test';
+import { loadAccountDeviceCrypto } from '../dist/server/account-device-crypto.js';
+import {
+  ciphertextOffset,
+  ivOffset,
+  observeUrl,
+  publicKeyUrl,
+  readBrowserDeviceEnvelope,
+} from './account-device-test-fixture.mjs';
 
 const { chromium } = createRequire(import.meta.url)(process.env.ROKA_PLAYWRIGHT_MODULE || 'playwright');
 const base = 'http://127.0.0.1:1';
 const adminApi = '/api/admin/account-associations';
-const observeUrl = '/api/account-device/observe';
 const assets = new Set([
   '/account-device.js',
   '/admin.js',
@@ -20,12 +29,17 @@ const assets = new Set([
 ]);
 const digest = /^[0-9a-f]{64}$/;
 let browser;
+let dataDir;
+let deviceCrypto;
 
 before(async () => {
+  dataDir = await mkdtemp(path.join(tmpdir(), 'roka-account-device-browser-'));
+  deviceCrypto = await loadAccountDeviceCrypto(dataDir);
   browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
 });
 after(async () => {
   await browser?.close();
+  if (dataDir) await rm(dataDir, { recursive: true, force: true });
 });
 
 async function mockPage(testContext, handler, options = {}) {
@@ -35,8 +49,14 @@ async function mockPage(testContext, handler, options = {}) {
     const url = new URL(route.request().url());
     if (url.origin !== base) return route.abort();
     if (url.pathname.startsWith('/api/')) {
-      const response = handler(url, route.request()) ?? { json: { items: [], colors: {} } };
-      return route.fulfill(response);
+      const response = handler(url, route.request());
+      if (!response && url.pathname === publicKeyUrl) {
+        return route.fulfill({
+          json: { publicKey: deviceCrypto.publicKey },
+          headers: { 'cache-control': 'no-store' },
+        });
+      }
+      return route.fulfill(response ?? { json: { items: [], colors: {} } });
     }
     const file =
       url.pathname === '/' ? '/index.html' : url.pathname === '/admin' ? '/admin.html' : url.pathname;
@@ -54,10 +74,22 @@ async function mockPage(testContext, handler, options = {}) {
   return context.newPage();
 }
 
-async function visitAndObserve(page) {
+async function decodeObservation(response, page) {
+  assert.equal(response.status(), 200);
+  const body = readBrowserDeviceEnvelope(response.request(), await page.evaluate(() => navigator.userAgent));
+  const observation = deviceCrypto.decrypt(body);
+  assert.ok(observation);
+  return { body, observation };
+}
+
+async function visitAndCapture(page) {
   const response = page.waitForResponse((item) => new URL(item.url()).pathname === observeUrl);
   await page.goto(base);
-  return (await response).request().postDataJSON();
+  return decodeObservation(await response, page);
+}
+
+async function visitAndObserve(page) {
+  return (await visitAndCapture(page)).observation;
 }
 
 test('the authenticated home page observes device details with the original digests', async (testContext) => {
@@ -70,6 +102,7 @@ test('the authenticated home page observes device details with the original dige
         requests.push('auth');
         return username ? { json: { username } } : { status: 401, json: {} };
       }
+      if (url.pathname === publicKeyUrl) requests.push('key');
       if (url.pathname === observeUrl) {
         requests.push('observe');
         return { json: { ok: true } };
@@ -106,7 +139,7 @@ test('the authenticated home page observes device details with the original dige
   assert.equal(await page.evaluate(() => localStorage.getItem('roka-account-device')), null);
 
   username = 'Alice';
-  const first = await visitAndObserve(page);
+  const { observation: first, body: firstBody } = await visitAndCapture(page);
   const expectedRender = await page.evaluate(() => {
     const gl = document.createElement('canvas').getContext('webgl');
     const debug = gl?.getExtension('WEBGL_debug_renderer_info');
@@ -119,7 +152,11 @@ test('the authenticated home page observes device details with the original dige
   });
   const supportsRender = !!expectedRender;
   if (process.env.ROKA_REQUIRE_WEBGL === '1') assert.equal(supportsRender, true);
-  assert.deepEqual(requests.slice(0, 3), ['auth', 'auth', 'observe']);
+  assert.deepEqual(requests.slice(0, 2), ['auth', 'auth']);
+  assert.deepEqual(
+    requests.filter((kind) => kind !== 'auth'),
+    ['key', 'observe'],
+  );
   const raw = await page.evaluate(() => localStorage.getItem('roka-account-device'));
   assert.match(raw, digest);
   assert.deepEqual(Object.keys(first).sort(), [
@@ -187,7 +224,17 @@ test('the authenticated home page observes device details with the original dige
   assert.equal(JSON.stringify(first).includes(raw), false);
   const repeat = page.waitForResponse((item) => new URL(item.url()).pathname === observeUrl);
   await page.evaluate(() => window.rokaObserveAccountDevice());
-  assert.deepEqual((await repeat).request().postDataJSON(), first);
+  const { observation: repeated, body: repeatedBody } = await decodeObservation(await repeat, page);
+  assert.deepEqual(repeated, first);
+  assert.notDeepEqual(repeatedBody, firstBody);
+  assert.notDeepEqual(
+    repeatedBody.subarray(ivOffset, ciphertextOffset),
+    firstBody.subarray(ivOffset, ciphertextOffset),
+  );
+  assert.deepEqual(
+    requests.filter((kind) => kind !== 'auth'),
+    ['key', 'observe', 'observe'],
+  );
   assert.equal(await page.evaluate(() => window.featureDraws), supportsRender ? 1 : 0);
   username = 'Bob';
   assert.deepEqual(await visitAndObserve(page), first);

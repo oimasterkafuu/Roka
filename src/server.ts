@@ -39,6 +39,7 @@ import {
   UnratedReason,
 } from './types';
 import { AuthRequest, AuthService, AuthUser } from './server/auth-service';
+import { loadAccountDeviceCrypto } from './server/account-device-crypto';
 import { AccountDeviceStore, parseAccountDeviceObservation } from './server/account-device-store';
 import { ChatModeration, CHAT_TEXT_MAX } from './server/chat-moderation';
 import { CaptchaService } from './server/captcha-service';
@@ -79,8 +80,9 @@ const gitCommit = (() => {
 })();
 
 const staticAssets = new StaticAssetDelivery(packageVersion);
+const accountDeviceObservePath = '/api/account-device/observe';
+const accountDevicePublicKeyPath = '/api/account-device/public-key';
 
-// 回放上传：接收包括操作与探索增量的原始 .rpl 文件。
 app.addContentTypeParser(
   'application/octet-stream',
   { parseAs: 'buffer', bodyLimit: 1024 * 1024 },
@@ -527,6 +529,7 @@ if (runtimeEnv.createdKeys.length > 0) {
 }
 
 const boot = async (listen = true): Promise<void> => {
+  const accountDeviceCrypto = await loadAccountDeviceCrypto(dataDir);
   await userStore.ensureReady();
   await replayStore.ensureReady();
   await accountDeviceStore.ensureReady((message) => app.log.warn(message));
@@ -576,7 +579,11 @@ const boot = async (listen = true): Promise<void> => {
   });
   app.addHook('onSend', async (request, reply) => {
     const pathname = request.url.split('?')[0];
-    if (pathname === '/api/account-device/observe' || pathname.startsWith('/api/admin/')) {
+    if (
+      pathname === accountDeviceObservePath ||
+      pathname === accountDevicePublicKeyPath ||
+      pathname.startsWith('/api/admin/')
+    ) {
       reply.header('Cache-Control', 'no-store');
     }
   });
@@ -602,7 +609,8 @@ const boot = async (listen = true): Promise<void> => {
     }
     (request as AuthRequest).authUser = authUser;
     if (
-      pathname !== '/api/account-device/observe' &&
+      pathname !== accountDeviceObservePath &&
+      pathname !== accountDevicePublicKeyPath &&
       !pathname.startsWith('/api/admin/account-associations')
     ) {
       const clientIp = resolveClientIp(request);
@@ -1028,11 +1036,20 @@ const boot = async (listen = true): Promise<void> => {
     });
   });
 
+  app.get(accountDevicePublicKeyPath, { logLevel: 'warn' }, async () => ({
+    publicKey: accountDeviceCrypto.publicKey,
+  }));
+
   app.post(
-    '/api/account-device/observe',
+    accountDeviceObservePath,
     {
       bodyLimit: 16 * 1024,
       logLevel: 'warn',
+      onRequest: async (request, reply) => {
+        if (request.headers['content-type']?.trim().toLowerCase() !== 'application/octet-stream') {
+          return reply.code(415).send({ error: '设备观察请求格式不受支持。' });
+        }
+      },
       errorHandler: (error, request, reply) => {
         if (error.statusCode === 400) return reply.code(400).send({ error: '设备观察数据无效。' });
         if (error.statusCode === 413) return reply.code(413).send({ error: '设备观察请求体过大。' });
@@ -1045,7 +1062,7 @@ const boot = async (listen = true): Promise<void> => {
     async (request, reply) => {
       const authUser = (request as AuthRequest).authUser;
       if (!authUser) return reply.code(401).send({ error: '未登录或登录已失效。' });
-      const observation = parseAccountDeviceObservation(request.body);
+      const observation = parseAccountDeviceObservation(accountDeviceCrypto.decrypt(request.body));
       if (!observation) return reply.code(400).send({ error: '设备观察数据无效。' });
       await accountDeviceStore.observe(authUser.username, authUser.sid, observation);
       return reply.send({ ok: true });
