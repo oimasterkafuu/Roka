@@ -237,5 +237,12 @@ html
         div.dialog-actions
           button#ban-cancel.btn.btn-ghost.btn-sm(type='button') 取消
           button#ban-confirm.btn.btn-danger.btn-sm(type='button') 确认封禁
+    dialog#device-dialog.dialog(aria-labelledby='device-dialog-title')
+      div.device-dialog-header
+        h3#device-dialog-title.dialog-title 设备配置
+        form(method='dialog')
+          button.btn.btn-ghost.btn-sm(type='submit', autofocus) 关闭
+      p#device-dialog-status(role='status')
+      div#device-dialog-items
     script(src='/username.js?v={{V}}')
     script(src='/admin.js?v={{V}}')

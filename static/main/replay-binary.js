@@ -21,7 +21,8 @@ function decodeReplayBinary(buffer) {
       }
       if (data.replay) {
         worker.terminate();
-        resolve(data.replay);
+        var meta = data.replay.meta;
+        resolve({ ...data.replay, meta: { managed_bots: meta?.server_bot_seats, ...meta } });
         return;
       }
       $('#replay-loading-text').text('重建回放… Tick ' + data.tick + ' / ' + data.total);

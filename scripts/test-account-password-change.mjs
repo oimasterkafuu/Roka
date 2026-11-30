@@ -112,10 +112,22 @@ try {
   const observed = await visitHome(homepage);
   assert.equal(observed.status(), 200);
   const shared = observed.request().postDataJSON();
+  const browserValues = await homepage.evaluate(() => ({
+    rawToken: localStorage.getItem('roka-account-device'),
+    userAgent: navigator.userAgent,
+  }));
   await homepage.close();
   assert.equal(shared.scope, 'browser');
   assert.match(shared.tokenDigest, /^[a-f0-9]{64}$/);
   assert.match(shared.environmentHash, /^[a-f0-9]{64}$/);
+  assert.match(browserValues.rawToken, /^[a-f0-9]{64}$/);
+  assert.equal(shared.deviceInfo.environment.userAgent, browserValues.userAgent);
+  const stored = await readFile(path.join(dataDir, 'account-devices.json'), 'utf8');
+  assert.deepEqual(
+    JSON.parse(stored).devices.find(({ kind }) => kind === 'environment').accounts[0].deviceInfo[0].details,
+    shared.deviceInfo.environment,
+  );
+  assert.equal(stored.includes(browserValues.rawToken), false);
   const observe = async (context, data = shared) => {
     const result = await status(context, 'post', '/api/account-device/observe', data);
     assert.equal(result.response.status(), 200);
@@ -137,7 +149,10 @@ try {
     assert.ok(
       data.edges.items.every(({ accounts }) => accounts.every((account) => expected.includes(account))),
     );
-    assert.doesNotMatch(JSON.stringify(data), /digest|accountAssociationIsolatedAt|password-changed/);
+    assert.doesNotMatch(
+      JSON.stringify(data),
+      /digest|deviceInfo|userAgent|accountAssociationIsolatedAt|password-changed/,
+    );
   };
   await assertAssociation(['other_user', 'password_user', 'third_user']);
 

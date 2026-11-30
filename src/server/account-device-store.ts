@@ -1,12 +1,13 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { SESSION_TTL_MS } from '../auth-store';
 
 const DIGEST = /^[a-f0-9]{64}$/;
 const PAGE_SIZE = 20;
 const STORE_VERSION = 2;
-const EDGE_THRESHOLD = 60;
+const EDGE_THRESHOLD = 100;
 const SCORE_CAP = 100;
 const EVIDENCE = {
   browser: { confidence: 'high', weight: 100 },
@@ -28,6 +29,20 @@ interface Seen {
 interface AccountDevice extends Seen {
   account: string;
   sessions: [digest: string, seenAt: number][];
+  deviceInfo?: DeviceSnapshot[];
+}
+
+interface DeviceSnapshot {
+  id: string;
+  lastSeenAt: number;
+  details: DeviceDetails;
+  environmentIds?: string[];
+}
+
+interface DeviceConfiguration {
+  lastSeenAt: number;
+  environment: EnvironmentInfo | null;
+  renders: RenderInfo[];
 }
 
 interface DeviceObservation extends Seen {
@@ -68,34 +83,146 @@ export interface Observation {
   scope?: 'browser' | 'session';
   environmentHash?: string;
   renderHash?: string;
+  deviceInfo?: { environment?: EnvironmentInfo; render?: RenderInfo };
 }
 
 function isDigest(value: unknown): value is string {
   return typeof value === 'string' && value.length === 64 && DIGEST.test(value);
 }
 
+function readFields<Fields extends Record<string, unknown>>(
+  value: unknown,
+  checks: { [Key in keyof Fields]: (field: unknown) => field is Fields[Key] },
+): Fields | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const input = value as Record<string, unknown>;
+  if (Object.keys(input).some((key) => !Object.hasOwn(checks, key))) return null;
+  const fields: Record<string, unknown> = {};
+  for (const key of Object.keys(checks)) {
+    const field = Object.hasOwn(input, key) ? input[key] : undefined;
+    if (!checks[key](field)) return null;
+    fields[key] = field;
+  }
+  return fields as Fields;
+}
+
+function boundedString(max: number, min = 0) {
+  return (value: unknown): value is string =>
+    typeof value === 'string' && value.length >= min && value.length <= max;
+}
+
+function oneOf(values: readonly string[]) {
+  return (value: unknown): value is string => typeof value === 'string' && values.includes(value);
+}
+
+function integer(min: number, max: number) {
+  return (value: unknown): value is number =>
+    typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
+}
+
+function positiveNumber(max: number) {
+  return (value: unknown): value is number => typeof value === 'number' && value > 0 && value <= max;
+}
+
+const isBoolean = (value: unknown): value is boolean => typeof value === 'boolean';
+const isLanguage = boundedString(64);
+const isMemory = positiveNumber(65536);
+const environmentFields = {
+  userAgent: boundedString(1024),
+  platform: boundedString(128),
+  languages: (value: unknown): value is string[] =>
+    Array.isArray(value) && value.length <= 64 && value.every(isLanguage),
+  timeZone: boundedString(128),
+  browserFamily: oneOf(['edge', 'firefox', 'chromium', 'safari', 'other']),
+  browserVersionBucket: (value: unknown): value is number =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value % 5 === 0,
+  os: oneOf(['android', 'ios', 'windows', 'mac', 'chromeos', 'linux', 'other']),
+};
+const screenFields = {
+  width: integer(0, 100000),
+  height: integer(0, 100000),
+  orientation: oneOf([
+    '',
+    'landscape-primary',
+    'landscape-secondary',
+    'portrait-primary',
+    'portrait-secondary',
+  ]),
+  colorDepth: integer(1, 128),
+  devicePixelRatio: positiveNumber(100),
+};
+const hardwareFields = {
+  hardwareConcurrency: integer(1, 65536),
+  deviceMemory: (value: unknown): value is number | null => value === null || isMemory(value),
+  maxTouchPoints: integer(0, 65536),
+};
+const capabilityFields = {
+  webAssembly: isBoolean,
+  offscreenCanvas: isBoolean,
+  webgl2: isBoolean,
+  mediaSource: isBoolean,
+  videoDecoder: isBoolean,
+  sharedWorker: isBoolean,
+};
+
+function nestedFields<Fields extends Record<string, unknown>>(checks: {
+  [Key in keyof Fields]: (field: unknown) => field is Fields[Key];
+}) {
+  return (value: unknown): value is Fields => readFields(value, checks) !== null;
+}
+
+function readEnvironment(value: unknown) {
+  return readFields(value, {
+    ...environmentFields,
+    screen: nestedFields(screenFields),
+    hardware: nestedFields(hardwareFields),
+    capabilities: nestedFields(capabilityFields),
+  });
+}
+
+function readRender(value: unknown) {
+  return readFields(value, { vendor: boundedString(1024, 1), renderer: boundedString(1024, 1) });
+}
+
+type EnvironmentInfo = NonNullable<ReturnType<typeof readEnvironment>>;
+type RenderInfo = NonNullable<ReturnType<typeof readRender>>;
+type DeviceDetails = EnvironmentInfo | RenderInfo;
+
 export function parseAccountDeviceObservation(body: unknown): Observation | null {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
   if (
-    Object.keys(body).some((key) => !['tokenDigest', 'scope', 'environmentHash', 'renderHash'].includes(key))
+    Object.keys(body).some(
+      (key) => !['tokenDigest', 'scope', 'environmentHash', 'renderHash', 'deviceInfo'].includes(key),
+    )
   ) {
     return null;
   }
-  const { tokenDigest, scope, environmentHash, renderHash } = body as Record<string, unknown>;
+  const { tokenDigest, scope, environmentHash, renderHash, deviceInfo } = body as Record<string, unknown>;
   const result: Observation = {};
   if (tokenDigest !== undefined || scope !== undefined) {
     if (!isDigest(tokenDigest) || (scope !== 'browser' && scope !== 'session')) return null;
     Object.assign(result, { tokenDigest, scope });
   }
-  if (environmentHash !== undefined) {
-    if (!isDigest(environmentHash)) return null;
+  if (environmentHash === undefined && renderHash === undefined) {
+    return deviceInfo === undefined && result.tokenDigest ? result : null;
+  }
+  if (!deviceInfo || typeof deviceInfo !== 'object' || Array.isArray(deviceInfo)) return null;
+  if (Object.keys(deviceInfo).some((key) => key !== 'environment' && key !== 'render')) return null;
+  const { environment, render } = deviceInfo as Record<string, unknown>;
+  result.deviceInfo = {};
+  if (environmentHash !== undefined || environment !== undefined) {
+    const info = readEnvironment(environment);
+    if (!isDigest(environmentHash) || !info) return null;
     result.environmentHash = environmentHash;
+    result.deviceInfo.environment = info;
   }
-  if (renderHash !== undefined) {
-    if (!isDigest(renderHash)) return null;
+  if (renderHash !== undefined || render !== undefined) {
+    const info = readRender(render);
+    if (!isDigest(renderHash) || !info) return null;
     result.renderHash = renderHash;
+    result.deviceInfo.render = info;
   }
-  return Object.keys(result).length ? result : null;
+  return result;
 }
 
 function normalize(username: string): string {
@@ -115,6 +242,23 @@ function isSeen(value: Seen): boolean {
     Number.isSafeInteger(value.count) &&
     value.count > 0
   );
+}
+
+function isSnapshotId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
+}
+
+function readSnapshot(value: unknown, kind: 'environment' | 'render'): DeviceSnapshot {
+  const snapshot = readFields(value, {
+    id: isSnapshotId,
+    lastSeenAt: isTimestamp,
+    details: (field): field is DeviceDetails =>
+      (kind === 'environment' ? readEnvironment(field) : readRender(field)) !== null,
+    environmentIds: (field): field is string[] | undefined =>
+      field === undefined || (kind === 'render' && Array.isArray(field) && field.every(isSnapshotId)),
+  });
+  if (!snapshot) throw new Error('Invalid stored device details');
+  return snapshot;
 }
 
 function readDevices(value: unknown): Map<string, DeviceObservation> {
@@ -150,7 +294,19 @@ function readDevices(value: unknown): Map<string, DeviceObservation> {
       }
       accounts.add(entry.account);
       const { account, firstSeenAt, lastSeenAt, count, sessions } = entry;
-      return { account, firstSeenAt, lastSeenAt, count, sessions };
+      const observation: AccountDevice = { account, firstSeenAt, lastSeenAt, count, sessions };
+      if (entry.deviceInfo !== undefined) {
+        const kind = device.kind;
+        if (
+          (kind !== 'environment' && kind !== 'render') ||
+          !Array.isArray(entry.deviceInfo) ||
+          !entry.deviceInfo.length
+        ) {
+          throw new Error('Invalid stored device details');
+        }
+        observation.deviceInfo = entry.deviceInfo.map((value) => readSnapshot(value, kind));
+      }
+      return observation;
     });
     const { digest, kind, firstSeenAt, lastSeenAt, count } = device;
     result.set(digest, { digest, kind, firstSeenAt, lastSeenAt, count, accounts: observations });
@@ -239,24 +395,52 @@ export class AccountDeviceStore {
   observe(username: string, sid: string, observation: Observation, now = Date.now()): Promise<void> {
     const account = normalize(username);
     const sessionDigest = this.digest('session-dedup', sid);
-    const inputs: [Kind, string][] = [];
+    const inputs: [Kind, string, DeviceDetails?][] = [];
     if (observation.tokenDigest && observation.scope)
       inputs.push([observation.scope, observation.tokenDigest]);
-    if (observation.environmentHash) inputs.push(['environment', observation.environmentHash]);
-    if (observation.renderHash) inputs.push(['render', observation.renderHash]);
+    if (observation.environmentHash)
+      inputs.push(['environment', observation.environmentHash, observation.deviceInfo?.environment]);
+    if (observation.renderHash)
+      inputs.push(['render', observation.renderHash, observation.deviceInfo?.render]);
     const write = this.writes.then(async () => {
       if (!this.accountState(account)) return;
       const updates = new Map<string, DeviceObservation>();
-      for (const [kind, input] of inputs) {
+      let environmentId: string | undefined;
+      for (const [kind, input, info] of inputs) {
         const digest = this.digest(kind, input);
         const device = this.devices.get(digest);
         const previous = device?.accounts.find((entry) => entry.account === account);
         const sessions = previous?.sessions.filter(([, at]) => at > now - SESSION_TTL_MS) ?? [];
-        if (sessions.some(([value]) => value === sessionDigest)) continue;
+        let deviceInfo = previous?.deviceInfo;
+        if (info) {
+          const saved = deviceInfo?.find(({ details }) => isDeepStrictEqual(details, info));
+          const id = saved?.id ?? randomUUID();
+          let environmentIds = saved?.environmentIds;
+          if (kind === 'render' && environmentId && !environmentIds?.includes(environmentId)) {
+            environmentIds = [...(environmentIds ?? []), environmentId];
+          }
+          if (!saved || saved.lastSeenAt < now || environmentIds !== saved.environmentIds) {
+            const snapshot: DeviceSnapshot = {
+              id,
+              details: info,
+              lastSeenAt: Math.max(now, saved?.lastSeenAt ?? 0),
+              environmentIds,
+            };
+            deviceInfo = [...(deviceInfo ?? []).filter((entry) => entry !== saved), snapshot];
+          }
+          if (kind === 'environment') environmentId = id;
+        }
+        const accounts = device?.accounts.filter((entry) => entry.account !== account) ?? [];
+        if (previous && device && sessions.some(([value]) => value === sessionDigest)) {
+          if (deviceInfo !== previous.deviceInfo) {
+            accounts.push({ ...previous, deviceInfo });
+            updates.set(digest, { ...device, accounts });
+          }
+          continue;
+        }
         sessions.push([sessionDigest, now]);
         const seen = { firstSeenAt: now, lastSeenAt: now, count: 1 };
-        const accounts = device?.accounts.filter((entry) => entry.account !== account) ?? [];
-        accounts.push({ account, sessions, ...mergeSeen(previous, seen) });
+        accounts.push({ account, sessions, ...mergeSeen(previous, seen), deviceInfo });
         updates.set(digest, { digest, kind, accounts, ...mergeSeen(device, seen) });
       }
       if (!updates.size) return;
@@ -266,14 +450,55 @@ export class AccountDeviceStore {
     return write;
   }
 
+  listDeviceConfigurations(username: string): DeviceConfiguration[] {
+    const account = normalize(username);
+    const environments = new Map<string, DeviceConfiguration>();
+    const renders: DeviceSnapshot[] = [];
+    for (const { kind, accounts } of this.devices.values()) {
+      const snapshots = accounts.find((entry) => entry.account === account)?.deviceInfo ?? [];
+      if (kind === 'environment') {
+        for (const { id, lastSeenAt, details } of snapshots) {
+          environments.set(id, { lastSeenAt, environment: details as EnvironmentInfo, renders: [] });
+        }
+      } else if (kind === 'render') {
+        renders.push(...snapshots);
+      }
+    }
+    const renderOnly: DeviceConfiguration[] = [];
+    for (const { lastSeenAt, details, environmentIds } of renders) {
+      const render = details as RenderInfo;
+      let linked = false;
+      for (const id of environmentIds ?? []) {
+        const configuration = environments.get(id);
+        if (!configuration) continue;
+        if (!configuration.renders.some((saved) => isDeepStrictEqual(saved, render))) {
+          configuration.renders.push(render);
+        }
+        linked = true;
+      }
+      if (!linked) {
+        const previous = renderOnly.find((item) => isDeepStrictEqual(item.renders[0], render));
+        if (previous) previous.lastSeenAt = Math.max(previous.lastSeenAt, lastSeenAt);
+        else renderOnly.push({ lastSeenAt, environment: null, renders: [render] });
+      }
+    }
+    return [...environments.values(), ...renderOnly].sort(
+      (left, right) => right.lastSeenAt - left.lastSeenAt,
+    );
+  }
+
   private async replaceDevices(next: Map<string, DeviceObservation>): Promise<void> {
     const temp = `${this.file}.${randomUUID()}.tmp`;
     try {
-      await writeFile(temp, JSON.stringify({ version: STORE_VERSION, devices: [...next.values()] }), {
-        mode: 0o600,
-        flag: 'wx',
-        flush: true,
-      });
+      await writeFile(
+        temp,
+        JSON.stringify({ version: STORE_VERSION, devices: [...next.values()] }, null, 2),
+        {
+          mode: 0o600,
+          flag: 'wx',
+          flush: true,
+        },
+      );
       await rename(temp, this.file);
     } catch (error) {
       await rm(temp, { force: true });

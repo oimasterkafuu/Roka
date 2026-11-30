@@ -482,6 +482,11 @@ function renderUsers() {
       .appendTo($tr);
     $('<td data-label="封禁详情"></td>').text(banStatusLabel(user)).appendTo($tr);
     var $ops = $('<td class="op-cell" data-label="操作"></td>').appendTo($tr);
+    $('<button type="button" class="btn btn-ghost btn-sm" aria-haspopup="dialog">设备</button>')
+      .on('click', function () {
+        openDeviceDialog(user.username);
+      })
+      .appendTo($ops);
     if (!user.isSuperAdmin && user.username !== currentUsername) {
       if (typeof user.bannedUntil === 'number') {
         $('<button type="button" class="btn btn-secondary btn-sm">解除封禁</button>')
@@ -509,6 +514,96 @@ function renderUsers() {
     $body.append($tr);
   });
 }
+
+function renderDeviceConfiguration(item) {
+  var $item = $('<section class="device-config"></section>');
+  $('<h4></h4>')
+    .text('最近观测：' + fullTime(item.lastSeenAt))
+    .appendTo($item);
+  var $fields = $('<dl></dl>').appendTo($item);
+  function field(label, value) {
+    $('<dt></dt>').text(label).appendTo($fields);
+    $('<dd></dd>')
+      .text(value === '' || value == null ? '未记录' : value)
+      .appendTo($fields);
+  }
+  var env = item.environment;
+  if (env) {
+    field('User-Agent', env.userAgent);
+    field('平台', env.platform);
+    field('浏览器', env.browserFamily + ' / 版本桶 ' + env.browserVersionBucket);
+    field('操作系统', env.os);
+    field('语言', env.languages.join('、'));
+    field('时区', env.timeZone);
+    field('屏幕', env.screen.width + ' × ' + env.screen.height);
+    field('方向', env.screen.orientation);
+    field('色深', env.screen.colorDepth + ' 位');
+    field('DPR', String(env.screen.devicePixelRatio));
+    field('CPU 逻辑核数', String(env.hardware.hardwareConcurrency));
+    field('设备内存', env.hardware.deviceMemory == null ? null : env.hardware.deviceMemory + ' GiB');
+    field('触控点', String(env.hardware.maxTouchPoints));
+    var names = {
+      webAssembly: 'WebAssembly',
+      offscreenCanvas: 'OffscreenCanvas',
+      webgl2: 'WebGL2',
+      mediaSource: 'MediaSource',
+      videoDecoder: 'VideoDecoder',
+      sharedWorker: 'SharedWorker',
+    };
+    field(
+      '平台能力',
+      Object.keys(names)
+        .map(function (key) {
+          return names[key] + '：' + (env.capabilities[key] ? '支持' : '不支持');
+        })
+        .join('\n'),
+    );
+  } else {
+    field('设备环境', null);
+  }
+  if (!item.renders.length) field('WebGL', null);
+  item.renders.forEach(function (render) {
+    field('WebGL 厂商', render.vendor);
+    field('WebGL 渲染器', render.renderer);
+  });
+  return $item;
+}
+
+var deviceDialogRequest;
+
+async function openDeviceDialog(username) {
+  var dialog = document.getElementById('device-dialog');
+  if (deviceDialogRequest) deviceDialogRequest.abort();
+  var controller = new AbortController();
+  deviceDialogRequest = controller;
+  $('#device-dialog-title').text(username + ' 的设备配置');
+  $('#device-dialog-items').empty();
+  $('#device-dialog-status').text('正在加载设备配置…').show();
+  if (!dialog.open) dialog.showModal();
+  dialog.scrollTop = 0;
+  try {
+    var res = await fetch('/api/admin/users/' + encodeURIComponent(username) + '/device-observations', {
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error('Device observations unavailable');
+    var data = await res.json();
+    if (!dialog.open || controller.signal.aborted) return;
+    $('#device-dialog-items').append(data.items.map(renderDeviceConfiguration));
+    $('#device-dialog-status')
+      .text('暂无设备配置记录。')
+      .toggle(data.items.length === 0);
+  } catch {
+    if (dialog.open && !controller.signal.aborted) $('#device-dialog-status').text('设备配置加载失败。');
+  }
+}
+
+$('#device-dialog').on('close', function () {
+  if (this.open) return;
+  if (deviceDialogRequest) deviceDialogRequest.abort();
+  deviceDialogRequest = undefined;
+  $('#device-dialog-items').empty();
+});
 
 async function loadUsers() {
   try {

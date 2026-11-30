@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import { seedRatings } from './rating-test-fixture.mjs';
 import { mkdtemp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -13,6 +14,35 @@ const otherToken = { tokenDigest: 'b'.repeat(64), scope: 'browser' };
 const environmentHash = 'c'.repeat(64);
 const renderHash = 'd'.repeat(64);
 const privateFeature = 'raw-feature-sentinel';
+const environment = {
+  userAgent: `Mozilla/5.0 (X11; Linux x86_64) Chrome/145.0.0.0 ${privateFeature}`,
+  platform: 'Linux x86_64',
+  languages: ['zh-CN', 'en-US'],
+  timeZone: 'Asia/Shanghai',
+  browserFamily: 'chromium',
+  browserVersionBucket: 145,
+  os: 'linux',
+  screen: {
+    width: 1920,
+    height: 1080,
+    orientation: 'landscape-primary',
+    colorDepth: 24,
+    devicePixelRatio: 1.25,
+  },
+  hardware: { hardwareConcurrency: 8, deviceMemory: null, maxTouchPoints: 0 },
+  capabilities: {
+    webAssembly: true,
+    offscreenCanvas: true,
+    webgl2: true,
+    mediaSource: true,
+    videoDecoder: false,
+    sharedWorker: true,
+  },
+};
+const render = { vendor: 'Test Vendor', renderer: 'Test Renderer' };
+const environmentObservation = { environmentHash, deviceInfo: { environment } };
+const renderObservation = { renderHash, deviceInfo: { render } };
+const features = { environmentHash, renderHash, deviceInfo: { environment, render } };
 const canonical = new Map(
   ['Alice', 'Bob', 'Charlie', 'David', 'Eve'].map((name) => [name.toLowerCase(), name]),
 );
@@ -36,27 +66,27 @@ test('per-type evidence is counted once per session and groups are deterministic
     return store;
   };
   const observations = [
-    ['Bob', 'bob-first', { ...token, environmentHash }, instant + 1],
-    ['ALICE', 'alice-first', { ...token, environmentHash }, instant + 2],
+    ['Bob', 'bob-first', { ...token, ...environmentObservation }, instant + 1],
+    ['ALICE', 'alice-first', { ...token, ...environmentObservation }, instant + 2],
     ['Alice', 'alice-second', token, instant + 5],
     ['Bob', 'bob-second', token, instant + 6],
-    ['Bob', 'bob-third', { renderHash }, instant + 7],
-    ['Charlie', 'charlie-first', { renderHash }, instant + 8],
+    ['Bob', 'bob-third', renderObservation, instant + 7],
+    ['Charlie', 'charlie-first', renderObservation, instant + 8],
   ];
   let store = await open();
   await Promise.all(observations.map((entry) => store.observe(...entry)));
   const initial = await readFile(file, 'utf8');
   store = await open();
-  await store.observe(' alice ', 'alice-first', { ...token, environmentHash }, instant + 9);
+  await store.observe(' alice ', 'alice-first', { ...token, ...environmentObservation }, instant + 2);
   assert.equal(await readFile(file, 'utf8'), initial);
   const summary = store.listGroups(1).items[0];
-  assert.equal(summary.accountCount, 3);
+  assert.equal(summary.accountCount, 2);
   assert.equal(summary.deviceCount, 1);
-  assert.equal(summary.count, 8);
+  assert.equal(summary.count, 7);
   assert.equal(summary.firstSeenAt, instant + 1);
-  assert.equal(summary.lastSeenAt, instant + 8);
-  assert.equal(summary.score, 75);
-  assert.equal(summary.confidence, 'medium-high');
+  assert.equal(summary.lastSeenAt, instant + 7);
+  assert.equal(summary.score, 100);
+  assert.equal(summary.confidence, 'high');
   const detail = store.getGroup('alice', 1, 1);
   assert.deepEqual(detail.edges.items[0], {
     accounts: ['Alice', 'Bob'],
@@ -86,19 +116,16 @@ test('per-type evidence is counted once per session and groups are deterministic
   });
   assert.deepEqual(
     detail.edges.items.map(({ accounts, score }) => [accounts, score]),
-    [
-      [['Alice', 'Bob'], 100],
-      [['Bob', 'Charlie'], 75],
-    ],
+    [[['Alice', 'Bob'], 100]],
   );
   const reversed = await open(path.join(dir, 'reversed'));
   for (const entry of observations.toReversed()) await reversed.observe(...entry);
   assert.deepEqual(reversed.getGroup('alice', 1, 1), detail);
 });
 
-test('only qualifying account pairs join groups, including an exact 60-point edge', async (testContext) => {
-  assert.equal(qualifiesForAssociation(59), false);
-  assert.equal(qualifiesForAssociation(60), true);
+test('only 100-point pairs join groups, with the sum capped at 100', async (testContext) => {
+  for (const score of [59, 60, 75, 99]) assert.equal(qualifiesForAssociation(score), false);
+  assert.equal(qualifiesForAssociation(100), true);
   const { dir, file } = await temporaryData(testContext);
   const isolated = new Set();
   const store = new AccountDeviceStore(dir, secret, (account) => ({
@@ -111,22 +138,37 @@ test('only qualifying account pairs join groups, including an exact 60-point edg
     await store.observe(right, 'sid', observation, instant + time);
   };
   const session = { ...token, scope: 'session' };
-  await observePair('Alice', 'Bob', { environmentHash }, 1);
-  await observePair('Alice', 'Bob', { environmentHash: 'e'.repeat(64) }, 2);
-  await observePair('Charlie', 'David', session, 3);
+  await observePair('Alice', 'Bob', environmentObservation, 1);
+  await observePair(
+    'Alice',
+    'Bob',
+    {
+      environmentHash: 'e'.repeat(64),
+      deviceInfo: { environment: { ...environment, timeZone: 'UTC' } },
+    },
+    2,
+  );
+  await observePair('Charlie', 'David', renderObservation, 3);
   assert.equal(store.listGroups(1).total, 0);
   await observePair('Alice', 'Bob', session, 4);
+  assert.equal(store.listGroups(1).total, 0);
+  await observePair('Alice', 'Bob', renderObservation, 5);
   const exactEdge = store.getGroup('alice', 1, 1).edges.items[0];
-  assert.equal(exactEdge.score, 60);
-  assert.equal(exactEdge.confidence, 'medium');
+  assert.equal(exactEdge.score, 100);
+  assert.equal(exactEdge.confidence, 'high');
   assert.deepEqual(
     exactEdge.evidence.map(({ kind, weight, count }) => [kind, weight, count]),
     [
+      ['render', 75, 1],
       ['environment', 45, 2],
       ['session', 15, 1],
     ],
   );
-  await observePair('Bob', 'Eve', otherToken, 5);
+  await observePair('Bob', 'Eve', otherToken, 6);
+  assert.deepEqual(
+    store.getGroup('alice', 1, 1).edges.items[1].evidence.map(({ kind }) => kind),
+    ['browser'],
+  );
   assert.deepEqual(
     store.getGroup('alice', 1, 1).accounts.items.map(({ username }) => username),
     ['Alice', 'Bob', 'Eve'],
@@ -134,9 +176,78 @@ test('only qualifying account pairs join groups, including an exact 60-point edg
   isolated.add('bob');
   assert.equal(store.listGroups(1).total, 0);
   assert.equal(store.getGroup('alice', 1, 1), null);
-  await store.observe('Bob', 'new-sid', { ...otherToken, environmentHash }, instant + 6);
+  await store.observe('Bob', 'new-sid', { ...otherToken, ...environmentObservation }, instant + 7);
   assert.equal(store.listGroups(1).total, 0);
-  assert.match(await readFile(file, 'utf8'), /"account":"bob"/);
+  assert.match(await readFile(file, 'utf8'), /"account":\s*"bob"/);
+});
+
+test('historical v2 observations survive startup and distinct device details survive a restart', async (testContext) => {
+  const { dir, file } = await temporaryData(testContext);
+  const seen = { firstSeenAt: instant, lastSeenAt: instant, count: 1 };
+  const hmac = (kind, value) =>
+    createHmac('sha256', secret).update(`account-device:${kind}:${value}`).digest('hex');
+  const historical = {
+    digest: hmac('environment', environmentHash),
+    kind: 'environment',
+    ...seen,
+    accounts: [{ account: 'alice', sessions: [[hmac('session-dedup', 'sid'), instant]], ...seen }],
+  };
+  const snapshot = JSON.stringify({ version: 2, devices: [historical] });
+  await writeFile(file, snapshot, { mode: 0o600 });
+  const store = new AccountDeviceStore(dir, secret, accountState);
+  await store.ensureReady(assert.fail);
+  assert.equal(await readFile(file, 'utf8'), snapshot);
+  assert.deepEqual(store.listDeviceConfigurations('Alice'), []);
+  await store.observe('Alice', 'sid', { ...token, ...features }, instant + 1);
+  const updatedEnvironment = {
+    ...environment,
+    userAgent: environment.userAgent.replace('145.0.0.0', '145.1.0.0'),
+  };
+  await store.observe(
+    'Alice',
+    'sid',
+    { environmentHash, deviceInfo: { environment: updatedEnvironment } },
+    instant + 2,
+  );
+  const secondEnvironment = { ...environment, timeZone: 'UTC' };
+  await store.observe(
+    'Alice',
+    'sid',
+    { environmentHash: 'e'.repeat(64), deviceInfo: { environment: secondEnvironment } },
+    instant + 3,
+  );
+  const saved = await readFile(file, 'utf8');
+  const { version, devices } = JSON.parse(saved);
+  assert.equal(version, 2);
+  const historicAccount = devices.find(({ digest }) => digest === historical.digest).accounts[0];
+  const { deviceInfo, ...historicEvidence } = historicAccount;
+  assert.deepEqual(historicEvidence, historical.accounts[0]);
+  assert.deepEqual(
+    deviceInfo.map(({ details, lastSeenAt }) => [details, lastSeenAt]),
+    [
+      [environment, instant + 1],
+      [updatedEnvironment, instant + 2],
+    ],
+  );
+  const persistedRender = devices.find(({ kind }) => kind === 'render').accounts[0].deviceInfo[0];
+  assert.deepEqual(persistedRender.details, render);
+  assert.deepEqual(persistedRender.environmentIds, [deviceInfo[0].id]);
+  assert.equal(devices.find(({ kind }) => kind === 'browser').accounts[0].deviceInfo, undefined);
+  const restarted = new AccountDeviceStore(dir, secret, accountState);
+  await restarted.ensureReady(assert.fail);
+  assert.deepEqual(restarted.listDeviceConfigurations('alice'), [
+    { lastSeenAt: instant + 3, environment: secondEnvironment, renders: [] },
+    { lastSeenAt: instant + 2, environment: updatedEnvironment, renders: [] },
+    { lastSeenAt: instant + 1, environment, renders: [render] },
+  ]);
+  await restarted.observe('Alice', 'sid', { ...token, ...features }, instant + 4);
+  assert.deepEqual(restarted.listDeviceConfigurations('alice')[0], {
+    lastSeenAt: instant + 4,
+    environment,
+    renders: [render],
+  });
+  const updated = JSON.parse(await readFile(file, 'utf8'));
+  assert.equal(updated.devices.find(({ digest }) => digest === historical.digest).accounts[0].count, 1);
 });
 
 test('legacy and malformed data reset atomically, later startups retain v2 and failed writes preserve it', async (testContext) => {
@@ -214,7 +325,7 @@ test('list and detail paginate only qualifying groups and pairs', async (testCon
     await store.observe(`pair${id}a`, 'first', shared, instant);
     await store.observe(`pair${id}b`, 'first', shared, instant);
   }
-  await store.observe('singleton', 'first', { renderHash }, instant);
+  await store.observe('singleton', 'first', renderObservation, instant);
   assert.equal(store.listGroups(1).items.length, 20);
   assert.equal(store.listGroups(2).items.length, 1);
   assert.equal(store.listGroups(2).total, 21);
@@ -222,7 +333,7 @@ test('list and detail paginate only qualifying groups and pairs', async (testCon
   isolated.add('pair20b');
   assert.deepEqual(store.listGroups(2), { items: [], page: 2, pageSize: 20, total: 20 });
   assert.equal(store.getGroup('pair20a', 1, 1), null);
-  const hub = { renderHash: 'f'.repeat(64) };
+  const hub = { tokenDigest: 'f'.repeat(64), scope: 'browser' };
   for (let index = 0; index < 21; index += 1) {
     await store.observe(`hub${index.toString().padStart(2, '0')}`, 'first', hub, instant);
   }
@@ -260,6 +371,10 @@ test('HTTP observation is authenticated and private admin summaries and details 
   const observeUrl = '/api/account-device/observe';
   const adminUrl = '/api/admin/account-associations';
   const ip = '203.0.113.71';
+  const randomToken = 'abcdef01'.repeat(8);
+  const canvasPixels = [24, 52, 16, 255, 30, 0, 42, 255];
+  const withEnvironment = (value) => ({ environmentHash, deviceInfo: { environment: value } });
+  const withRender = (value) => ({ renderHash, deviceInfo: { render: value } });
   const get = (url, cookie) => app.inject({ url, headers: cookie ? { cookie } : {} });
   const observe = (payload, cookie) =>
     app.inject({
@@ -301,6 +416,27 @@ test('HTTP observation is authenticated and private admin summaries and details 
       { ...token, renderHash: 'g'.repeat(64) },
       { ...token, renderHash: renderHash.slice(1) },
       { ...token, renderHash: renderHash.toUpperCase() },
+      { ...token, environmentHash },
+      { ...token, renderHash },
+      { ...token, deviceInfo: {} },
+      { ...environmentObservation, deviceInfo: { environment, render } },
+      { ...renderObservation, deviceInfo: { render, ip } },
+      { ...renderObservation, deviceInfo: { render: [], environment } },
+      withEnvironment({ ...environment, ip }),
+      withEnvironment({ ...environment, screen: { ...environment.screen, secret: true } }),
+      withEnvironment({ ...environment, hardware: { ...environment.hardware, deviceMemory: -1 } }),
+      withEnvironment({ ...environment, screen: { ...environment.screen, width: 1280.5 } }),
+      withEnvironment({ ...environment, screen: { ...environment.screen, devicePixelRatio: '2' } }),
+      withEnvironment({ ...environment, capabilities: { ...environment.capabilities, webgl2: 1 } }),
+      withEnvironment({ ...environment, userAgent: 'x'.repeat(1025) }),
+      withEnvironment({ ...environment, languages: ['en-US', 42] }),
+      withEnvironment({ ...environment, languages: ['x'.repeat(65)] }),
+      withEnvironment({ ...environment, languages: Array(65).fill('en-US') }),
+      withEnvironment({ ...environment, timeZone: null }),
+      withEnvironment({ ...environment, browserVersionBucket: 148 }),
+      withRender({ ...render, renderer: 'x'.repeat(1025) }),
+      withRender({ ...render, canvasPixels }),
+      { ...token, randomToken },
       { ...token, tokenDigest: `${token.tokenDigest}\n` },
       { ...token, scope: 'other' },
       { scope: 'browser', environmentHash },
@@ -312,6 +448,12 @@ test('HTTP observation is authenticated and private admin summaries and details 
       assert.equal(response.headers['cache-control'], 'no-store');
       assert.deepEqual(response.json(), { error: '设备观察数据无效。' });
     }
+    const oversized = await observe(
+      withEnvironment({ ...environment, userAgent: 'x'.repeat(16 * 1024) }),
+      alice,
+    );
+    assert.equal(oversized.statusCode, 413);
+    assert.equal(oversized.headers['cache-control'], 'no-store');
     const malformed = await app.inject({
       method: 'POST',
       url: observeUrl,
@@ -323,7 +465,7 @@ test('HTTP observation is authenticated and private admin summaries and details 
     assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { version: 2, devices: [] });
 
     for (const cookie of [alice, alice]) {
-      const response = await observe({ ...token, environmentHash, renderHash }, cookie);
+      const response = await observe({ ...token, ...features }, cookie);
       assert.equal(response.statusCode, 200);
       assert.deepEqual(response.json(), { ok: true });
       assert.equal(response.headers['cache-control'], 'no-store');
@@ -331,8 +473,21 @@ test('HTTP observation is authenticated and private admin summaries and details 
     assert.equal((await get(adminUrl, admin)).json().total, 0);
     assert.equal((await get(`${adminUrl}?page=2`, admin)).json().total, 0);
     assert.equal((await get(`${adminUrl}/alice`, admin)).statusCode, 404);
-    assert.deepEqual((await observe({ renderHash }, bob)).json(), { ok: true });
-    assert.deepEqual((await observe({ ...token, environmentHash }, bob)).json(), { ok: true });
+    assert.deepEqual((await observe(renderObservation, bob)).json(), { ok: true });
+    assert.equal((await get(adminUrl, admin)).json().total, 0);
+    const bobEnvironment = {
+      ...environment,
+      userAgent: environment.userAgent.replace(privateFeature, 'Bob browser'),
+    };
+    assert.deepEqual(
+      (
+        await observe(
+          { ...token, ...environmentObservation, deviceInfo: { environment: bobEnvironment } },
+          bob,
+        )
+      ).json(),
+      { ok: true },
+    );
     for (const route of [adminUrl, `${adminUrl}/alice`]) {
       for (const [cookie, expected] of [
         [undefined, 401],
@@ -345,7 +500,7 @@ test('HTTP observation is authenticated and private admin summaries and details 
         assert.doesNotMatch(
           response.body,
           new RegExp(
-            `${ip.replaceAll('.', '\\.')}|${token.tokenDigest}|${environmentHash}|${renderHash}|digest`,
+            `${ip.replaceAll('.', '\\.')}|${token.tokenDigest}|${environmentHash}|${renderHash}|digest|deviceInfo|${privateFeature}|${render.renderer}`,
             'i',
           ),
         );
@@ -369,17 +524,67 @@ test('HTTP observation is authenticated and private admin summaries and details 
       ['browser', 'render', 'environment'],
     );
     assert.equal((await get(`${adminUrl}/missing`, admin)).statusCode, 404);
+    const detailUrl = (username) => `/api/admin/users/${username}/device-observations`;
+    for (const [cookie, status] of [
+      [undefined, 401],
+      [bob, 403],
+      [admin, 200],
+    ]) {
+      const response = await get(detailUrl('ALICE') + '?username=Bob', cookie);
+      assert.equal(response.statusCode, status);
+      assert.equal(response.headers['cache-control'], 'no-store');
+      if (status !== 200) continue;
+      assert.deepEqual(response.json(), { items: [{ lastSeenAt: ratedAt, environment, renders: [render] }] });
+      assert.doesNotMatch(
+        response.body,
+        /digest|environmentHash|renderHash|tokenDigest|canvasPixels|203\.0\.113\.71|Bob browser/i,
+      );
+    }
+    assert.deepEqual((await get(detailUrl('bob'), admin)).json(), {
+      items: [
+        { lastSeenAt: ratedAt, environment: bobEnvironment, renders: [] },
+        { lastSeenAt: ratedAt, environment: null, renders: [render] },
+      ],
+    });
+    for (const username of ['DeviceAdmin', 'missing', '%2Fetc%2Fpasswd']) {
+      const empty = await get(detailUrl(username), admin);
+      assert.equal(empty.statusCode, 200);
+      assert.deepEqual(empty.json(), { items: [] });
+    }
+    const users = await get('/api/admin/users', admin);
+    assert.equal(users.statusCode, 200);
+    assert.doesNotMatch(
+      users.body,
+      /deviceInfo|environmentHash|renderHash|tokenDigest|userAgent|Test Renderer/i,
+    );
 
     for (const route of ['/admin', '/admin.html']) {
       assert.equal((await get(route)).headers.location, '/login');
       assert.equal((await get(route, alice)).headers.location, '/');
       assert.match((await get(route, admin)).body, /小号管理/);
     }
-    assert.deepEqual(await Promise.all(publicUrls.map(async (url) => (await get(url)).json())), before);
+    const after = await Promise.all(publicUrls.map(async (url) => (await get(url)).json()));
+    assert.deepEqual(after, before);
+    assert.doesNotMatch(JSON.stringify(after), /deviceInfo|environmentHash|renderHash|tokenDigest|userAgent/);
+    const saved = await readFile(file, 'utf8');
+    const { devices } = JSON.parse(saved);
+    for (const device of devices) {
+      assert.equal(device.accounts.length, 2);
+      for (const account of device.accounts) {
+        assert.equal(account.count, 1);
+        const expected = account.account === 'alice' ? environment : bobEnvironment;
+        const details = account.deviceInfo?.map((entry) => entry.details);
+        assert.deepEqual(
+          details,
+          device.kind === 'environment' ? [expected] : device.kind === 'render' ? [render] : undefined,
+        );
+      }
+    }
+    assert.equal((await stat(file)).mode & 0o777, 0o600);
     assert.doesNotMatch(
-      await readFile(file, 'utf8'),
+      saved,
       new RegExp(
-        `"ip"|203\\.0\\.113\\.71|"userAgent"|${privateFeature}|${token.tokenDigest}|${environmentHash}|${renderHash}`,
+        `"ip"|203\\.0\\.113\\.71|${randomToken}|canvasPixels|${token.tokenDigest}|${environmentHash}|${renderHash}`,
         'i',
       ),
     );

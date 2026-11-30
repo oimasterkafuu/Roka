@@ -305,7 +305,12 @@ function replayStart() {
     cur_turn = 0;
     initReplayViewTabs();
     initReplayTitle();
-    $('#replay-ai-difficulty').text('AI 难度：' + aiDifficultyLabels[replay_data.meta.ai_difficulty]);
+    var managedBots = replay_data.meta?.managed_bots;
+    var hasAI = Array.isArray(managedBots) && managedBots.some((seat) => Number.isInteger(seat) && seat > 0);
+    var difficulty = aiDifficultyLabels[replay_data.meta?.ai_difficulty] || aiDifficultyLabels.normal;
+    $('#replay-ai-difficulty')
+      .text(hasAI ? 'AI 难度：' + difficulty : '')
+      .toggle(hasAI);
     renderUnratedReason('#replay-unrated-reason', $('meta[name="roka-replay-unrated"]').attr('content'));
     initReplayStats();
     update(replay_data.initial);

@@ -282,6 +282,49 @@ body.admin .dialog-actions {
   justify-content: flex-end;
   gap: 8px;
 }
+body.admin #device-dialog {
+  width: 640px;
+  max-height: calc(100dvh - 32px);
+  border: 0;
+  color: inherit;
+  overflow-y: auto;
+}
+body.admin #device-dialog::backdrop {
+  background: rgba(37, 48, 66, 0.35);
+}
+body.admin .device-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+body.admin .device-dialog-header .dialog-title {
+  margin: 0;
+}
+body.admin .device-config {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid #dce2eb;
+  border-radius: 8px;
+}
+body.admin .device-config h4 {
+  margin: 0;
+}
+body.admin .device-config dl {
+  display: grid;
+  grid-template-columns: minmax(76px, 1fr) minmax(0, 4fr);
+  gap: 6px 10px;
+  margin: 10px 0 0;
+}
+body.admin .device-config dt {
+  font-weight: 600;
+}
+body.admin .device-config dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
 
 /* 聊天审计：独立作用域，输入框包含未声明 type 的文本输入。 */
 body.admin .chat-audit {

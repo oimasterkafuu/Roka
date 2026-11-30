@@ -5,7 +5,7 @@
   var sessionKey = 'roka-account-device-session-v2';
   var opaqueValue = /^[a-f0-9]{64}$/;
   var sessionToken;
-  var featureHashes;
+  var features;
 
   function hex(bytes) {
     return Array.from(bytes, function (byte) {
@@ -58,59 +58,94 @@
     return ['other', 0];
   }
 
-  async function environmentHash() {
-    var agent = navigator.userAgent || '';
-    var platform = /Android/i.test(agent)
+  async function collectEnvironment() {
+    var userAgent = navigator.userAgent || '';
+    var platform = navigator.platform || '';
+    var maxTouchPoints = navigator.maxTouchPoints;
+    var os = /Android/i.test(userAgent)
       ? 'android'
-      : /iPhone|iPad|iPod/i.test(agent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+      : /iPhone|iPad|iPod/i.test(userAgent) || (platform === 'MacIntel' && maxTouchPoints > 1)
         ? 'ios'
-        : /Windows/i.test(agent)
+        : /Windows/i.test(userAgent)
           ? 'windows'
-          : /Macintosh/i.test(agent)
+          : /Macintosh/i.test(userAgent)
             ? 'mac'
-            : /CrOS/i.test(agent)
+            : /CrOS/i.test(userAgent)
               ? 'chromeos'
-              : /Linux/i.test(agent)
+              : /Linux/i.test(userAgent)
                 ? 'linux'
                 : 'other';
-    var languages = Array.from(navigator.languages || [navigator.language || ''], function (language) {
-      return language.toLowerCase();
-    });
+    var languages = Array.from(navigator.languages || [navigator.language || '']);
+    var timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    var [browserFamily, browserVersionBucket] = browserVersion(userAgent);
+    var screenInfo = {
+      width: screen.width,
+      height: screen.height,
+      orientation: screen.orientation?.type || '',
+      colorDepth: screen.colorDepth,
+      devicePixelRatio: window.devicePixelRatio,
+    };
+    var hardware = {
+      hardwareConcurrency: navigator.hardwareConcurrency,
+      deviceMemory: navigator.deviceMemory ?? null,
+      maxTouchPoints: maxTouchPoints,
+    };
+    var capabilities = {
+      webAssembly: 'WebAssembly' in window,
+      offscreenCanvas: 'OffscreenCanvas' in window,
+      webgl2: 'WebGL2RenderingContext' in window,
+      mediaSource: 'MediaSource' in window,
+      videoDecoder: 'VideoDecoder' in window,
+      sharedWorker: 'SharedWorker' in window,
+    };
     var [languageHash, timezoneHash] = await Promise.all([
-      digest('languages', JSON.stringify(languages)),
-      digest('timezone', Intl.DateTimeFormat().resolvedOptions().timeZone || ''),
+      digest('languages', JSON.stringify(languages.map((language) => language.toLowerCase()))),
+      digest('timezone', timeZone),
     ]);
-    return digest(
+    var hash = await digest(
       'environment-v2',
       JSON.stringify([
-        browserVersion(agent),
+        [browserFamily, browserVersionBucket],
+        os,
         platform,
-        navigator.platform || '',
         languageHash,
         timezoneHash,
         [
-          screen.width,
-          screen.height,
-          screen.orientation?.type || '',
-          screen.colorDepth,
-          window.devicePixelRatio,
+          screenInfo.width,
+          screenInfo.height,
+          screenInfo.orientation,
+          screenInfo.colorDepth,
+          screenInfo.devicePixelRatio,
         ],
-        [navigator.hardwareConcurrency, navigator.deviceMemory, navigator.maxTouchPoints],
+        [hardware.hardwareConcurrency, hardware.deviceMemory, hardware.maxTouchPoints],
         [
-          'WebAssembly',
-          'OffscreenCanvas',
-          'WebGL2RenderingContext',
-          'MediaSource',
-          'VideoDecoder',
-          'SharedWorker',
-        ].map(function (feature) {
-          return feature in window;
-        }),
+          capabilities.webAssembly,
+          capabilities.offscreenCanvas,
+          capabilities.webgl2,
+          capabilities.mediaSource,
+          capabilities.videoDecoder,
+          capabilities.sharedWorker,
+        ],
       ]),
     );
+    return {
+      hash: hash,
+      info: {
+        userAgent,
+        platform,
+        languages,
+        timeZone,
+        browserFamily,
+        browserVersionBucket,
+        os,
+        screen: screenInfo,
+        hardware,
+        capabilities,
+      },
+    };
   }
 
-  async function renderHash() {
+  async function collectRender() {
     var glCanvas = document.createElement('canvas');
     glCanvas.width = glCanvas.height = 1;
     var gl = glCanvas.getContext('webgl') || glCanvas.getContext('webgl2');
@@ -146,17 +181,20 @@
       digest('webgl', JSON.stringify([vendor, renderer])),
       window.crypto.subtle.digest('SHA-256', pixels),
     ]);
-    return digest('render-v2', gpuHash + hex(new Uint8Array(canvasHash)));
+    return {
+      hash: await digest('render-v2', gpuHash + hex(new Uint8Array(canvasHash))),
+      info: { vendor, renderer },
+    };
   }
 
   function collectFeatures() {
-    if (!featureHashes) {
-      featureHashes = Promise.all([
-        environmentHash().catch(function () {}),
-        renderHash().catch(function () {}),
+    if (!features) {
+      features = Promise.all([
+        collectEnvironment().catch(function () {}),
+        collectRender().catch(function () {}),
       ]);
     }
-    return featureHashes;
+    return features;
   }
 
   async function observeToken() {
@@ -177,8 +215,15 @@
     if (!window.crypto?.subtle || typeof window.crypto.getRandomValues !== 'function') return;
     try {
       var [observation, [environment, render]] = await Promise.all([observeToken(), collectFeatures()]);
-      if (environment) observation.environmentHash = environment;
-      if (render) observation.renderHash = render;
+      if (environment || render) observation.deviceInfo = {};
+      if (environment) {
+        observation.environmentHash = environment.hash;
+        observation.deviceInfo.environment = environment.info;
+      }
+      if (render) {
+        observation.renderHash = render.hash;
+        observation.deviceInfo.render = render.info;
+      }
       if (!Object.keys(observation).length) return;
       await fetch('/api/account-device/observe', {
         method: 'POST',

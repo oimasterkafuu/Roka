@@ -288,7 +288,7 @@ _一句话：共享类型/协议定义汇总。_
 
 _一句话：首页大厅，房间/回放/动态/公告/排行榜全内联脚本。_
 
-**views/game.pug → static/game.html** — 对局页与回放页共用 DOM 骨架，无业务脚本。`static/main.js` 和 `static/main/room-controls.js` 同步官方托管 Bot 房间的 AI 难度选择。
+**views/game.pug → static/game.html** — 对局页与回放页共用 DOM 骨架，无业务脚本。`static/main.js` 和 `static/main/room-controls.js` 同步官方托管 Bot 房间的 AI 难度选择。回放标题只在回放包含托管 Bot 席位时显示难度，`static/main/replay-binary.js` 将原档解码后的 `server_bot_seats` 映射成观看端 `managed_bots`。
 
 **AI 难度协议** — `src/types.ts` 定义 `ai_difficulty`（`normal | simple | very_easy`）与 `server_bot_seats`（开局时冻结、从 1 开始的席位编号）。管理页配置低难度许可 `allowSimple` 和开启门槛差值 `simpleDeltaRating`。`src/server/server-bot-manager.ts` 负责配置持久化、恢复和令牌权限。`src/server.ts` 将权限同步到房间并处理 `change_game_conf`，`src/server/lobby-service.ts` 校验公开 Rating 门槛和房主例外。`src/game-engine.ts` 将难度与席位用于 `init_map`（含断线换绑/外部观战）及 `src/game-engine/tick-growth.ts` 的皇冠与爆发增长。`src/rpl.ts` 用 Meta bit5–6 保存三档难度，观看 worker 重建后提供难度给回放页，原档缓存版本为 7。
 按序加载 crown.js → sw-register → username.js → core-globals → notify.js → replay-binary → replay-cache → room-controls → replay-controls → replay-stats → render-update → blink-clock → main.js（顺序敏感）。另加载 `/styles/rating.css`（rt-* 用户名 rating 颜色，对局排行榜/聊天/房间成员名经 username.js 组件使用）。关键 DOM：`#disconnect-banner`（断线横幅）、`#map`、`#menu`、`#status-alert`（按钮按下标访问，改结构需同步 main.js）、`#surrender-alert`（投降确认）、`#spectate-mode`/`#tabs-spectate-mode`（观战中的「下局模式」选择器，仅观战时显示；其容器内另有 `#spectate-view-section`/`#tabs-spectate-view` 观战视角选择器，仅迷雾对局的观战者显示）、`#replay-loading(-bar/-text)`、`#replay-error-alert`、`#replay-view-section`/`#tabs-replay-view`（回放视角选择器，仅迷雾对局回放显示）、`#replay-title`（回放参赛者标题区）、`#replay-stats`/`#tabs-replay-stats`/`#replay-stats-canvas`（回放局势统计图）。
@@ -460,7 +460,7 @@ _一句话：Notification 权限引导 + 后台去重弹通知。_
 - **scripts/test-replay-cache.mjs** — `pnpm run test:replay-cache`：Node vm 加载浏览器纯逻辑，断言 ID 键、版本/魔数/长度失效及条数/容量 LRU 淘汰，不依赖浏览器或服务端。
 - **scripts/test-game-leaderboard.mjs** — `pnpm run test:game-leaderboard`（纳入 `pnpm test`）：Playwright 在对局页执行帧渲染，验证非组队/组队列布局、迷雾观战、用户名链接、AI 标记与回放团队汇总。
 - **scripts/test-replay-controls.mjs** — `pnpm run test:replay-controls`（纳入 `pnpm test`）：模拟 jQuery 点击验证连续播放、暂停和步进，检查计时器清理、速度栏显隐、静默跳转与首帧边界；分块流覆盖已知/未知/不一致总大小在 EOF 后均归一为确定的 100% 进度。
-- **scripts/test-replay-mobile.mjs** — `pnpm run test:replay-mobile`（纳入 `pnpm test`，需先构建）：真实 Chromium 载入页面与二进制测试回放，检查移动端布局、触摸点按、图表鼠标/触摸拖动与取消、地图手势、桌面定位及部署横幅避让。
+- **scripts/test-replay-mobile.mjs** — `pnpm run test:replay-mobile`（纳入 `pnpm test`，需先构建）：真实 Chromium 载入页面与二进制测试回放，检查托管 Bot 难度显示、移动端布局、触摸点按、图表鼠标/触摸拖动与取消、地图手势、桌面定位及部署横幅避让。
 - **scripts/test-storage.mjs** — `pnpm run test:storage`：存储层回归（issue #67）——临时数据目录驱动 dist 四个 Store：突发连续写入状态完整（合并写不丢状态）、`.bak` 备份生成与主文件损坏自动回退、旧格式（v8+brotli q6 历史写法）文件原样可读、回放索引内存缓存/重启恢复/index.bin 损坏回退/deleteReplay 清理、公告损坏回退；需先 `pnpm run build`。
 - **scripts/test-mentions.mjs** — `pnpm run test:mentions`：@提及回归（issue #74）——`parseMentionTokens` 边界（去重/邮箱/短于 3 位/长于 20 位/`@@`/词内）与 `renderMentionsInHtml` 行为（命中渲染链接、未命中降级文本、code/pre/a 内不替换、邮箱样文本不替换）＋ `renderRichTextWithMentions` 消毒集成；再用临时数据目录驱动 dist `FeedStore` 验证动态/评论 mentions 落库、重启保留，并手写不含 mentions 的旧格式 `feeds.bin` 验证向后兼容；需先 `pnpm run build`。
 
@@ -543,10 +543,10 @@ Anti-Human 迷宫决策：`bot/cutoff.cjs` 共享走廊威胁预算，`bot/front
 
 ### 账号设备关联
 
-- `views/index.pug → static/index.html` 与 `static/account-device.js`：认证后的首页上报随机令牌、环境和可选渲染摘要。浏览器缓存同页特征计算，持久存储不可用时使用临时会话令牌。
-- `src/server/account-device-store.ts`：原子写入 `account-devices.json` 版本 2，首次升级清空旧观察。按认证会话和证据摘要去重，查询时从达标的账号对重算分组和证据明细。隔离账号不参与建边，单账号不返回。
-- `src/auth-store.ts`：修改密码在同一次写盘中更新密码哈希、撤销会话并写入隔离标记。`src/server.ts` 将账号状态注入关联存储，将不分页的组成员提供给 Rating 候选计算，并注册认证观察入口 `/api/account-device/observe` 和管理员分页接口 `/api/admin/account-associations`、`/api/admin/account-associations/:id`。公开 DTO 不承载关联数据。
-- `views/admin.pug → static/admin.html` 与 `static/admin.js`、`static/styles/admin.css`：小号管理分页列表，详情分别分页展示账号和关联边。`scripts/test-account-device*.mjs` 与 `scripts/test-account-password-change.mjs` 覆盖重置、权限、浏览器上报和隔离。
+- `views/index.pug → static/index.html` 与 `static/account-device.js`：认证后的首页向同源接口上报令牌摘要及同次采集的环境、可选渲染摘要和对应明文。`deviceInfo.environment` 含完整 UA、平台、语言、IANA 时区、浏览器家族和版本桶、OS 分类、屏幕、硬件及平台能力，`deviceInfo.render` 含 WebGL 未屏蔽厂商和渲染器。缓存同页采集和 Canvas 绘制结果，持久存储不可用时使用临时会话令牌。
+- `src/server/account-device-store.ts`：严格校验摘要与明文配对及字段边界，以 `0600` 刷盘并原子替换版本 2 的设备数据库 `ROKA_DATA_DIR/account-devices.json`。环境和渲染记录按 HMAC 摘要和账号在 `accounts[].deviceInfo` 保存不同的明文快照和最近观测时间。渲染快照引用同次上报的环境快照。历史版本 2 的无明文观察照常读取。按认证会话和证据摘要去重，查询时以 100 分为边阈值及总分上限重算分组。隔离账号不参与建边，单账号不返回。
+- `src/auth-store.ts`：修改密码在同一次写盘中更新密码哈希、撤销会话并写入隔离标记。`src/server.ts` 将账号状态注入关联存储，将不分页的组成员提供给 Rating 候选计算，注册认证观察入口 `/api/account-device/observe`（16 KiB、no-store）和管理员关联列表及详情。仅管理员按需访问 `/api/admin/users/:username/device-observations` 可读取指定账号的明文配置与最近观测时间，响应禁止缓存。管理员用户列表、关联列表及详情、公开 DTO、个人资料和排行榜均不下发设备摘要或明文。
+- `views/admin.pug → static/admin.html` 与 `static/admin.js`、`static/styles/admin.css`：小号管理分别分页展示账号和关联边。用户管理通过「设备」按钮打开键盘可关闭的设备配置弹窗。`scripts/test-account-device*.mjs`、`scripts/test-account-password-change.mjs` 与 `scripts/test-admin-security-ui.mjs` 覆盖阈值、权限、明文校验和重启保留、真实 Chromium 上报、改密隔离和设备弹窗。
 
 ### 聊天审计与反广告（issue #134）
 
