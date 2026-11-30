@@ -996,6 +996,11 @@ class LobbyService {
     if (this.gameInstances.has(gameId)) {
       return;
     }
+    if (conf.map_size === 'large' && !this.userStore.isAdminUser(players[0].uid)) {
+      conf.map_size = 'normal';
+      this.sendLobbySystemMessage(io, gameId, '仅管理员可以开启大地图，本局已恢复为标准地图。');
+      this.emitRoomUpdate(io, lobbyId);
+    }
     if (conf.ai_difficulty !== 'normal' && !this.getSimpleBotSettings(players)) {
       conf.ai_difficulty = 'normal';
       this.emitRoomUpdate(io, lobbyId);

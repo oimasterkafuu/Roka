@@ -300,7 +300,9 @@ block content
               | （布尔值）、&#32;
               code map_size
               | （
-              code normal|large
+              code normal
+              |  或管理员房主可用的&#32;
+              code large
               | ）、
               code map_mode
               | （
@@ -315,7 +317,9 @@ block content
               code random
               | ，未知地区回退为&#32;
               code china
-              | 。非空种子会沿用到下一局，清空后每局重新随机。&#32;
+              | 。非空种子会沿用到下一局，清空后每局重新随机。地图大小只接受上述两个精确值。非法值或无权限的大地图请求会拒绝整个 patch 并回发&#32;
+              code room_update
+              | 。普通房主开局时，遗留的大地图配置会自动恢复为标准尺寸。&#32;
           tr
             th 房间设置限制
             td
