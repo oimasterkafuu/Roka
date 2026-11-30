@@ -1031,7 +1031,7 @@ const boot = async (listen = true): Promise<void> => {
   app.post(
     '/api/account-device/observe',
     {
-      bodyLimit: 512,
+      bodyLimit: 16 * 1024,
       logLevel: 'warn',
       errorHandler: (error, request, reply) => {
         if (error.statusCode === 400) return reply.code(400).send({ error: '设备观察数据无效。' });
@@ -1203,6 +1203,16 @@ const boot = async (listen = true): Promise<void> => {
       viewerIsSuperAdmin: userStore.isSuperAdminUser(admin.username),
     });
   });
+
+  app.get<{ Params: { username: string } }>(
+    '/api/admin/users/:username/device-observations',
+    { logLevel: 'warn' },
+    async (request, reply) => {
+      if (!requireAdmin(request, reply)) return;
+      const username = userStore.resolveUsername(request.params.username);
+      return reply.send({ items: username ? accountDeviceStore.listDeviceConfigurations(username) : [] });
+    },
+  );
 
   // 封禁：{ username, permanent?: boolean, durationMs?: number }；permanent 优先。
   app.post('/api/admin/ban', { preHandler: adminActionRateLimitPreHandler }, async (request, reply) => {

@@ -367,6 +367,16 @@
         </div>
       </div>
     </div>
+    <dialog class="dialog" id="device-dialog" aria-labelledby="device-dialog-title">
+      <div class="device-dialog-header">
+        <h3 class="dialog-title" id="device-dialog-title">设备配置</h3>
+        <form method="dialog">
+          <button class="btn btn-ghost btn-sm" type="submit" autofocus="autofocus">关闭</button>
+        </form>
+      </div>
+      <p id="device-dialog-status" role="status"></p>
+      <div id="device-dialog-items"></div>
+    </dialog>
     <script src="/username.js?v={{V}}"></script>
     <script src="/admin.js?v={{V}}"></script>
   </body>

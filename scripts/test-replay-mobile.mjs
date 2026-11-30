@@ -14,9 +14,25 @@ const leaderboard = Array.from({ length: 14 }, (_, index) => ({
   dead: 0,
   class_: '',
 }));
-const replay=Buffer.from(await encodeRpl(await recordFixture({map_mode:'random',map_region:'china',map_token:'mobile',
-  width_ratio:0.85,height_ratio:0.85,swamp_ratio:0.1,speed:1,fog_mode:'explored',allow_team:true,
-  player_names:leaderboard.map(p=>p.uid),player_teams:leaderboard.map(p=>p.team)},lastFrame)));
+const replayMeta = {
+  map_mode: 'random',
+  map_region: 'china',
+  map_token: 'mobile',
+  width_ratio: 0.85,
+  height_ratio: 0.85,
+  swamp_ratio: 0.1,
+  speed: 1,
+  fog_mode: 'explored',
+  allow_team: true,
+  player_names: leaderboard.map((p) => p.uid),
+  player_teams: leaderboard.map((p) => p.team),
+};
+const replay = Buffer.from(await encodeRpl(await recordFixture(replayMeta, lastFrame)));
+const replayWithAI = Buffer.from(
+  await encodeRpl(
+    await recordFixture({ ...replayMeta, server_bot_seats: [1], ai_difficulty: 'simple' }, lastFrame),
+  ),
+);
 
 const browser = await chromium.launch({
   headless: true,
@@ -43,7 +59,7 @@ try {
     return route.fulfill({ path: `static${url.pathname}` }).catch(() => route.fulfill({ status: 404 }));
   });
   await page.addInitScript((fixture) => {
-    sessionStorage.setItem('roka_local_replay', fixture);
+    if (!sessionStorage.getItem('roka_local_replay')) sessionStorage.setItem('roka_local_replay', fixture);
     localStorage.scale = '3';
     document.addEventListener('gotpointercapture', (event) => {
       if (event.target.id === 'replay-stats-canvas') window.chartPointerId = event.pointerId;
@@ -64,6 +80,9 @@ try {
 
   await page.waitForFunction(() => window.replay_stats_base);
   await title.waitFor({ state: 'visible' });
+  const difficulty = page.locator('#replay-ai-difficulty');
+  assert.equal(await difficulty.boundingBox(), null);
+  assert.equal(await difficulty.textContent(), '');
   assert.match(await title.textContent(), /队伍/);
   assert.equal(await ranking.locator('tr.lb-member').count(), leaderboard.length);
   assert(await page.locator('#replay-error-alert').isHidden());
@@ -222,8 +241,30 @@ try {
   await page.setViewportSize({ width: 390, height: 844 });
   await assertMobileLayout();
   assert.equal((await title.boundingBox()).y, bannerBox.height);
+  await page.evaluate(
+    (fixture) => sessionStorage.setItem('roka_local_replay', fixture),
+    replayWithAI.toString('base64'),
+  );
+  await page.reload();
+  await difficulty.waitFor({ state: 'visible' });
+  assert.equal(await difficulty.textContent(), 'AI 难度：简单');
+  for (const seats of [undefined, [], { seat: 1 }, [null, 0, '1']]) {
+    await page.evaluate((seats) => {
+      replay_data.meta.managed_bots = [1];
+      rcnt = 1;
+      replayStart();
+      if (seats === undefined) delete replay_data.meta.managed_bots;
+      else replay_data.meta.managed_bots = seats;
+      rcnt = 1;
+      replayStart();
+    }, seats);
+    assert.equal(await difficulty.boundingBox(), null);
+    assert.equal(await difficulty.textContent(), '');
+  }
   assert.deepEqual(errors, []);
-  console.log('replay mobile browser tests passed (390, 320, 844 and 1440 px)');
+  console.log(
+    'replay mobile browser tests and managed bot difficulty visibility passed (390, 320, 844 and 1440 px)',
+  );
 } finally {
   await browser.close();
 }

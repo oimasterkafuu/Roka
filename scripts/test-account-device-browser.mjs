@@ -60,25 +60,44 @@ async function visitAndObserve(page) {
   return (await response).request().postDataJSON();
 }
 
-test('the normal home page observes authenticated users using only digests', async (testContext) => {
+test('the authenticated home page observes device details with the original digests', async (testContext) => {
   let username = '';
   const requests = [];
-  const page = await mockPage(testContext, (url) => {
-    if (url.pathname === '/api/auth/me') {
-      requests.push('auth');
-      return username ? { json: { username } } : { status: 401, json: {} };
-    }
-    if (url.pathname === observeUrl) {
-      requests.push('observe');
-      return { json: { ok: true } };
-    }
-  });
+  const page = await mockPage(
+    testContext,
+    (url) => {
+      if (url.pathname === '/api/auth/me') {
+        requests.push('auth');
+        return username ? { json: { username } } : { status: 401, json: {} };
+      }
+      if (url.pathname === observeUrl) {
+        requests.push('observe');
+        return { json: { ok: true } };
+      }
+    },
+    {
+      locale: 'en-US',
+      timezoneId: 'Asia/Shanghai',
+      screen: { width: 1600, height: 900 },
+      deviceScaleFactor: 1.25,
+    },
+  );
   await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'languages', { value: ['en-US', 'zh-CN', 'ja'] });
     const draw = CanvasRenderingContext2D.prototype.fillText;
+    const readPixels = CanvasRenderingContext2D.prototype.getImageData;
     window.featureDraws = 0;
     CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
-      if (text === 'Roka 012345') window.featureDraws += 1;
+      if (text === 'Roka 012345') {
+        window.featureDraws += 1;
+        this.featureCanvas = true;
+      }
       return draw.call(this, text, ...args);
+    };
+    CanvasRenderingContext2D.prototype.getImageData = function (...args) {
+      const pixels = readPixels.call(this, ...args);
+      if (this.featureCanvas) window.featurePixelHash = window.crypto.subtle.digest('SHA-256', pixels.data);
+      return pixels;
     };
   });
   await page.goto(base);
@@ -88,29 +107,83 @@ test('the normal home page observes authenticated users using only digests', asy
 
   username = 'Alice';
   const first = await visitAndObserve(page);
-  const supportsRender = await page.evaluate(() => {
+  const expectedRender = await page.evaluate(() => {
     const gl = document.createElement('canvas').getContext('webgl');
-    const supported = !!gl?.getExtension('WEBGL_debug_renderer_info');
+    const debug = gl?.getExtension('WEBGL_debug_renderer_info');
+    const info = debug && {
+      vendor: gl.getParameter(debug.UNMASKED_VENDOR_WEBGL),
+      renderer: gl.getParameter(debug.UNMASKED_RENDERER_WEBGL),
+    };
     gl?.getExtension('WEBGL_lose_context')?.loseContext();
-    return supported;
+    return info ?? null;
   });
+  const supportsRender = !!expectedRender;
   if (process.env.ROKA_REQUIRE_WEBGL === '1') assert.equal(supportsRender, true);
   assert.deepEqual(requests.slice(0, 3), ['auth', 'auth', 'observe']);
   const raw = await page.evaluate(() => localStorage.getItem('roka-account-device'));
   assert.match(raw, digest);
   assert.deepEqual(Object.keys(first).sort(), [
+    'deviceInfo',
     'environmentHash',
     ...(supportsRender ? ['renderHash'] : []),
     'scope',
     'tokenDigest',
   ]);
   assert.equal(first.scope, 'browser');
-  assert.match(first.environmentHash, digest);
-  if (supportsRender) assert.match(first.renderHash, digest);
-  assert.equal(
-    first.tokenDigest,
-    createHash('sha256').update(`roka-account-device:${base}:browser:${raw}`).digest('hex'),
-  );
+  const expected = await page.evaluate(() => ({
+    userAgent: navigator.userAgent,
+    platform: navigator.platform,
+    languages: ['en-US', 'zh-CN', 'ja'],
+    timeZone: 'Asia/Shanghai',
+    browserFamily: 'chromium',
+    browserVersionBucket: Math.floor(Number(navigator.userAgent.match(/Chrome\/(\d+)/)[1]) / 5) * 5,
+    os: /Linux/.test(navigator.userAgent) ? 'linux' : /Windows/.test(navigator.userAgent) ? 'windows' : 'mac',
+    screen: {
+      width: 1600,
+      height: 900,
+      orientation: screen.orientation.type,
+      colorDepth: screen.colorDepth,
+      devicePixelRatio: 1.25,
+    },
+    hardware: {
+      hardwareConcurrency: navigator.hardwareConcurrency,
+      deviceMemory: navigator.deviceMemory ?? null,
+      maxTouchPoints: navigator.maxTouchPoints,
+    },
+    capabilities: {
+      webAssembly: 'WebAssembly' in window,
+      offscreenCanvas: 'OffscreenCanvas' in window,
+      webgl2: 'WebGL2RenderingContext' in window,
+      mediaSource: 'MediaSource' in window,
+      videoDecoder: 'VideoDecoder' in window,
+      sharedWorker: 'SharedWorker' in window,
+    },
+  }));
+  assert.deepEqual(first.deviceInfo, {
+    environment: expected,
+    ...(supportsRender ? { render: expectedRender } : {}),
+  });
+  const hash = (kind, value) =>
+    createHash('sha256').update(`roka-account-device:${base}:${kind}:${value}`).digest('hex');
+  const environmentInput = [
+    [expected.browserFamily, expected.browserVersionBucket],
+    expected.os,
+    expected.platform,
+    hash('languages', '["en-us","zh-cn","ja"]'),
+    hash('timezone', expected.timeZone),
+    Object.values(expected.screen),
+    Object.values(expected.hardware),
+    Object.values(expected.capabilities),
+  ];
+  assert.equal(first.environmentHash, hash('environment-v2', JSON.stringify(environmentInput)));
+  assert.equal(first.tokenDigest, hash('browser', raw));
+  if (supportsRender) {
+    const canvasHash = await page.evaluate(async () =>
+      Array.from(new Uint8Array(await window.featurePixelHash)),
+    );
+    const gpuHash = hash('webgl', JSON.stringify([expectedRender.vendor, expectedRender.renderer]));
+    assert.equal(first.renderHash, hash('render-v2', gpuHash + Buffer.from(canvasHash).toString('hex')));
+  }
   assert.equal(JSON.stringify(first).includes(raw), false);
   const repeat = page.waitForResponse((item) => new URL(item.url()).pathname === observeUrl);
   await page.evaluate(() => window.rokaObserveAccountDevice());
@@ -159,7 +232,7 @@ test('blocked persistent storage uses an ephemeral digest and unavailable Subtle
   assert.equal(await noSubtle.evaluate(() => localStorage.getItem('roka-account-device')), null);
 });
 
-test('blocked WebGL or canvas readback still reports token and environment digests', async (testContext) => {
+test('blocked WebGL or canvas readback still reports token and environment details', async (testContext) => {
   const handler = (url) => {
     if (url.pathname === '/api/auth/me') return { json: { username: 'Alice' } };
     if (url.pathname === observeUrl) return { json: { ok: true } };
@@ -180,9 +253,11 @@ test('blocked WebGL or canvas readback still reports token and environment diges
   });
   for (const page of [noWebGL, noCanvas]) {
     const payload = await visitAndObserve(page);
-    assert.deepEqual(Object.keys(payload).sort(), ['environmentHash', 'scope', 'tokenDigest']);
+    assert.deepEqual(Object.keys(payload).sort(), ['deviceInfo', 'environmentHash', 'scope', 'tokenDigest']);
     assert.match(payload.environmentHash, digest);
     assert.match(payload.tokenDigest, digest);
+    assert.deepEqual(Object.keys(payload.deviceInfo), ['environment']);
+    assert.equal(payload.deviceInfo.environment.userAgent, await page.evaluate(() => navigator.userAgent));
   }
 });
 
@@ -190,14 +265,14 @@ test('the admin tab renders group and account counts, paginates, and handles emp
   const now = Date.UTC(2026, 10, 29);
   const browserEvidence = { kind: 'browser', weight: 100, confidence: 'high' };
   const environment = { kind: 'environment', weight: 45, confidence: 'medium' };
-  const session = { kind: 'session', weight: 15, confidence: 'low' };
+  const render = { kind: 'render', weight: 75, confidence: 'medium-high' };
   const group = {
     id: 'alice',
     accountCount: 3,
     deviceCount: 2,
-    confidence: 'medium',
-    score: 60,
-    evidence: [browserEvidence, environment, session],
+    confidence: 'high',
+    score: 100,
+    evidence: [browserEvidence, render, environment],
     firstSeenAt: now,
     lastSeenAt: now,
   };
@@ -229,7 +304,7 @@ test('the admin tab renders group and account counts, paginates, and handles emp
             : [{ username: '<img src=x>', evidence: [browserEvidence] }];
         const edge = url.searchParams.has('edgePage')
           ? { accounts: ['Bob', 'Charlie'], score: 100, evidence: [browserEvidence], confidence: 'high' }
-          : { accounts: ['Alice', 'Bob'], score: 60, evidence: [environment, session], confidence: 'medium' };
+          : { accounts: ['Alice', 'Bob'], score: 100, evidence: [render, environment], confidence: 'high' };
         return { json: { group, accounts: { items, total: 3 }, edges: { items: [edge], total: 2 } } };
       }
     },
@@ -245,7 +320,7 @@ test('the admin tab renders group and account counts, paginates, and handles emp
   await groupItem.getByText('3 个账号 · 2 个浏览器或会话令牌').waitFor();
   assert.match(
     await groupItem.locator('summary').textContent(),
-    /组内最低边分 60.*置信度 中.*浏览器环境摘要（中，45 分）.*首次：.*最近：/s,
+    /组内最低边分 100.*置信度 高.*浏览器环境摘要（中，45 分）.*首次：.*最近：/s,
   );
   assert.equal(await groupItem.getByText('Alice').count(), 0);
   await groupItem.locator('summary').click();
@@ -258,7 +333,7 @@ test('the admin tab renders group and account counts, paginates, and handles emp
     'Alice',
     'Bob',
   ]);
-  await groupItem.getByText('Alice ↔ Bob · 60 分 · 中').waitFor();
+  await groupItem.getByText('Alice ↔ Bob · 100 分 · 高').waitFor();
   await groupItem.getByRole('button', { name: '加载更多关联边' }).click();
   await groupItem.getByText('Bob ↔ Charlie · 100 分 · 高').waitFor();
   await groupItem.getByRole('button', { name: '加载更多账号' }).click();

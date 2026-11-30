@@ -176,6 +176,32 @@ const bot = {
   startedAt: now,
   connected: true,
 };
+const unsafeDeviceText = '<img src=x onerror=window.injected=true>';
+const deviceEnvironment = {
+  userAgent: `Test UA ${unsafeDeviceText} ${'long-value'.repeat(30)}`,
+  platform: 'Test platform',
+  languages: ['zh-CN', 'en-US'],
+  timeZone: 'Asia/Shanghai',
+  browserFamily: 'chromium',
+  browserVersionBucket: 145,
+  os: 'linux',
+  screen: {
+    width: 1920,
+    height: 1080,
+    orientation: 'landscape-primary',
+    colorDepth: 24,
+    devicePixelRatio: 1.25,
+  },
+  hardware: { hardwareConcurrency: 8, deviceMemory: 4, maxTouchPoints: 2 },
+  capabilities: {
+    webAssembly: true,
+    offscreenCanvas: false,
+    webgl2: true,
+    mediaSource: true,
+    videoDecoder: false,
+    sharedWorker: true,
+  },
+};
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
@@ -269,6 +295,82 @@ try {
     await page.locator('#tab-users').click();
     await page.waitForFunction(() => document.querySelectorAll('#users-body tr').length === 4);
     assert.equal(await page.evaluate(() => location.hash), '#users');
+    const devices = (username) =>
+      page
+        .locator('#users-body tr')
+        .filter({ hasText: username })
+        .getByRole('button', { name: '设备', exact: true });
+    assert.equal(await page.getByRole('button', { name: '设备', exact: true }).count(), 4);
+    let releaseDevices;
+    const delayed = new Promise((resolve) => {
+      releaseDevices = resolve;
+    });
+    let deviceRequests = 0;
+    await page.route('**/api/admin/users/*/device-observations', async (route) => {
+      deviceRequests += 1;
+      if (route.request().url().includes('/new_peer/')) {
+        await delayed;
+        return route.fulfill({
+          json: {
+            items: [
+              {
+                lastSeenAt: now,
+                environment: deviceEnvironment,
+                renders: [{ vendor: 'GPU vendor', renderer: unsafeDeviceText }],
+              },
+              {
+                lastSeenAt: now - 3600000,
+                environment: { ...deviceEnvironment, platform: 'Second device' },
+                renders: [],
+              },
+            ],
+          },
+        });
+      }
+      if (route.request().url().includes('/banned_peer/')) return route.fulfill({ status: 500, json: {} });
+      return route.fulfill({ json: { items: [] } });
+    });
+    assert.equal(deviceRequests, 0);
+    const deviceDialog = page.getByRole('dialog');
+    const deviceOpener = devices('new_peer');
+    await deviceOpener.click();
+    await deviceDialog.getByText('正在加载设备配置…').waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement.textContent), '关闭');
+    releaseDevices();
+    await deviceDialog.getByText('GPU vendor', { exact: true }).waitFor();
+    const displayed = await deviceDialog.textContent();
+    for (const text of [
+      deviceEnvironment.userAgent,
+      'Second device',
+      'Asia/Shanghai',
+      'zh-CN、en-US',
+      '1920 × 1080',
+      '1.25',
+      '4 GiB',
+      'WebGL2：支持',
+      'VideoDecoder：不支持',
+      '未记录',
+      '2026-11-17 20:00',
+      unsafeDeviceText,
+    ]) {
+      assert.ok(displayed.includes(text), text);
+    }
+    assert.equal(await deviceDialog.locator('img, script').count(), 0);
+    const deviceBox = await deviceDialog.boundingBox();
+    assert.ok(deviceBox.x >= 0 && deviceBox.x + deviceBox.width <= width);
+    assert.ok(await deviceDialog.evaluate((dialog) => dialog.scrollWidth <= dialog.clientWidth));
+    await page.keyboard.press('Escape');
+    await deviceDialog.waitFor({ state: 'hidden' });
+    assert.ok(await deviceOpener.evaluate((button) => document.activeElement === button));
+    await devices('grass').click();
+    await deviceDialog.getByText('暂无设备配置记录。').waitFor();
+    assert.ok(!(await deviceDialog.textContent()).includes('GPU vendor'));
+    await deviceDialog.getByRole('button', { name: '关闭' }).click();
+    await devices('banned_peer').click();
+    await deviceDialog.getByText('设备配置加载失败。').waitFor();
+    assert.ok(!(await deviceDialog.textContent()).includes('GPU vendor'));
+    await deviceDialog.getByRole('button', { name: '关闭' }).click();
+    assert.equal(deviceRequests, 3);
     await page.locator('#user-search').fill('203.0.113.12');
     assert.equal(await page.locator('#users-body tr').count(), 2, 'exact IP lists every associated account');
     await page.locator('#user-search').fill('new_peer');
@@ -369,7 +471,7 @@ try {
   assert.equal(await noJs.locator('#chat-audit').isVisible(), true);
   await noJs.close();
   console.log(
-    'PASS Chromium admin dashboard, tabs/hash, search, scan, risk links, chat/bot, 1440/390 and no-JS',
+    'PASS Chromium admin dashboard, device dialogs, tabs/hash, search, scan, risk links, chat/bot, 1440/390 and no-JS',
   );
 } finally {
   await browser?.close();
