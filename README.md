@@ -100,9 +100,11 @@ pnpm run start
 
 ## 小号管理
 
-已登录的浏览器打开首页时，通过同源 `POST /api/account-device/observe` 上报设备观察，生产传输使用现有 HTTPS/TLS。`tokenDigest` 与 `scope` 成对使用，环境摘要和渲染摘要分别与 `deviceInfo.environment` 和 `deviceInfo.render` 成对上报。环境明文包括完整 UA、`navigator.platform`、完整语言列表、IANA 时区、浏览器家族和版本桶、操作系统分类、屏幕宽高及方向、色深、像素比、逻辑核心数、设备内存、触点数，以及 WebAssembly、OffscreenCanvas、WebGL2、MediaSource、VideoDecoder、SharedWorker 的支持情况。渲染明文包括 WebGL 调试扩展提供的未屏蔽厂商和渲染器。摘要和明文来自同一次采集，重复上报复用当前页面的计算结果。WebGL 或 Canvas 不可用时省略渲染摘要和对应明文，也允许仅上报令牌摘要。接口按当前会话识别账号，严格校验字段及类型，限制请求体为 16 KiB，仅返回 `{ok:true}` 且禁止缓存。
+已登录的浏览器打开首页时，通过同源 `POST /api/account-device/observe` 上报设备观察。生产继续使用 HTTPS/TLS，浏览器在 TLS 之上用 Web Crypto 对整个请求体做应用层混合加密。已登录的同源 `GET /api/account-device/public-key` 返回 Base64 编码的 SPKI DER 公钥 `publicKey`，响应禁止缓存。浏览器可在同一页面复用公钥，每次请求都生成新的 AES-256 密钥和 12 字节随机 IV。RSA-OAEP（3072 位、SHA-256）封装 AES 密钥，AES-GCM 加密 UTF-8 JSON 并附加 16 字节认证标签。接口仅接受 `application/octet-stream`，旧 JSON 请求返回 415。信封依次为 4 字节 `RDEV`、1 字节版本 `1`、2 字节大端封装密钥长度 `384`、封装密钥、IV、密文和认证标签。`RDEV` 和版本字节作为 AES-GCM 的附加认证数据。接口按当前会话识别账号，限制整个信封为 16 KiB，解密后按原 schema 严格校验，成功返回 `{ok:true}` 且禁止缓存。缺少所需 Web Crypto 能力时静默跳过上报。
 
-设备数据库 `ROKA_DATA_DIR/account-devices.json`（默认 `data/account-devices.json`）沿用版本 2，以 `0600` 权限写入并刷盘后原子替换。摘要以区分证据类型的 HMAC 保存，环境和渲染记录下各账号的 `deviceInfo` 数组保存不同的明文快照和各自的最近观测时间。渲染快照引用同次上报的环境快照，供站主分析设备运行能力。历史版本 2 观察在重启后保留，未采集明文的记录缺省该字段。同一登录会话对同一摘要的重复报告只计一次，相同的明文快照更新最近观测时间。设备观察不收集 IP，不上传原始随机令牌、Cookie 数据、Canvas 像素或图像。持久存储不可用时退回标签页会话存储，再退回当前页面内存。缺少安全随机数或摘要能力时跳过上报。
+`tokenDigest` 与 `scope` 成对使用，环境摘要和渲染摘要分别与 `deviceInfo.environment` 和 `deviceInfo.render` 成对上报。环境明文包括完整 UA、`navigator.platform`、完整语言列表、IANA 时区、浏览器家族和版本桶、操作系统分类、屏幕宽高及方向、色深、像素比、逻辑核心数、设备内存、触点数，以及 WebAssembly、OffscreenCanvas、WebGL2、MediaSource、VideoDecoder、SharedWorker 的支持情况。渲染明文包括 WebGL 调试扩展提供的未屏蔽厂商和渲染器。摘要和明文来自同一次采集，重复上报复用当前页面的计算结果。WebGL 或 Canvas 不可用时省略渲染摘要和对应明文，也允许仅上报令牌摘要。
+
+服务首次启动时在 `ROKA_DATA_DIR/account-device-private.pem`（默认 `data/account-device-private.pem`）以 `0600` 权限原子写入独立私钥文件，重启后复用该文件并从中派生公钥。设备数据库 `ROKA_DATA_DIR/account-devices.json`（默认 `data/account-devices.json`）沿用版本 2，以 `0600` 权限写入并刷盘后原子替换。服务端解密后仍按原格式落盘，摘要以区分证据类型的 HMAC 保存，环境和渲染记录下各账号的 `deviceInfo` 数组保存不同的明文快照和各自的最近观测时间，管理员照常查看。渲染快照引用同次上报的环境快照，供站主分析设备运行能力。历史版本 2 观察在重启后保留，未采集明文的记录缺省该字段。同一登录会话对同一摘要的重复报告只计一次，相同的明文快照更新最近观测时间。设备观察不收集 IP，不上传原始随机令牌、Cookie 数据、Canvas 像素或图像。持久存储不可用时退回标签页会话存储，再退回当前页面内存。
 
 每对账号的持久浏览器令牌、渲染摘要、环境摘要和临时会话令牌分别计 200、75、45、15 分。每种证据只加权一次，总分封顶 200。先排除已改密隔离及已不存在的账号，再用达到 100 分的边组成候选连通组。候选组有五个及以下账号时，保留这些边。超过五个账号时，在原候选组内仅保留持久浏览器令牌独立达到 200 分的边，重新计算连通组。在这个严格阶段，渲染、环境和临时会话三项合计最多 135 分，只作为已由浏览器令牌确认的边的补充证据展示。拆出的组继续沿用严格规则，即使组内只剩五个及以下账号。后台展示和 Rating 代表筛选均使用最终分组，分组置信度取决于组内最低边分。不同使用者共用设备或环境时也可能被关联，分数仅供人工复核。登录后成功修改密码会在同一次账号写盘中标记隔离，其余有效成员重新参与分组。该账号之后的观察也排除在分组之外。
 

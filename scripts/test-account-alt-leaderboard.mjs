@@ -5,6 +5,13 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { LEADERBOARD_INACTIVITY_MS, UserStore } from '../dist/auth-store.js';
 import { AccountDeviceStore } from '../dist/server/account-device-store.js';
+import {
+  deviceContentType,
+  encryptDeviceObservation,
+  importDevicePublicKey,
+  observeUrl,
+  publicKeyUrl,
+} from './account-device-test-fixture.mjs';
 import { seedRatings } from './rating-test-fixture.mjs';
 
 const password = 'test-password-1';
@@ -88,7 +95,12 @@ test('a browser-confirmed group of six has one Rating representative', async (co
 test('Rating ranks final browser components and recomputes after password isolation', async (context) => {
   const ratings = { Alpha: 2500, Bravo: 2400, Charlie: 2300, Delta: 2600, Echo: 2200, Foxtrot: 2000 };
   const { users, devices } = await makeStore(context, ratings);
-  const weak = { scope: 'session', tokenDigest: 'b'.repeat(64), environmentHash: 'c'.repeat(64), renderHash: 'd'.repeat(64) };
+  const weak = {
+    scope: 'session',
+    tokenDigest: 'b'.repeat(64),
+    environmentHash: 'c'.repeat(64),
+    renderHash: 'd'.repeat(64),
+  };
   for (const username of Object.keys(ratings)) await devices.observe(username, username, weak);
   for (const username of ['Alpha', 'Bravo']) await devices.observe(username, username, token);
   for (const username of ['Charlie', 'Delta']) {
@@ -206,8 +218,16 @@ test('public HTTP leaderboard and profiles update after observe and successful p
     const main = await login('MAIN');
     const alt = await login('alt');
     const shadow = await login('shadow');
+    const key = await app.inject({ url: publicKeyUrl, headers: { cookie: main } });
+    assert.equal(key.statusCode, 200);
+    const publicKey = importDevicePublicKey(key.json().publicKey);
     const observe = async (cookie) => {
-      const response = await post('/api/account-device/observe', token, cookie);
+      const response = await app.inject({
+        method: 'POST',
+        url: observeUrl,
+        payload: encryptDeviceObservation(publicKey, token),
+        headers: { cookie, 'content-type': deviceContentType },
+      });
       assert.equal(response.statusCode, 200);
       assert.deepEqual(response.json(), { ok: true });
     };

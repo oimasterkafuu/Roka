@@ -35,6 +35,12 @@
 - 房间 `fog_mode` 为 `normal | explored | visible`；服务端按 Tick 计算队伍视野、维护差分基线和最后所见建筑记忆。普通己方格提供 3×3 视野，己方指挥所/主城提供 5×5 视野，孤军只看自身；客户端不得从全知棋盘推测实时探索历史。
 - `RKL1` 原档只存操作、事件和校验；观看 worker 用同一引擎逐 Tick 还原队伍可见性和建筑记忆；改动协议时同时更新存储、编码、解码、缓存校验和测试，不增加旧格式兼容路径。
 
+## 设备观察协议
+
+- 生产 HTTPS/TLS 之上使用应用层混合加密。已登录的同源 `GET /api/account-device/public-key` 返回 Base64 SPKI DER 公钥，`POST /api/account-device/observe` 仅接受 `application/octet-stream` 的 `RDEV` v1 信封。两条路由均 `no-store`，观察信封上限 16 KiB，设备观察请求不记入 IP 活动。
+- 每次请求用 RSA-OAEP（3072 位、SHA-256）封装新 AES-256 密钥，用 AES-GCM、随机 12 字节 IV 和 16 字节标签加密整个 UTF-8 JSON，magic 和版本作为附加认证数据。16 位大端封装长度固定为 384。私钥独立原子写入 `ROKA_DATA_DIR/account-device-private.pem`（`0600`）并跨重启复用。私钥仅留在服务端数据目录。
+- 服务端解密后沿用原 schema 校验、设备数据库明文配置与管理员查询。旧 JSON 请求返回 415。测试只使用临时目录生成的私钥，并通过公开公钥和 `scripts/account-device-test-fixture.mjs` 构造测试请求。
+
 ## 分支与推送流程
 
 - **任何更新完成并验证后，第一时间推送到 GitHub**。生产部署以 GitHub `main` 为准（webhook 触发自动 `git reset --hard origin/main` + 构建 + 重启）：只在本地改等于没有生效，且未推送的本地改动会被下一次自动部署直接覆盖丢失。

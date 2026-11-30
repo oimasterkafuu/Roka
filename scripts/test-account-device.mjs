@@ -1,11 +1,24 @@
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
+import { createHmac, generateKeyPairSync, randomBytes } from 'node:crypto';
+import { createRequire } from 'node:module';
+import {
+  ciphertextOffset,
+  deviceContentType,
+  encryptDeviceBytes,
+  encryptDeviceObservation,
+  importDevicePublicKey,
+  ivOffset,
+  observeUrl,
+  publicKeyUrl,
+  wrappedKeyOffset,
+} from './account-device-test-fixture.mjs';
 import { seedRatings } from './rating-test-fixture.mjs';
 import { mkdtemp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { UserStore } from '../dist/auth-store.js';
+import { loadAccountDeviceCrypto } from '../dist/server/account-device-crypto.js';
 import { AccountDeviceStore, qualifiesForAssociation } from '../dist/server/account-device-store.js';
 
 const secret = 'account-device-tests';
@@ -281,16 +294,33 @@ test('mixed candidates retain only browser components, independent of observatio
   };
   const store = await build(dir, observations);
   const reversed = await build(path.join(dir, 'reversed'), observations.toReversed());
-  assert.deepEqual(store.listAccountGroups(), [['Alice', 'Bob', 'Charlie'], ['David', 'Eve']]);
+  assert.deepEqual(store.listAccountGroups(), [
+    ['Alice', 'Bob', 'Charlie'],
+    ['David', 'Eve'],
+  ]);
   assert.deepEqual(reversed.listAccountGroups(), store.listAccountGroups());
 
   const first = store.getGroup('alice', 1, 1);
   const second = store.getGroup('david', 1, 1);
-  assert.deepEqual(store.listGroups(1), { items: [first.group, second.group], page: 1, pageSize: 20, total: 2 });
+  assert.deepEqual(store.listGroups(1), {
+    items: [first.group, second.group],
+    page: 1,
+    pageSize: 20,
+    total: 2,
+  });
   assert.deepEqual(store.listGroups(2), { items: [], page: 2, pageSize: 20, total: 2 });
   assert.equal(store.getGroup('frank', 1, 1), null);
-  assert.deepEqual(first.edges.items.map(({ accounts }) => accounts), [['Alice', 'Bob'], ['Bob', 'Charlie']]);
-  assert.deepEqual(second.edges.items.map(({ accounts }) => accounts), [['David', 'Eve']]);
+  assert.deepEqual(
+    first.edges.items.map(({ accounts }) => accounts),
+    [
+      ['Alice', 'Bob'],
+      ['Bob', 'Charlie'],
+    ],
+  );
+  assert.deepEqual(
+    second.edges.items.map(({ accounts }) => accounts),
+    [['David', 'Eve']],
+  );
 
   assert.equal(first.group.count, 8);
   assert.equal(second.group.count, 5);
@@ -473,7 +503,10 @@ test('list and detail paginate only qualifying groups and pairs', async (testCon
     await store.observe(username, 'bridge', features, instant);
   }
   assert.equal(store.listGroups(1).items[0].id, 'hub00');
-  assert.deepEqual(store.listGroups(2).items.map(({ id }) => id), ['pair19a']);
+  assert.deepEqual(
+    store.listGroups(2).items.map(({ id }) => id),
+    ['pair19a'],
+  );
   assert.equal(store.listGroups(2).total, 21);
   assert.equal(store.getGroup('pair19a', 1, 1).edges.total, 1);
   assert.equal(store.getGroup('singleton', 1, 1), null);
@@ -485,7 +518,21 @@ test('list and detail paginate only qualifying groups and pairs', async (testCon
   assert.deepEqual(detail.edges.items[0].accounts, ['hub01', 'hub02']);
 });
 
-test('HTTP observation is authenticated and private admin summaries and details leave public DTOs unchanged', async (testContext) => {
+test('key initialization creates a missing data directory and concurrent starts reuse a single private key', async (testContext) => {
+  const { dir } = await temporaryData(testContext);
+  const dataDir = path.join(dir, 'missing');
+  const [first, second] = await Promise.all([
+    loadAccountDeviceCrypto(dataDir),
+    loadAccountDeviceCrypto(dataDir),
+  ]);
+  assert.equal(first.publicKey, second.publicKey);
+  assert.equal((await stat(dataDir)).mode & 0o777, 0o700);
+  assert.deepEqual(await readdir(dataDir), ['account-device-private.pem']);
+  const key = await stat(path.join(dataDir, 'account-device-private.pem'));
+  assert.equal(key.mode & 0o777, 0o600);
+});
+
+test('HTTP observation authenticates encrypted envelopes, preserves privacy, and reuses the key after restart', async (testContext) => {
   const { dir, file } = await temporaryData(testContext);
   const accounts = new UserStore(dir);
   await accounts.ensureReady();
@@ -506,9 +553,16 @@ test('HTTP observation is authenticated and private admin summaries and details 
   });
   const { CaptchaService } = await import('../dist/server/captcha-service.js');
   testContext.mock.method(CaptchaService.prototype, 'verifyAndConsume', () => ({ ok: true }));
-  const { app, boot } = await import('../dist/server.js');
-  await boot(false);
-  const observeUrl = '/api/account-device/observe';
+  const require = createRequire(import.meta.url);
+  const serverPath = require.resolve('../dist/server.js');
+  const start = async () => {
+    delete require.cache[serverPath];
+    const { app, boot } = require(serverPath);
+    await boot(false);
+    return app;
+  };
+  let app = await start();
+  const keyFile = path.join(dir, 'account-device-private.pem');
   const adminUrl = '/api/admin/account-associations';
   const ip = '203.0.113.71';
   const randomToken = 'abcdef01'.repeat(8);
@@ -516,12 +570,12 @@ test('HTTP observation is authenticated and private admin summaries and details 
   const withEnvironment = (value) => ({ environmentHash, deviceInfo: { environment: value } });
   const withRender = (value) => ({ renderHash, deviceInfo: { render: value } });
   const get = (url, cookie) => app.inject({ url, headers: cookie ? { cookie } : {} });
-  const observe = (payload, cookie) =>
+  const sendEnvelope = (payload, cookie, contentType = deviceContentType) =>
     app.inject({
       method: 'POST',
       url: observeUrl,
       payload,
-      headers: { ...(cookie ? { cookie } : {}), 'x-real-ip': ip },
+      headers: { ...(cookie ? { cookie } : {}), 'x-real-ip': ip, 'content-type': contentType },
     });
   const login = async (username) => {
     const response = await app.inject({
@@ -538,6 +592,20 @@ test('HTTP observation is authenticated and private admin summaries and details 
     const alice = await login('alice');
     const bob = await login('Bob');
     const admin = await login('DeviceAdmin');
+    const signedOutKey = await get(publicKeyUrl);
+    assert.equal(signedOutKey.statusCode, 401);
+    assert.equal(signedOutKey.headers['cache-control'], 'no-store');
+    const keyResponse = await get(publicKeyUrl, alice);
+    assert.equal(keyResponse.statusCode, 200);
+    assert.equal(keyResponse.headers['cache-control'], 'no-store');
+    const keyJson = keyResponse.json();
+    assert.deepEqual(Object.keys(keyJson), ['publicKey']);
+    const publicKey = importDevicePublicKey(keyJson.publicKey);
+    assert.equal(publicKey.asymmetricKeyType, 'rsa');
+    assert.equal(publicKey.asymmetricKeyDetails.modulusLength, 3072);
+    const keyStats = await stat(keyFile);
+    assert.equal(keyStats.mode & 0o777, 0o600);
+    const observe = (payload, cookie) => sendEnvelope(encryptDeviceObservation(publicKey, payload), cookie);
     const publicUrls = ['/api/profile/Alice', '/api/leaderboard'];
     const before = await Promise.all(publicUrls.map(async (url) => (await get(url)).json()));
     assert.equal(before[1].items[0].username, 'Alice');
@@ -594,14 +662,47 @@ test('HTTP observation is authenticated and private admin summaries and details 
     );
     assert.equal(oversized.statusCode, 413);
     assert.equal(oversized.headers['cache-control'], 'no-store');
-    const malformed = await app.inject({
-      method: 'POST',
-      url: observeUrl,
-      payload: `{${privateFeature}`,
-      headers: { cookie: alice, 'content-type': 'application/json' },
-    });
-    assert.equal(malformed.statusCode, 400);
-    assert.deepEqual(malformed.json(), { error: '设备观察数据无效。' });
+    const valid = encryptDeviceObservation(publicKey, token);
+    const flipByte = (offset) => {
+      const payload = Buffer.from(valid);
+      payload[offset] ^= 1;
+      return payload;
+    };
+    const wrongPublicKey = generateKeyPairSync('rsa', { modulusLength: 3072 }).publicKey;
+    const invalidEnvelopes = {
+      empty: Buffer.alloc(0),
+      magic: flipByte(0),
+      version: flipByte(4),
+      length: flipByte(6),
+      shortHeader: valid.subarray(0, wrappedKeyOffset - 1),
+      shortWrappedKey: valid.subarray(0, ivOffset - 1),
+      shortIv: valid.subarray(0, ciphertextOffset - 1),
+      missingCiphertext: valid.subarray(0, ciphertextOffset + 16),
+      truncated: valid.subarray(0, -1),
+      trailing: Buffer.concat([valid, Buffer.from([0])]),
+      wrappedKey: flipByte(wrappedKeyOffset),
+      iv: flipByte(ivOffset),
+      ciphertext: flipByte(ciphertextOffset),
+      tag: flipByte(valid.length - 1),
+      wrongRsaKey: encryptDeviceObservation(wrongPublicKey, token),
+      shortAesKey: encryptDeviceBytes(publicKey, Buffer.from(JSON.stringify(token)), randomBytes(16)),
+      invalidJson: encryptDeviceBytes(publicKey, Buffer.from(`{${privateFeature}`)),
+      trailingJson: encryptDeviceBytes(publicKey, Buffer.from(`${JSON.stringify(token)}{}`)),
+      invalidUtf8: encryptDeviceBytes(publicKey, Buffer.from([0xc0, 0xaf])),
+      unencrypted: Buffer.from(JSON.stringify(token)),
+    };
+    for (const [kind, payload] of Object.entries(invalidEnvelopes)) {
+      const response = await sendEnvelope(payload, alice);
+      assert.equal(response.statusCode, 400, kind);
+      assert.equal(response.headers['cache-control'], 'no-store');
+      assert.deepEqual(response.json(), { error: '设备观察数据无效。' });
+    }
+    for (const payload of [JSON.stringify(token), `{${privateFeature}`]) {
+      const response = await sendEnvelope(payload, alice, 'application/json');
+      assert.equal(response.statusCode, 415);
+      assert.equal(response.headers['cache-control'], 'no-store');
+      assert.deepEqual(response.json(), { error: '设备观察请求格式不受支持。' });
+    }
     assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { version: 2, devices: [] });
 
     for (const cookie of [alice, alice]) {
@@ -728,6 +829,20 @@ test('HTTP observation is authenticated and private admin summaries and details 
         'i',
       ),
     );
+
+    const pendingEnvelope = encryptDeviceObservation(publicKey, otherToken);
+    await app.close();
+    app = await start();
+    const restartedKey = await get(publicKeyUrl, alice);
+    assert.equal(restartedKey.statusCode, 200);
+    assert.deepEqual(restartedKey.json(), keyJson);
+    assert.equal((await stat(keyFile)).ino, keyStats.ino);
+    assert.equal((await stat(keyFile)).mode & 0o777, 0o600);
+    assert.equal(await readFile(file, 'utf8'), saved);
+    const pendingResponse = await sendEnvelope(pendingEnvelope, alice);
+    assert.equal(pendingResponse.statusCode, 200);
+    assert.deepEqual(pendingResponse.json(), { ok: true });
+    assert.equal(JSON.parse(await readFile(file, 'utf8')).devices.length, devices.length + 1);
   } finally {
     await app.close();
   }
