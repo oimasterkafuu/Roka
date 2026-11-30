@@ -20,6 +20,7 @@
   - 自动格式化：`pnpm run format`
   - Bot 集成测试：`pnpm run test:bot`（临时数据目录启动服务，两个 random-patch-bot 自动开局）
   - 超级随机专项：`pnpm run test:mega-random`（按地形族分层检查真实引擎输出、地形结构、分区内出生分布、断路、最弱席位、组队、迷雾和逐格回放）。骨架 ID 不得成为房间选项。
+  - 房间大地图仅限管理员房主开启。真实 socket 测试中，需要开启大地图的账号应显式具有管理员权限。引擎与回放仍支持大地图。
 - 提交前最小检查：
   - `pnpm run lint`
   - `pnpm run build`

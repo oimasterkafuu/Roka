@@ -2608,6 +2608,23 @@ const boot = async (listen = true): Promise<void> => {
         const changed: EditableLobbyKey[] = [];
         const hasOwn = (key: string): boolean => Object.prototype.hasOwnProperty.call(payload, key);
 
+        if (hasOwn('map_size')) {
+          const mapSize = payload.map_size;
+          if (mapSize !== 'normal' && mapSize !== 'large') {
+            lobbyService.emitRoomUpdate(io, gid);
+            return;
+          }
+          if (mapSize === 'large' && !userStore.isAdminUser(requester.uid)) {
+            lobbyService.sendLobbySystemMessage(io, roomVal, '仅管理员可以开启大地图。');
+            lobbyService.emitRoomUpdate(io, gid);
+            return;
+          }
+          if (mapSize !== oldConf.map_size) {
+            nextConf.map_size = mapSize;
+            changed.push('map_size');
+          }
+        }
+
         if (hasOwn('ai_difficulty')) {
           const difficulty = payload.ai_difficulty;
           if (!isAiDifficulty(difficulty)) {
@@ -2736,15 +2753,6 @@ const boot = async (listen = true): Promise<void> => {
           if (mapRegion !== oldConf.map_region) {
             nextConf.map_region = mapRegion;
             changed.push('map_region');
-          }
-        }
-
-        if (hasOwn('map_size')) {
-          const mapSizeRaw = String(payload.map_size ?? oldConf.map_size);
-          const mapSize: LobbyConfig['map_size'] = mapSizeRaw === 'large' ? 'large' : 'normal';
-          if (mapSize !== oldConf.map_size) {
-            nextConf.map_size = mapSize;
-            changed.push('map_size');
           }
         }
 
