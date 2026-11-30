@@ -73,6 +73,44 @@ test('live group membership filters the full Rating ranking before top ten and n
   assert.equal(users.getRatingRank('Low').rawRank, 1);
 });
 
+test('a browser-confirmed group of six has one Rating representative', async (context) => {
+  const ratings = { Alpha: 2100, Bravo: 2200, Charlie: 2600, Delta: 2400, Echo: 2500, Foxtrot: 2300 };
+  const { users, devices } = await makeStore(context, { ...ratings, Solo: 2450 });
+  for (const username of Object.keys(ratings)) await devices.observe(username, username, token);
+
+  assert.deepEqual(names(users.listTopRated(10)), ['Charlie', 'Solo']);
+  for (const username of Object.keys(ratings).filter((member) => member !== 'Charlie')) {
+    assertUnranked(users, username);
+  }
+  assert.equal(users.getRatingRank('Solo').rawRank, 2);
+});
+
+test('Rating ranks final browser components and recomputes after password isolation', async (context) => {
+  const ratings = { Alpha: 2500, Bravo: 2400, Charlie: 2300, Delta: 2600, Echo: 2200, Foxtrot: 2000 };
+  const { users, devices } = await makeStore(context, ratings);
+  const weak = { scope: 'session', tokenDigest: 'b'.repeat(64), environmentHash: 'c'.repeat(64), renderHash: 'd'.repeat(64) };
+  for (const username of Object.keys(ratings)) await devices.observe(username, username, weak);
+  for (const username of ['Alpha', 'Bravo']) await devices.observe(username, username, token);
+  for (const username of ['Charlie', 'Delta']) {
+    await devices.observe(username, username, { ...token, tokenDigest: 'e'.repeat(64) });
+  }
+
+  assert.deepEqual(names(users.listTopRated(10)), ['Delta', 'Alpha', 'Echo', 'Foxtrot']);
+  assertUnranked(users, 'Bravo');
+  assertUnranked(users, 'Charlie');
+  assert.equal(users.getRatingRank('Echo').rawRank, 3);
+
+  const sid = await users.createSession('Foxtrot');
+  const nextPassword = 'test-password-2';
+  assert.deepEqual(await users.changePassword('Foxtrot', password, nextPassword, nextPassword, sid), {
+    revokedSessionIds: [],
+  });
+  assert.deepEqual(names(users.listTopRated(10)), ['Delta', 'Foxtrot']);
+  assertUnranked(users, 'Alpha');
+  assertUnranked(users, 'Echo');
+  assert.equal(users.getRatingRank('Foxtrot').rawRank, 2);
+});
+
 test('display Rating and both tie breakers select one representative before eligibility checks', async (context) => {
   const { users, devices, now } = await makeStore(context, { Alpha: 2500, Bravo: 2500, Charlie: 2500 });
   const alpha = users.usersByKey.get('alpha');

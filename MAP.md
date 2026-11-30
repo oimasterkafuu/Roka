@@ -544,7 +544,7 @@ Anti-Human 迷宫决策：`bot/cutoff.cjs` 共享走廊威胁预算，`bot/front
 ### 账号设备关联
 
 - `views/index.pug → static/index.html` 与 `static/account-device.js`：认证后的首页向同源接口上报令牌摘要及同次采集的环境、可选渲染摘要和对应明文。`deviceInfo.environment` 含完整 UA、平台、语言、IANA 时区、浏览器家族和版本桶、OS 分类、屏幕、硬件及平台能力，`deviceInfo.render` 含 WebGL 未屏蔽厂商和渲染器。缓存同页采集和 Canvas 绘制结果，持久存储不可用时使用临时会话令牌。
-- `src/server/account-device-store.ts`：严格校验摘要与明文配对及字段边界，以 `0600` 刷盘并原子替换版本 2 的设备数据库 `ROKA_DATA_DIR/account-devices.json`。环境和渲染记录按 HMAC 摘要和账号在 `accounts[].deviceInfo` 保存不同的明文快照和最近观测时间。渲染快照引用同次上报的环境快照。历史版本 2 的无明文观察照常读取。按认证会话和证据摘要去重，查询时以 100 分为边阈值及总分上限重算分组。隔离账号不参与建边，单账号不返回。
+- `src/server/account-device-store.ts` 严格校验摘要与明文配对及字段边界，以 `0600` 刷盘并原子替换版本 2 的设备数据库 `ROKA_DATA_DIR/account-devices.json`。环境和渲染记录按 HMAC 摘要和账号在 `accounts[].deviceInfo` 保存不同的明文快照和最近观测时间。渲染快照引用同次上报的环境快照。历史版本 2 的无明文观察照常读取。按认证会话和证据摘要去重，查询时排除已改密隔离和不存在的账号。每对账号的持久浏览器、渲染、环境和临时会话证据分别计 200、75、45、15 分，总分封顶 200。先用达到 100 分的边组成候选连通组。至多五个账号的候选组保留原边，超过五个账号的候选组只凭持久浏览器令牌独立达到 200 分的边确认并拆组，即使拆出的小组至多五个账号也沿用严格规则。后台分页与详情及 Rating 代表筛选均使用最终多账号组。
 - `src/auth-store.ts`：修改密码在同一次写盘中更新密码哈希、撤销会话并写入隔离标记。`src/server.ts` 将账号状态注入关联存储，将不分页的组成员提供给 Rating 候选计算，注册认证观察入口 `/api/account-device/observe`（16 KiB、no-store）和管理员关联列表及详情。仅管理员按需访问 `/api/admin/users/:username/device-observations` 可读取指定账号的明文配置与最近观测时间，响应禁止缓存。管理员用户列表、关联列表及详情、公开 DTO、个人资料和排行榜均不下发设备摘要或明文。
 - `views/admin.pug → static/admin.html` 与 `static/admin.js`、`static/styles/admin.css`：小号管理分别分页展示账号和关联边。用户管理通过「设备」按钮打开键盘可关闭的设备配置弹窗。`scripts/test-account-device*.mjs`、`scripts/test-account-password-change.mjs` 与 `scripts/test-admin-security-ui.mjs` 覆盖阈值、权限、明文校验和重启保留、真实 Chromium 上报、改密隔离和设备弹窗。
 
