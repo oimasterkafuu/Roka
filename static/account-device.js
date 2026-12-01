@@ -6,6 +6,8 @@
   var opaqueValue = /^[a-f0-9]{64}$/;
   var sessionToken;
   var features;
+  var publicKeyPromise;
+  var envelopePrefix = new TextEncoder().encode('RDEV\x01');
 
   function hex(bytes) {
     return Array.from(bytes, function (byte) {
@@ -211,6 +213,59 @@
     }
   }
 
+  async function fetchPublicKey() {
+    var response = await fetch('/api/account-device/public-key', {
+      credentials: 'same-origin',
+      cache: 'no-store',
+    });
+    if (!response.ok) throw new Error('Device observation public key unavailable');
+    var { publicKey } = await response.json();
+    var spki = Uint8Array.from(atob(publicKey), (character) => character.charCodeAt(0));
+    var key = await window.crypto.subtle.importKey(
+      'spki',
+      spki,
+      { name: 'RSA-OAEP', hash: 'SHA-256' },
+      false,
+      ['wrapKey'],
+    );
+    if (key.algorithm.modulusLength !== 3072) throw new Error('Invalid device observation public key');
+    return key;
+  }
+
+  async function encryptObservation(observation) {
+    if (!publicKeyPromise) {
+      publicKeyPromise = fetchPublicKey().catch((error) => {
+        publicKeyPromise = undefined;
+        throw error;
+      });
+    }
+    var subtle = window.crypto.subtle;
+    var iv = window.crypto.getRandomValues(new Uint8Array(12));
+    var [publicKey, aesKey] = await Promise.all([
+      publicKeyPromise,
+      subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt']),
+    ]);
+    var plaintext = new TextEncoder().encode(JSON.stringify(observation));
+    var [wrappedKey, ciphertext] = await Promise.all([
+      subtle.wrapKey('raw', aesKey, publicKey, 'RSA-OAEP'),
+      subtle.encrypt(
+        { name: 'AES-GCM', iv, additionalData: envelopePrefix, tagLength: 128 },
+        aesKey,
+        plaintext,
+      ),
+    ]);
+    var wrappedKeyOffset = envelopePrefix.length + 2;
+    var ivOffset = wrappedKeyOffset + wrappedKey.byteLength;
+    var ciphertextOffset = ivOffset + iv.byteLength;
+    var envelope = new Uint8Array(ciphertextOffset + ciphertext.byteLength);
+    envelope.set(envelopePrefix);
+    new DataView(envelope.buffer).setUint16(envelopePrefix.length, wrappedKey.byteLength);
+    envelope.set(new Uint8Array(wrappedKey), wrappedKeyOffset);
+    envelope.set(iv, ivOffset);
+    envelope.set(new Uint8Array(ciphertext), ciphertextOffset);
+    return envelope;
+  }
+
   window.rokaObserveAccountDevice = async function () {
     if (!window.crypto?.subtle || typeof window.crypto.getRandomValues !== 'function') return;
     try {
@@ -229,8 +284,8 @@
         method: 'POST',
         credentials: 'same-origin',
         cache: 'no-store',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(observation),
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: await encryptObservation(observation),
       });
     } catch {}
   };

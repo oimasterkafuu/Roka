@@ -8,9 +8,11 @@ const DIGEST = /^[a-f0-9]{64}$/;
 const PAGE_SIZE = 20;
 const STORE_VERSION = 2;
 const EDGE_THRESHOLD = 100;
-const SCORE_CAP = 100;
+const SMALL_GROUP_LIMIT = 5;
+const LARGE_GROUP_EDGE_THRESHOLD = 200;
+const SCORE_CAP = 200;
 const EVIDENCE = {
-  browser: { confidence: 'high', weight: 100 },
+  browser: { confidence: 'high', weight: 200 },
   render: { confidence: 'medium-high', weight: 75 },
   environment: { confidence: 'medium', weight: 45 },
   session: { confidence: 'low', weight: 15 },
@@ -560,7 +562,6 @@ export class AccountDeviceStore {
           seen: mergeSeen(previous?.seen, entry),
           kinds,
         });
-        parents.set(entry.account, entry.account);
         return true;
       });
       if (kind === 'environment') {
@@ -592,8 +593,15 @@ export class AccountDeviceStore {
       }
       return current;
     };
-    const qualified: { anchor: string; edge: AssociationEdge }[] = [];
-    const linked = new Set<string>();
+    const join = (left: string, right: string) => {
+      if (!parents.has(left)) parents.set(left, left);
+      if (!parents.has(right)) parents.set(right, right);
+      const leftRoot = root(left);
+      const rightRoot = root(right);
+      if (leftRoot < rightRoot) parents.set(rightRoot, leftRoot);
+      if (rightRoot < leftRoot) parents.set(leftRoot, rightRoot);
+    };
+    const candidates: { left: string; right: string; edge: AssociationEdge }[] = [];
     for (const { left, right, matches } of pairs.values()) {
       const leftEnvironment = environments.get(left);
       const rightEnvironment = environments.get(right);
@@ -612,14 +620,10 @@ export class AccountDeviceStore {
         matched.reduce((sum, item) => sum + item.weight, 0),
       );
       if (!qualifiesForAssociation(score)) continue;
-      const leftRoot = root(left);
-      const rightRoot = root(right);
-      if (leftRoot < rightRoot) parents.set(rightRoot, leftRoot);
-      if (rightRoot < leftRoot) parents.set(leftRoot, rightRoot);
-      linked.add(left);
-      linked.add(right);
-      qualified.push({
-        anchor: left,
+      join(left, right);
+      candidates.push({
+        left,
+        right,
         edge: {
           accounts: [accounts.get(left).username, accounts.get(right).username],
           score,
@@ -630,9 +634,22 @@ export class AccountDeviceStore {
       });
     }
 
+    const candidateSizes = new Map<string, number>();
+    for (const key of parents.keys()) {
+      const id = root(key);
+      candidateSizes.set(id, (candidateSizes.get(id) ?? 0) + 1);
+    }
+    const retained = candidates.filter(
+      ({ left, edge }) =>
+        candidateSizes.get(root(left)) <= SMALL_GROUP_LIMIT ||
+        (edge.score >= LARGE_GROUP_EDGE_THRESHOLD && edge.evidence.some(({ kind }) => kind === 'browser')),
+    );
+    parents.clear();
+    for (const { left, right } of retained) join(left, right);
+
     const groups = new Map<string, Group>();
     const groupKinds = new Map<string, Set<Kind>>();
-    for (const key of [...linked].sort(compareKeys)) {
+    for (const key of [...parents.keys()].sort(compareKeys)) {
       const id = root(key);
       const { username, seen, kinds } = accounts.get(key);
       const group = groups.get(id) ?? {
@@ -656,13 +673,13 @@ export class AccountDeviceStore {
 
     for (const entries of tokenAccounts) {
       for (const id of new Set(
-        entries.filter((entry) => linked.has(entry.account)).map((entry) => root(entry.account)),
+        entries.filter((entry) => parents.has(entry.account)).map((entry) => root(entry.account)),
       )) {
         groups.get(id).summary.deviceCount += 1;
       }
     }
-    for (const { anchor, edge } of qualified) {
-      const id = root(anchor);
+    for (const { left, edge } of retained) {
+      const id = root(left);
       const group = groups.get(id);
       group.edges.push(edge);
       group.summary.score = Math.min(group.summary.score, edge.score);

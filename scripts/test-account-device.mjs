@@ -1,11 +1,24 @@
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
+import { createHmac, generateKeyPairSync, randomBytes } from 'node:crypto';
+import { createRequire } from 'node:module';
+import {
+  ciphertextOffset,
+  deviceContentType,
+  encryptDeviceBytes,
+  encryptDeviceObservation,
+  importDevicePublicKey,
+  ivOffset,
+  observeUrl,
+  publicKeyUrl,
+  wrappedKeyOffset,
+} from './account-device-test-fixture.mjs';
 import { seedRatings } from './rating-test-fixture.mjs';
 import { mkdtemp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { UserStore } from '../dist/auth-store.js';
+import { loadAccountDeviceCrypto } from '../dist/server/account-device-crypto.js';
 import { AccountDeviceStore, qualifiesForAssociation } from '../dist/server/account-device-store.js';
 
 const secret = 'account-device-tests';
@@ -43,8 +56,9 @@ const render = { vendor: 'Test Vendor', renderer: 'Test Renderer' };
 const environmentObservation = { environmentHash, deviceInfo: { environment } };
 const renderObservation = { renderHash, deviceInfo: { render } };
 const features = { environmentHash, renderHash, deviceInfo: { environment, render } };
+const session = { ...token, scope: 'session' };
 const canonical = new Map(
-  ['Alice', 'Bob', 'Charlie', 'David', 'Eve'].map((name) => [name.toLowerCase(), name]),
+  ['Alice', 'Bob', 'Charlie', 'David', 'Eve', 'Frank'].map((name) => [name.toLowerCase(), name]),
 );
 const instant = Date.UTC(2026, 10, 29);
 const accountState = (account) => {
@@ -85,12 +99,12 @@ test('per-type evidence is counted once per session and groups are deterministic
   assert.equal(summary.count, 7);
   assert.equal(summary.firstSeenAt, instant + 1);
   assert.equal(summary.lastSeenAt, instant + 7);
-  assert.equal(summary.score, 100);
+  assert.equal(summary.score, 200);
   assert.equal(summary.confidence, 'high');
   const detail = store.getGroup('alice', 1, 1);
   assert.deepEqual(detail.edges.items[0], {
     accounts: ['Alice', 'Bob'],
-    score: 100,
+    score: 200,
     confidence: 'high',
     firstSeenAt: instant + 2,
     lastSeenAt: instant + 6,
@@ -99,7 +113,7 @@ test('per-type evidence is counted once per session and groups are deterministic
       {
         kind: 'browser',
         confidence: 'high',
-        weight: 100,
+        weight: 200,
         firstSeenAt: instant + 2,
         lastSeenAt: instant + 6,
         count: 2,
@@ -116,14 +130,14 @@ test('per-type evidence is counted once per session and groups are deterministic
   });
   assert.deepEqual(
     detail.edges.items.map(({ accounts, score }) => [accounts, score]),
-    [[['Alice', 'Bob'], 100]],
+    [[['Alice', 'Bob'], 200]],
   );
   const reversed = await open(path.join(dir, 'reversed'));
   for (const entry of observations.toReversed()) await reversed.observe(...entry);
   assert.deepEqual(reversed.getGroup('alice', 1, 1), detail);
 });
 
-test('only 100-point pairs join groups, with the sum capped at 100', async (testContext) => {
+test('ordinary groups require 100 points and score each evidence kind once', async (testContext) => {
   for (const score of [59, 60, 75, 99]) assert.equal(qualifiesForAssociation(score), false);
   assert.equal(qualifiesForAssociation(100), true);
   const { dir, file } = await temporaryData(testContext);
@@ -137,7 +151,6 @@ test('only 100-point pairs join groups, with the sum capped at 100', async (test
     await store.observe(left, 'sid', observation, instant + time);
     await store.observe(right, 'sid', observation, instant + time);
   };
-  const session = { ...token, scope: 'session' };
   await observePair('Alice', 'Bob', environmentObservation, 1);
   await observePair(
     'Alice',
@@ -153,11 +166,11 @@ test('only 100-point pairs join groups, with the sum capped at 100', async (test
   await observePair('Alice', 'Bob', session, 4);
   assert.equal(store.listGroups(1).total, 0);
   await observePair('Alice', 'Bob', renderObservation, 5);
-  const exactEdge = store.getGroup('alice', 1, 1).edges.items[0];
-  assert.equal(exactEdge.score, 100);
-  assert.equal(exactEdge.confidence, 'high');
+  const edge = store.getGroup('alice', 1, 1).edges.items[0];
+  assert.equal(edge.score, 135);
+  assert.equal(edge.confidence, 'medium-high');
   assert.deepEqual(
-    exactEdge.evidence.map(({ kind, weight, count }) => [kind, weight, count]),
+    edge.evidence.map(({ kind, weight, count }) => [kind, weight, count]),
     [
       ['render', 75, 1],
       ['environment', 45, 2],
@@ -179,6 +192,155 @@ test('only 100-point pairs join groups, with the sum capped at 100', async (test
   await store.observe('Bob', 'new-sid', { ...otherToken, ...environmentObservation }, instant + 7);
   assert.equal(store.listGroups(1).total, 0);
   assert.match(await readFile(file, 'utf8'), /"account":\s*"bob"/);
+});
+
+test('six accounts linked by 135-point evidence disappear until the candidate has five eligible members', async (testContext) => {
+  const { dir } = await temporaryData(testContext);
+  const eligible = new Map(canonical);
+  const isolated = new Set();
+  const store = new AccountDeviceStore(dir, secret, (key) => {
+    const username = eligible.get(key);
+    return username ? { username, isolated: isolated.has(key) } : null;
+  });
+  await store.ensureReady();
+  const weak = { ...features, ...session };
+  const five = ['Alice', 'Bob', 'Charlie', 'David', 'Eve'];
+  for (const username of five) await store.observe(username, 'first', weak, instant);
+
+  const ordinary = store.getGroup('alice', 1, 1);
+  assert.deepEqual(store.listAccountGroups(), [five]);
+  assert.equal(ordinary.group.accountCount, 5);
+  assert.equal(ordinary.group.count, 15);
+  assert.equal(ordinary.group.deviceCount, 1);
+  assert.equal(ordinary.group.score, 135);
+  assert.equal(ordinary.edges.total, 10);
+  assert.ok(ordinary.edges.items.every(({ score }) => score === 135));
+
+  await store.observe('Frank', 'first', weak, instant + 1);
+  assert.deepEqual(store.listAccountGroups(), []);
+  assert.equal(store.listGroups(1).total, 0);
+  assert.equal(store.getGroup('alice', 1, 1), null);
+
+  eligible.delete('frank');
+  assert.deepEqual(store.getGroup('alice', 1, 1), ordinary);
+  eligible.set('frank', 'Frank');
+  isolated.add('frank');
+  await store.observe('Frank', 'after-password-change', weak, instant + 2);
+  assert.deepEqual(store.listAccountGroups(), [five]);
+  assert.deepEqual(store.getGroup('alice', 1, 1), ordinary);
+});
+
+test('a shared browser token confirms six accounts with a 200-point cap', async (testContext) => {
+  const { dir } = await temporaryData(testContext);
+  const store = new AccountDeviceStore(dir, secret, accountState);
+  await store.ensureReady();
+  for (const username of canonical.values()) await store.observe(username, 'first', token, instant);
+  for (const username of ['Alice', 'Bob']) {
+    await store.observe(username, 'second', { ...features, ...session }, instant + 1);
+  }
+
+  const detail = store.getGroup('alice', 1, 1);
+  const evidence = [
+    { kind: 'browser', confidence: 'high', weight: 200 },
+    { kind: 'render', confidence: 'medium-high', weight: 75 },
+    { kind: 'environment', confidence: 'medium', weight: 45 },
+    { kind: 'session', confidence: 'low', weight: 15 },
+  ];
+  assert.deepEqual(detail.group, {
+    id: 'alice',
+    accountCount: 6,
+    deviceCount: 2,
+    confidence: 'high',
+    score: 200,
+    evidence,
+    firstSeenAt: instant,
+    lastSeenAt: instant + 1,
+    count: 12,
+  });
+  assert.deepEqual(store.listGroups(1).items, [detail.group]);
+  assert.deepEqual(store.listAccountGroups(), [[...canonical.values()]]);
+  assert.equal(detail.edges.total, 15);
+  for (const [index, edge] of detail.edges.items.entries()) {
+    assert.equal(edge.score, 200);
+    assert.equal(edge.confidence, 'high');
+    assert.deepEqual(
+      edge.evidence.map(({ kind, confidence, weight }) => ({ kind, confidence, weight })),
+      index === 0 ? evidence : evidence.slice(0, 1),
+    );
+  }
+});
+
+test('mixed candidates retain only browser components, independent of observation order', async (testContext) => {
+  const { dir } = await temporaryData(testContext);
+  const browserPair = { ...token, tokenDigest: 'e'.repeat(64) };
+  const observations = [
+    ['Alice', token],
+    ['Bob', token],
+    ['Bob', otherToken],
+    ['Charlie', otherToken],
+    ['David', browserPair],
+    ['Eve', browserPair],
+    ['Alice', features],
+    ['Charlie', features],
+    ['David', { ...features, ...session }],
+    ['Frank', { ...features, ...session }],
+    ['Frank', { ...token, tokenDigest: 'f'.repeat(64) }],
+  ].map(([username, observation], index) => [username, `session-${index}`, observation, instant + index]);
+  const build = async (directory, entries) => {
+    const store = new AccountDeviceStore(directory, secret, accountState);
+    await store.ensureReady();
+    for (const entry of entries) await store.observe(...entry);
+    return store;
+  };
+  const store = await build(dir, observations);
+  const reversed = await build(path.join(dir, 'reversed'), observations.toReversed());
+  assert.deepEqual(store.listAccountGroups(), [
+    ['Alice', 'Bob', 'Charlie'],
+    ['David', 'Eve'],
+  ]);
+  assert.deepEqual(reversed.listAccountGroups(), store.listAccountGroups());
+
+  const first = store.getGroup('alice', 1, 1);
+  const second = store.getGroup('david', 1, 1);
+  assert.deepEqual(store.listGroups(1), {
+    items: [first.group, second.group],
+    page: 1,
+    pageSize: 20,
+    total: 2,
+  });
+  assert.deepEqual(store.listGroups(2), { items: [], page: 2, pageSize: 20, total: 2 });
+  assert.equal(store.getGroup('frank', 1, 1), null);
+  assert.deepEqual(
+    first.edges.items.map(({ accounts }) => accounts),
+    [
+      ['Alice', 'Bob'],
+      ['Bob', 'Charlie'],
+    ],
+  );
+  assert.deepEqual(
+    second.edges.items.map(({ accounts }) => accounts),
+    [['David', 'Eve']],
+  );
+
+  assert.equal(first.group.count, 8);
+  assert.equal(second.group.count, 5);
+  assert.equal(first.group.lastSeenAt, instant + 7);
+  assert.equal(second.group.lastSeenAt, instant + 8);
+  for (const { group, accounts, edges } of [first, second]) {
+    assert.equal(group.accountCount, group.id === 'alice' ? 3 : 2);
+    assert.equal(group.deviceCount, 2);
+    assert.equal(group.score, 200);
+    assert.equal(group.confidence, 'high');
+    assert.deepEqual(group.evidence, [{ kind: 'browser', confidence: 'high', weight: 200 }]);
+    assert.equal(accounts.total, group.accountCount);
+    assert.equal(edges.total, group.accountCount - 1);
+    const pageTwo = store.getGroup(group.id, 2, 2);
+    assert.deepEqual(pageTwo.accounts, { items: [], page: 2, pageSize: 20, total: accounts.total });
+    assert.deepEqual(pageTwo.edges, { items: [], page: 2, pageSize: 20, total: edges.total });
+    assert.deepEqual(reversed.getGroup(group.id, 1, 1), store.getGroup(group.id, 1, 1));
+    assert.deepEqual(reversed.getGroup(group.id, 2, 2), pageTwo);
+  }
+  for (const page of [1, 2]) assert.deepEqual(reversed.listGroups(page), store.listGroups(page));
 });
 
 test('historical v2 observations survive startup and distinct device details survive a restart', async (testContext) => {
@@ -337,6 +499,17 @@ test('list and detail paginate only qualifying groups and pairs', async (testCon
   for (let index = 0; index < 21; index += 1) {
     await store.observe(`hub${index.toString().padStart(2, '0')}`, 'first', hub, instant);
   }
+  for (const username of ['hub00', 'pair19a', 'singleton']) {
+    await store.observe(username, 'bridge', features, instant);
+  }
+  assert.equal(store.listGroups(1).items[0].id, 'hub00');
+  assert.deepEqual(
+    store.listGroups(2).items.map(({ id }) => id),
+    ['pair19a'],
+  );
+  assert.equal(store.listGroups(2).total, 21);
+  assert.equal(store.getGroup('pair19a', 1, 1).edges.total, 1);
+  assert.equal(store.getGroup('singleton', 1, 1), null);
   const detail = store.getGroup('hub00', 2, 2);
   assert.equal(detail.accounts.total, 21);
   assert.equal(detail.accounts.items.length, 1);
@@ -345,7 +518,21 @@ test('list and detail paginate only qualifying groups and pairs', async (testCon
   assert.deepEqual(detail.edges.items[0].accounts, ['hub01', 'hub02']);
 });
 
-test('HTTP observation is authenticated and private admin summaries and details leave public DTOs unchanged', async (testContext) => {
+test('key initialization creates a missing data directory and concurrent starts reuse a single private key', async (testContext) => {
+  const { dir } = await temporaryData(testContext);
+  const dataDir = path.join(dir, 'missing');
+  const [first, second] = await Promise.all([
+    loadAccountDeviceCrypto(dataDir),
+    loadAccountDeviceCrypto(dataDir),
+  ]);
+  assert.equal(first.publicKey, second.publicKey);
+  assert.equal((await stat(dataDir)).mode & 0o777, 0o700);
+  assert.deepEqual(await readdir(dataDir), ['account-device-private.pem']);
+  const key = await stat(path.join(dataDir, 'account-device-private.pem'));
+  assert.equal(key.mode & 0o777, 0o600);
+});
+
+test('HTTP observation authenticates encrypted envelopes, preserves privacy, and reuses the key after restart', async (testContext) => {
   const { dir, file } = await temporaryData(testContext);
   const accounts = new UserStore(dir);
   await accounts.ensureReady();
@@ -366,9 +553,16 @@ test('HTTP observation is authenticated and private admin summaries and details 
   });
   const { CaptchaService } = await import('../dist/server/captcha-service.js');
   testContext.mock.method(CaptchaService.prototype, 'verifyAndConsume', () => ({ ok: true }));
-  const { app, boot } = await import('../dist/server.js');
-  await boot(false);
-  const observeUrl = '/api/account-device/observe';
+  const require = createRequire(import.meta.url);
+  const serverPath = require.resolve('../dist/server.js');
+  const start = async () => {
+    delete require.cache[serverPath];
+    const { app, boot } = require(serverPath);
+    await boot(false);
+    return app;
+  };
+  let app = await start();
+  const keyFile = path.join(dir, 'account-device-private.pem');
   const adminUrl = '/api/admin/account-associations';
   const ip = '203.0.113.71';
   const randomToken = 'abcdef01'.repeat(8);
@@ -376,12 +570,12 @@ test('HTTP observation is authenticated and private admin summaries and details 
   const withEnvironment = (value) => ({ environmentHash, deviceInfo: { environment: value } });
   const withRender = (value) => ({ renderHash, deviceInfo: { render: value } });
   const get = (url, cookie) => app.inject({ url, headers: cookie ? { cookie } : {} });
-  const observe = (payload, cookie) =>
+  const sendEnvelope = (payload, cookie, contentType = deviceContentType) =>
     app.inject({
       method: 'POST',
       url: observeUrl,
       payload,
-      headers: { ...(cookie ? { cookie } : {}), 'x-real-ip': ip },
+      headers: { ...(cookie ? { cookie } : {}), 'x-real-ip': ip, 'content-type': contentType },
     });
   const login = async (username) => {
     const response = await app.inject({
@@ -398,6 +592,20 @@ test('HTTP observation is authenticated and private admin summaries and details 
     const alice = await login('alice');
     const bob = await login('Bob');
     const admin = await login('DeviceAdmin');
+    const signedOutKey = await get(publicKeyUrl);
+    assert.equal(signedOutKey.statusCode, 401);
+    assert.equal(signedOutKey.headers['cache-control'], 'no-store');
+    const keyResponse = await get(publicKeyUrl, alice);
+    assert.equal(keyResponse.statusCode, 200);
+    assert.equal(keyResponse.headers['cache-control'], 'no-store');
+    const keyJson = keyResponse.json();
+    assert.deepEqual(Object.keys(keyJson), ['publicKey']);
+    const publicKey = importDevicePublicKey(keyJson.publicKey);
+    assert.equal(publicKey.asymmetricKeyType, 'rsa');
+    assert.equal(publicKey.asymmetricKeyDetails.modulusLength, 3072);
+    const keyStats = await stat(keyFile);
+    assert.equal(keyStats.mode & 0o777, 0o600);
+    const observe = (payload, cookie) => sendEnvelope(encryptDeviceObservation(publicKey, payload), cookie);
     const publicUrls = ['/api/profile/Alice', '/api/leaderboard'];
     const before = await Promise.all(publicUrls.map(async (url) => (await get(url)).json()));
     assert.equal(before[1].items[0].username, 'Alice');
@@ -454,14 +662,47 @@ test('HTTP observation is authenticated and private admin summaries and details 
     );
     assert.equal(oversized.statusCode, 413);
     assert.equal(oversized.headers['cache-control'], 'no-store');
-    const malformed = await app.inject({
-      method: 'POST',
-      url: observeUrl,
-      payload: `{${privateFeature}`,
-      headers: { cookie: alice, 'content-type': 'application/json' },
-    });
-    assert.equal(malformed.statusCode, 400);
-    assert.deepEqual(malformed.json(), { error: '设备观察数据无效。' });
+    const valid = encryptDeviceObservation(publicKey, token);
+    const flipByte = (offset) => {
+      const payload = Buffer.from(valid);
+      payload[offset] ^= 1;
+      return payload;
+    };
+    const wrongPublicKey = generateKeyPairSync('rsa', { modulusLength: 3072 }).publicKey;
+    const invalidEnvelopes = {
+      empty: Buffer.alloc(0),
+      magic: flipByte(0),
+      version: flipByte(4),
+      length: flipByte(6),
+      shortHeader: valid.subarray(0, wrappedKeyOffset - 1),
+      shortWrappedKey: valid.subarray(0, ivOffset - 1),
+      shortIv: valid.subarray(0, ciphertextOffset - 1),
+      missingCiphertext: valid.subarray(0, ciphertextOffset + 16),
+      truncated: valid.subarray(0, -1),
+      trailing: Buffer.concat([valid, Buffer.from([0])]),
+      wrappedKey: flipByte(wrappedKeyOffset),
+      iv: flipByte(ivOffset),
+      ciphertext: flipByte(ciphertextOffset),
+      tag: flipByte(valid.length - 1),
+      wrongRsaKey: encryptDeviceObservation(wrongPublicKey, token),
+      shortAesKey: encryptDeviceBytes(publicKey, Buffer.from(JSON.stringify(token)), randomBytes(16)),
+      invalidJson: encryptDeviceBytes(publicKey, Buffer.from(`{${privateFeature}`)),
+      trailingJson: encryptDeviceBytes(publicKey, Buffer.from(`${JSON.stringify(token)}{}`)),
+      invalidUtf8: encryptDeviceBytes(publicKey, Buffer.from([0xc0, 0xaf])),
+      unencrypted: Buffer.from(JSON.stringify(token)),
+    };
+    for (const [kind, payload] of Object.entries(invalidEnvelopes)) {
+      const response = await sendEnvelope(payload, alice);
+      assert.equal(response.statusCode, 400, kind);
+      assert.equal(response.headers['cache-control'], 'no-store');
+      assert.deepEqual(response.json(), { error: '设备观察数据无效。' });
+    }
+    for (const payload of [JSON.stringify(token), `{${privateFeature}`]) {
+      const response = await sendEnvelope(payload, alice, 'application/json');
+      assert.equal(response.statusCode, 415);
+      assert.equal(response.headers['cache-control'], 'no-store');
+      assert.deepEqual(response.json(), { error: '设备观察请求格式不受支持。' });
+    }
     assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { version: 2, devices: [] });
 
     for (const cookie of [alice, alice]) {
@@ -518,7 +759,7 @@ test('HTTP observation is authenticated and private admin summaries and details 
       ['Alice', 'Bob'],
     );
     assert.deepEqual(detail.edges.items[0].accounts, ['Alice', 'Bob']);
-    assert.equal(detail.edges.items[0].score, 100);
+    assert.equal(detail.edges.items[0].score, 200);
     assert.deepEqual(
       detail.edges.items[0].evidence.map(({ kind }) => kind),
       ['browser', 'render', 'environment'],
@@ -588,6 +829,20 @@ test('HTTP observation is authenticated and private admin summaries and details 
         'i',
       ),
     );
+
+    const pendingEnvelope = encryptDeviceObservation(publicKey, otherToken);
+    await app.close();
+    app = await start();
+    const restartedKey = await get(publicKeyUrl, alice);
+    assert.equal(restartedKey.statusCode, 200);
+    assert.deepEqual(restartedKey.json(), keyJson);
+    assert.equal((await stat(keyFile)).ino, keyStats.ino);
+    assert.equal((await stat(keyFile)).mode & 0o777, 0o600);
+    assert.equal(await readFile(file, 'utf8'), saved);
+    const pendingResponse = await sendEnvelope(pendingEnvelope, alice);
+    assert.equal(pendingResponse.statusCode, 200);
+    assert.deepEqual(pendingResponse.json(), { ok: true });
+    assert.equal(JSON.parse(await readFile(file, 'utf8')).devices.length, devices.length + 1);
   } finally {
     await app.close();
   }

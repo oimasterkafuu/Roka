@@ -63,6 +63,10 @@
   color: #c47f17;
 }
 
+[data-large-map-only][hidden] {
+  display: none;
+}
+
 .custom-queue-page-container {
   background-color: #ffffff;
   border-radius: 10px;

@@ -191,6 +191,12 @@ function getMapSizeCode() {
   return getTabVal('map-size') == '大地图' ? 'large' : 'normal';
 }
 
+function setLargeMapAccess(isAdmin) {
+  document.querySelectorAll('[data-large-map-only]').forEach(function (element) {
+    element.hidden = !isAdmin;
+  });
+}
+
 function setMapSizeByCode(size) {
   setTabVal('map-size', size == 'large' ? '大地图' : '标准');
 }

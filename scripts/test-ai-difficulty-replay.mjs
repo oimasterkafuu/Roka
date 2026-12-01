@@ -120,6 +120,8 @@ test(
     const store = new UserStore(dataDir);
     await store.ensureReady();
     await store.register(ADMIN, 'local-replay-pass');
+    assert.equal(store.isSuperAdminUser(ADMIN), true);
+    assert.equal(store.isAdminUser(ADMIN), true);
     await store.register(BOT, 'local-replay-pass');
     await seedRatings(store, { [BOT]: 600 });
     const adminSid = await store.rotateSession(ADMIN);
