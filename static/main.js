@@ -856,6 +856,7 @@ async function loadAccountProfile() {
     if (!res.ok) throw '';
     const data = await res.json();
     account_name = data.username;
+    setLargeMapAccess(data.isAdmin === true);
     // 会话戳只随游戏页 HTML 注入（不再经 JSON 接口下发），socket 直连的 bot 取不到。
     const stampMeta = document.querySelector('meta[name="roka-session-stamp"]');
     session_stamp = stampMeta && typeof stampMeta.content == 'string' ? stampMeta.content : '';

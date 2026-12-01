@@ -4,8 +4,7 @@
 // 场景 2（同名换绑冲突）：对局中同名人类连接进房不得接管 bot 令牌连接的席位
 //   （修复前：tryRejoin 按用户名误换绑，bot 收不到 update 而卡死）；
 //   同时校验 bot 自身断线重连与同名人类正常断线重连仍可换绑恢复。
-// 场景 3（大地图选项）：房主 change_game_conf {map_size:'large'} 后开局的
-//   地图面积应约为同人数、同种子标准地图的 4 倍。
+// 场景 3（大地图权限）：只有管理员房主可以开启大地图，地图面积约为同人数、同种子标准地图的 4 倍。
 // 场景 4（只剩 bot 重置房间设置）：准备阶段人类全部离开（观战席人类仍算
 //   人类占用）、房间只剩 bot 时设置重置为默认值；对局进行中人类离开不触发，
 //   对局结束回到准备阶段后才重置。
@@ -24,6 +23,7 @@ const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(path.join(rootDir, 'package.json'));
 const jwt = require('jsonwebtoken');
 const { io: ioClient } = require('socket.io-client');
+const { chromium } = require(process.env.ROKA_PLAYWRIGHT_MODULE || 'playwright');
 
 const serverEntry = path.join(rootDir, 'dist', 'server.js');
 
@@ -40,6 +40,7 @@ const MAP_SIZE_TOKEN = 'guard-size-token';
 const DUP_USER = 'guard_dup';
 const USER_A = 'guard_a';
 const USER_B = 'guard_b';
+const ADMIN_USER = 'guard_admin';
 const BOT_TOKEN = 'guard-bot-token';
 
 const startedAt = Date.now();
@@ -147,11 +148,14 @@ async function prepareUsers(dir) {
     const sid = await store.rotateSession(username);
     return jwt.sign({ sub: username, sid }, env.jwtSecret, { expiresIn: '1h' });
   };
-  return {
+  const tokens = {
     dupToken: await sign(DUP_USER, 'guard-pass-1'),
     tokenA: await sign(USER_A, 'guard-pass-2'),
     tokenB: await sign(USER_B, 'guard-pass-3'),
+    adminToken: await sign(ADMIN_USER, 'guard-pass-4'),
   };
+  await store.setAdmin(ADMIN_USER, true);
+  return tokens;
 }
 
 /**
@@ -393,8 +397,15 @@ async function scenarioDuplicateName(baseUrl, dupToken, tokenB) {
   humanB2.socket.disconnect();
 }
 
-async function scenarioMapSize(baseUrl, tokenA, tokenB) {
-  log('场景 3：大地图在相同人数的标准地图基础上放大');
+async function changeRoomConfig(client, patch) {
+  const before = client.roomUpdates.length;
+  client.socket.emit('change_game_conf', patch);
+  await waitFor(() => client.roomUpdates.length > before, 5000, `房间设置回发 ${JSON.stringify(patch)}`);
+  return lastRoomUpdate(client);
+}
+
+async function scenarioMapSize(baseUrl, tokenA, tokenB, adminToken) {
+  log('场景 3：大地图权限、房主交接及开局尺寸');
   // 同人数（2 人）、同种子开两局：大地图按当前人数的标准地图比例再乘 2。
   const normalA = createRoomClient(baseUrl, {
     cookie: tokenA,
@@ -409,14 +420,33 @@ async function scenarioMapSize(baseUrl, tokenA, tokenB) {
     autoReady: false,
     name: 'N-B',
   });
-  await waitFor(() => normalB.clientId !== '', 5000, '标准房 B 进房');
-  normalA.socket.emit('change_game_conf', { map_token: MAP_SIZE_TOKEN });
+  await waitFor(() => lastRoomUpdate(normalB)?.players.length === 2, 5000, '标准房 B 进房');
+  assert.equal(lastRoomUpdate(normalA).players[0].sid, normalA.clientId);
+  for (const requestedSize of ['large', ['large'], 'Large', ' large ', null]) {
+    const update = await changeRoomConfig(normalA, { map_size: requestedSize, speed: 2, isAdmin: true });
+    assert.equal(update.map_size, 'normal');
+    assert.equal(update.speed, 1);
+  }
+  assert.ok(normalA.chats.some((text) => text.includes('仅管理员可以开启大地图。')));
+  const adminGuest = createRoomClient(baseUrl, {
+    cookie: adminToken,
+    room: ROOM_SIZE_NORMAL,
+    autoReady: false,
+    name: 'N-admin-guest',
+  });
+  await waitFor(() => lastRoomUpdate(adminGuest)?.players.length === 3, 5000, '管理员作为非房主进房');
+  const adminDenied = await changeRoomConfig(adminGuest, { map_size: 'large', speed: 2 });
+  assert.equal(adminDenied.map_size, 'normal');
+  assert.equal(adminDenied.speed, 1);
+  adminGuest.socket.disconnect();
+  await waitFor(() => lastRoomUpdate(normalA)?.players.length === 2, 5000, '管理员离开标准房');
+  assert.equal((await changeRoomConfig(normalA, { map_token: MAP_SIZE_TOKEN })).map_token, MAP_SIZE_TOKEN);
   normalA.socket.emit('change_ready', { ready: true });
   normalB.socket.emit('change_ready', { ready: true });
   await waitFor(() => normalA.inits.length > 0 && normalB.inits.length > 0, 8000, '标准房开局');
 
   const largeA = createRoomClient(baseUrl, {
-    cookie: tokenA,
+    cookie: adminToken,
     room: ROOM_SIZE_LARGE,
     autoReady: false,
     name: 'L-A',
@@ -428,8 +458,15 @@ async function scenarioMapSize(baseUrl, tokenA, tokenB) {
     autoReady: false,
     name: 'L-B',
   });
-  await waitFor(() => largeB.clientId !== '', 5000, '大地图房 B 进房');
-  largeA.socket.emit('change_game_conf', { map_size: 'large', map_token: MAP_SIZE_TOKEN });
+  await waitFor(() => lastRoomUpdate(largeB)?.players.length === 2, 5000, '大地图房 B 进房');
+  assert.equal((await changeRoomConfig(largeA, { map_size: 'large' })).map_size, 'large');
+  const guestDenied = await changeRoomConfig(largeB, { map_size: 'normal', speed: 2 });
+  assert.equal(guestDenied.map_size, 'large');
+  assert.equal(guestDenied.speed, 1);
+  assert.equal((await changeRoomConfig(largeA, { map_size: 'normal' })).map_size, 'normal');
+  const largeConfig = await changeRoomConfig(largeA, { map_size: 'large', map_token: MAP_SIZE_TOKEN });
+  assert.equal(largeConfig.map_size, 'large');
+  assert.equal(largeConfig.map_token, MAP_SIZE_TOKEN);
   largeA.socket.emit('change_ready', { ready: true });
   largeB.socket.emit('change_ready', { ready: true });
   await waitFor(() => largeA.inits.length > 0 && largeB.inits.length > 0, 8000, '大地图房开局');
@@ -456,17 +493,151 @@ async function scenarioMapSize(baseUrl, tokenA, tokenB) {
   for (const client of [normalA, normalB, largeA, largeB]) {
     client.socket.disconnect();
   }
+
+  const room = 'gszhandoff';
+  const outgoing = createRoomClient(baseUrl, { cookie: adminToken, room, autoReady: false, name: 'L-out' });
+  await waitFor(() => lastRoomUpdate(outgoing)?.players.length === 1, 5000, '管理员创建交接房间');
+  assert.equal((await changeRoomConfig(outgoing, { map_size: 'large' })).map_size, 'large');
+  const successor = createRoomClient(baseUrl, { cookie: tokenA, room, autoReady: false, name: 'L-next' });
+  await waitFor(() => lastRoomUpdate(successor)?.players.length === 2, 5000, '普通成员进入交接房间');
+  outgoing.socket.disconnect();
+  await waitFor(
+    () => lastRoomUpdate(successor)?.players[0]?.sid === successor.clientId,
+    5000,
+    '普通成员接任房主',
+  );
+  assert.equal(lastRoomUpdate(successor).map_size, 'large');
+  const inheritedConfig = await changeRoomConfig(successor, { map_token: MAP_SIZE_TOKEN });
+  assert.equal(inheritedConfig.map_token, MAP_SIZE_TOKEN);
+  assert.equal(inheritedConfig.map_size, 'large');
+  const opponent = createRoomClient(baseUrl, { cookie: tokenB, room, autoReady: false, name: 'L-opp' });
+  await waitFor(() => lastRoomUpdate(opponent)?.players.length === 2, 5000, '普通对手进入交接房间');
+  successor.socket.emit('change_ready', { ready: true });
+  opponent.socket.emit('change_ready', { ready: true });
+  await waitFor(() => successor.inits.length > 0 && opponent.inits.length > 0, 8000, '交接房间实际开局');
+  assert.equal(lastRoomUpdate(successor).map_size, 'normal');
+  assert.equal(successor.inits[0].n, normalInit.n);
+  assert.equal(successor.inits[0].m, normalInit.m);
+  successor.socket.disconnect();
+  opponent.socket.disconnect();
+  log('场景 3 通过：普通房主继承大地图设置后实际开局使用标准尺寸');
 }
 
 function lastRoomUpdate(client) {
   return client.roomUpdates[client.roomUpdates.length - 1];
 }
 
-async function scenarioResetWhenOnlyBots(baseUrl, tokenA, tokenB) {
+async function scenarioMapSizeBrowser(baseUrl, tokenA, adminToken, dupToken) {
+  const browser = await chromium.launch({
+    ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}),
+    args: ['--no-sandbox'],
+  });
+  const tabs = '#tabs-map-size';
+  const assertControls = async (page, isAdmin) => {
+    const standard = page.locator(tabs).getByText('标准', { exact: true });
+    await standard.waitFor({ state: 'visible' });
+    for (const control of [
+      page.locator(tabs).getByText('大地图', { exact: true }),
+      page.getByText('地图面积约为标准地图的 4 倍。', { exact: true }),
+    ]) {
+      assert.equal(await control.isVisible(), isAdmin);
+      assert.equal(await control.evaluate((element) => element.hidden), !isAdmin);
+      assert.equal(await control.evaluate((element) => element.getClientRects().length > 0), isAdmin);
+    }
+    const layout = await page.locator(tabs).evaluate((group) => {
+      const bounds = group.getBoundingClientRect();
+      const menu = group.closest('#menu');
+      const { left, right } = menu.getBoundingClientRect();
+      return {
+        width: bounds.width,
+        left: bounds.left,
+        right: bounds.right,
+        menuLeft: left,
+        menuRight: right,
+      };
+    });
+    assert.ok(
+      layout.width > 0 && layout.left >= layout.menuLeft && layout.right <= layout.menuRight,
+      `地图大小控件应该完整显示在房间设置内 ${JSON.stringify(layout)}`,
+    );
+  };
+  const reconnect = async (page) => {
+    await page.evaluate(() => {
+      const previousId = client_id;
+      window.rejoinedRoom = null;
+      const onUpdate = (data) => {
+        if (client_id === previousId || !data.players.some((player) => player.sid === client_id)) return;
+        window.rejoinedRoom = data;
+        socket.off('room_update', onUpdate);
+      };
+      socket.on('room_update', onUpdate);
+      socket.io.engine.close();
+    });
+    await page.waitForFunction(() => Boolean(window.rejoinedRoom));
+    return page.evaluate(() => window.rejoinedRoom);
+  };
+
+  try {
+    for (const { width, height, cookie, username } of [
+      { width: 1280, height: 900, cookie: adminToken, username: ADMIN_USER },
+      { width: 390, height: 844, cookie: dupToken, username: DUP_USER },
+    ]) {
+      const join = async (authToken, name) => {
+        const context = await browser.newContext({ viewport: { width, height }, serviceWorkers: 'block' });
+        await context.addInitScript(() => localStorage.setItem('roka_notify_prompt_shown', '1'));
+        await context.addCookies([{ name: 'auth_token', value: authToken, url: baseUrl }]);
+        const page = await context.newPage();
+        const profileGate = Promise.withResolvers();
+        await page.route('**/api/auth/me', async (route) => {
+          await profileGate.promise;
+          await route.continue();
+        });
+        try {
+          await page.goto(`${baseUrl}/games/gszui${width}`, { waitUntil: 'domcontentloaded' });
+          await assertControls(page, false);
+        } finally {
+          profileGate.resolve();
+        }
+        await page.waitForFunction((expected) => account_name === expected && Boolean(client_id), name);
+        return { context, page };
+      };
+
+      const admin = await join(cookie, username);
+      await assertControls(admin.page, true);
+      const regular = await join(tokenA, USER_A);
+      await regular.page.locator(`${tabs}[data-readonly="1"]`).waitFor();
+      await assertControls(regular.page, false);
+
+      for (const label of ['大地图', '标准', '大地图']) {
+        await admin.page.locator(tabs).getByText(label, { exact: true }).click();
+        await regular.page.waitForFunction((expected) => getTabVal('map-size') === expected, label);
+        await assertControls(regular.page, false);
+      }
+
+      assert.equal((await reconnect(regular.page)).map_size, 'large');
+      await regular.page.locator(`${tabs}[data-readonly="1"]`).waitFor();
+      await assertControls(regular.page, false);
+      await regular.context.close();
+      await reconnect(admin.page);
+      await assertControls(admin.page, true);
+      await admin.context.close();
+      log(`浏览器回归通过：${width}×${height}，${username} 和普通用户的权限显隐、同步、重连及布局`);
+    }
+  } finally {
+    await browser.close();
+  }
+}
+
+async function scenarioResetWhenOnlyBots(baseUrl, adminToken, tokenB) {
   log('场景 4：只剩 bot 时房间设置重置为默认值');
   // 人类先进房占据房主位（第三方 bot 令牌先进房时房主是 bot，
   // 只有服务端托管 bot 才永远排在普通成员之后）。
-  const a = createRoomClient(baseUrl, { cookie: tokenA, room: ROOM_RESET, autoReady: false, name: 'rst-A' });
+  const a = createRoomClient(baseUrl, {
+    cookie: adminToken,
+    room: ROOM_RESET,
+    autoReady: false,
+    name: 'rst-A',
+  });
   await waitFor(() => a.clientId !== '', 5000, 'A 进房');
   const bot = createRoomClient(baseUrl, {
     token: BOT_TOKEN,
@@ -725,7 +896,7 @@ async function main() {
   const baseUrl = `http://127.0.0.1:${port}`;
   log(`临时数据目录：${dataDir}，端口：${port}`);
 
-  const { dupToken, tokenA, tokenB } = await prepareUsers(dataDir);
+  const { dupToken, tokenA, tokenB, adminToken } = await prepareUsers(dataDir);
 
   const server = spawn(process.execPath, [serverEntry, '--port', String(port)], {
     cwd: rootDir,
@@ -733,6 +904,7 @@ async function main() {
       ...process.env,
       ROKA_DATA_DIR: dataDir,
       ROKA_BOT_TOKENS: `${BOT_TOKEN}:${DUP_USER}`,
+      ROKA_STATIC_CDN: '0',
     },
   });
   children.add(server);
@@ -741,11 +913,12 @@ async function main() {
   await waitTcpReady(port, SERVER_READY_TIMEOUT_MS);
   log('服务器已就绪');
 
+  await scenarioMapSizeBrowser(baseUrl, tokenA, adminToken, dupToken);
   await scenarioQuietLobbyCommands(baseUrl, tokenA, tokenB);
   await scenarioSameTeam(baseUrl, tokenA, tokenB);
   await scenarioDuplicateName(baseUrl, dupToken, tokenB);
-  await scenarioMapSize(baseUrl, tokenA, tokenB);
-  await scenarioResetWhenOnlyBots(baseUrl, tokenA, tokenB);
+  await scenarioMapSize(baseUrl, tokenA, tokenB, adminToken);
+  await scenarioResetWhenOnlyBots(baseUrl, adminToken, tokenB);
   await scenarioNoResetDuringGame(baseUrl, tokenA);
   await scenarioRoomSeed(baseUrl, tokenA, tokenB);
 
