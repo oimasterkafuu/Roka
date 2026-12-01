@@ -1,6 +1,6 @@
 {
   "name": "roka",
-  "version": "3.15.2",
+  "version": "3.15.4",
   "description": "Roka - 实时方格领土战争",
   "main": "dist/server.js",
   "scripts": {
@@ -112,7 +112,7 @@
   "homepage": "https://github.com/oimasterkafuu/Roka#readme",
   "dependencies": {
     "@fastify/rate-limit": "^11.3.0",
-    "@fastify/static": "^10.1.12",
+    "@fastify/static": "^11.0.0",
     "@napi-rs/canvas": "^1.2.1",
     "fastify": "^5.12.8",
     "jsonwebtoken": "^9.0.3",

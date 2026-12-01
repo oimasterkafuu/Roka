@@ -3,6 +3,14 @@ import { mkdir, mkdtemp, readFile, rename, rmdir, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import {
+  deviceContentType,
+  encryptDeviceObservation,
+  importDevicePublicKey,
+  observeUrl,
+  publicKeyUrl,
+  readBrowserDeviceEnvelope,
+} from './account-device-test-fixture.mjs';
 
 const require = createRequire(import.meta.url);
 const dataDir = await mkdtemp(path.join(os.tmpdir(), 'roka-account-password-change-'));
@@ -17,6 +25,7 @@ const { CaptchaService } = require('../dist/server/captcha-service.js');
 CaptchaService.prototype.verifyAndConsume = () => ({ ok: true });
 const { PasswordChangedDuringLoginError, UserStore } = require('../dist/auth-store.js');
 const { decodeBinary } = require('../dist/binary-store.js');
+const { loadAccountDeviceCrypto } = require('../dist/server/account-device-crypto.js');
 const users = new UserStore(dataDir);
 await users.ensureReady();
 await users.register('password_user', 'OldPass1');
@@ -102,7 +111,7 @@ try {
   const homepage = await contextA.newPage();
   const visitHome = async (page) => {
     const [response] = await Promise.all([
-      page.waitForResponse((item) => new URL(item.url()).pathname === '/api/account-device/observe', {
+      page.waitForResponse((item) => new URL(item.url()).pathname === observeUrl, {
         timeout: 10_000,
       }),
       page.goto(base, { waitUntil: 'domcontentloaded' }),
@@ -111,11 +120,13 @@ try {
   };
   const observed = await visitHome(homepage);
   assert.equal(observed.status(), 200);
-  const shared = observed.request().postDataJSON();
   const browserValues = await homepage.evaluate(() => ({
     rawToken: localStorage.getItem('roka-account-device'),
     userAgent: navigator.userAgent,
   }));
+  const deviceCrypto = await loadAccountDeviceCrypto(dataDir);
+  const firstEnvelope = readBrowserDeviceEnvelope(observed.request(), browserValues.userAgent);
+  const shared = deviceCrypto.decrypt(firstEnvelope);
   await homepage.close();
   assert.equal(shared.scope, 'browser');
   assert.match(shared.tokenDigest, /^[a-f0-9]{64}$/);
@@ -128,10 +139,16 @@ try {
     shared.deviceInfo.environment,
   );
   assert.equal(stored.includes(browserValues.rawToken), false);
+  const keyResponse = await associationAdmin.request.get(publicKeyUrl);
+  assert.equal(keyResponse.status(), 200);
+  const publicKey = importDevicePublicKey((await keyResponse.json()).publicKey);
   const observe = async (context, data = shared) => {
-    const result = await status(context, 'post', '/api/account-device/observe', data);
-    assert.equal(result.response.status(), 200);
-    assert.deepEqual(JSON.parse(result.body), { ok: true });
+    const response = await context.request.post(observeUrl, {
+      data: encryptDeviceObservation(publicKey, data),
+      headers: { 'content-type': deviceContentType },
+    });
+    assert.equal(response.status(), 200);
+    assert.deepEqual(await response.json(), { ok: true });
   };
   await observe(associationAdmin);
   await observe(thirdAccount);
@@ -262,7 +279,9 @@ try {
   const reopenedHome = await contextA.newPage();
   const repeated = await visitHome(reopenedHome);
   assert.equal(repeated.status(), 200);
-  assert.deepEqual(repeated.request().postDataJSON(), shared);
+  const repeatedEnvelope = readBrowserDeviceEnvelope(repeated.request(), browserValues.userAgent);
+  assert.notDeepEqual(repeatedEnvelope, firstEnvelope);
+  assert.deepEqual(deviceCrypto.decrypt(repeatedEnvelope), shared);
   await assertAssociation(['other_user', 'third_user']);
   await reopenedHome.close();
   await revokedPage.locator('#login-btn').waitFor({ state: 'visible' });

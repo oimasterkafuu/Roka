@@ -22,6 +22,8 @@ data/announcement.json
 data/security-audit.json
 data/account-devices.json
 data/account-devices.json.*.tmp
+account-device-private.pem
+account-device-private.pem.*.tmp
 data/server-bots.json
 data/replays/
 data/observe-*/

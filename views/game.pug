@@ -144,8 +144,8 @@ html
         div#tabs-map-size.tabs.background.unselectable
           input(type='hidden', value='标准')
           div.inline-button.inverted 标准
-          div.inline-button 大地图
-        p 地图面积约为标准地图的 4 倍。
+          div.inline-button(data-large-map-only, hidden) 大地图
+        p(data-large-map-only, hidden) 地图面积约为标准地图的 4 倍。
         div#team-mode-section
           h3 允许组队：
           div#tabs-team-mode.tabs.background.unselectable
