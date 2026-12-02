@@ -1576,10 +1576,7 @@ export class UserStore {
     return {
       username: user.username,
       ...ratingView,
-      maxRating: ratingHistory.reduce(
-        (max, point) => Math.max(max, point.r),
-        Math.max(GLICKO2.origin, ratingView.rating),
-      ),
+      maxRating: ratingHistory.reduce((max, point) => Math.max(max, point.r), ratingView.rating),
       points,
       level: getUserLevelProgress(points),
       ratingRawRank: ratingRank?.rawRank ?? null,

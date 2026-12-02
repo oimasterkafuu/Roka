@@ -79,7 +79,7 @@ try {
   const profile = await (await fetch(`${base}/api/profile/contract_user`)).json();
   const newbie = await (await fetch(`${base}/api/profile/rating_newbie`)).json();
   assert.equal(newbie.rating, 0);
-  assert.equal(newbie.maxRating, 1500);
+  assert.equal(newbie.maxRating, 0);
   assert.equal(newbie.colorClass, 'rt-unrated');
   assert.equal(profile.rating, Math.max(0, Math.round(store.getRating('contract_user').rating - 750)));
   assert.equal(profile.ratingHistory.at(-1).r, profile.rating);

@@ -543,9 +543,11 @@ test('startup backs up and migrates v2 ratings and history once', async (context
     ratingGames: 0,
     provisional: true,
   });
-  assert.deepEqual(recovered.getPublicProfile('Newbie').ratingHistory, []);
-  assert.equal(recovered.getPublicProfile('Newbie').maxRating, 1500);
-  assert.equal(recovered.getPublicProfile('Newbie').ratingRawRank, null);
+  const newbieProfile = recovered.getPublicProfile('Newbie');
+  assert.deepEqual(newbieProfile.ratingHistory, []);
+  assert.equal(newbieProfile.rating, 0);
+  assert.equal(newbieProfile.maxRating, 0);
+  assert.equal(newbieProfile.ratingRawRank, null);
   assert.equal((await decodeBinary(await readFile(file))).ratingSystemVersion, 3);
 });
 
@@ -587,7 +589,7 @@ test('v2 history uses actual game counts after trimming and exact rounding at th
   const singleProfile = upgraded.getPublicProfile('Single');
   assert.deepEqual(singleProfile.ratingHistory, [{ t: now - 1, r: 377 }]);
   assert.equal(singleProfile.rating, 377);
-  assert.equal(singleProfile.maxRating, 1500);
+  assert.equal(singleProfile.maxRating, 377);
 
   const earlyProfile = upgraded.getPublicProfile('Early');
   assert.deepEqual(earlyProfile.ratingHistory, [
@@ -609,16 +611,35 @@ test('v2 history uses actual game counts after trimming and exact rounding at th
   assert.equal(trimmedProfile.maxRating, 1963);
 });
 
-test('profile peak uses the initial rating, current display and historical scores', async (context) => {
+test('profile peak follows the current display rating with no history', async (context) => {
+  const users = new UserStore(await temp(context));
+  await users.ensureReady(now);
+  await users.register('Profile', 'fixture-pass');
+  const account = users.usersByKey.get('profile');
+  for (const [games, displayRating] of [
+    [0, 0],
+    [1, 750],
+    [20, 1500],
+  ]) {
+    account.ratingGames = games;
+    assert.equal(users.getRating('Profile').rating, 1500);
+    const { rating, maxRating, ratingHistory } = users.getPublicProfile('Profile');
+    assert.equal(rating, displayRating);
+    assert.equal(maxRating, displayRating);
+    assert.deepEqual(ratingHistory, []);
+  }
+});
+
+test('profile peak uses the maximum of current and historical display ratings', async (context) => {
   const users = new UserStore(await temp(context));
   await users.ensureReady(now);
   await users.register('Profile', 'fixture-pass');
   const account = users.usersByKey.get('profile');
   Object.assign(account, { rating: 1400, ratingGames: 1, ratingHistory: [{ t: now, r: 650 }] });
   assert.equal(users.getPublicProfile('Profile').rating, 650);
-  assert.equal(users.getPublicProfile('Profile').maxRating, 1500);
+  assert.equal(users.getPublicProfile('Profile').maxRating, 650);
   Object.assign(account, { rating: 1900, ratingGames: 20 });
   assert.equal(users.getPublicProfile('Profile').maxRating, 1900);
-  account.ratingHistory.push({ t: now + 1, r: 2000 });
+  account.ratingHistory.push({ t: now + 1, r: 2000 }, { t: now + 2, r: 1800 });
   assert.equal(users.getPublicProfile('Profile').maxRating, 2000);
 });

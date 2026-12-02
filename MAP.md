@@ -525,7 +525,7 @@ _一句话：Notification 权限引导 + 后台去重弹通知。_
 - `src/glicko2.ts` 实现 Glickman 的波动率求根、逐日 RD 膨胀、暂定资格和逐队比较。`src/auth-store.ts` 排除有效封禁账号，以共用的计算入口执行 1v1 试算和正式结算。正式结算串行原子写入 Rating、RD、σ、比赛时间和曲线点，以每局独立 ID 持久去重。大厅等结算完成才通知首页和部署更新器，结算失败写服务日志。
 - `src/rating-eligibility.ts` 为结算、终局帧、回放索引及迁移统一判定 `simple_mode`、`very_easy_mode` 与 `unequal_team_sizes`。`src/replay-store.ts` 将 `unrated_reason` 存入索引，`/replays/:id` 将原因提供给回放页，终局弹窗读取终局 `update` 的原因。`src/server/lobby-service.ts` 通过个人 socket 下发开局试算或原因。该通道只发当前房间参赛者，并且绕过跨房转发与审计。托管 Bot 聊天同样只在房内显示。
 - `src/rating-recalculation.ts` 以规范化用户名保留旧 Elo 显示分前缀，用旧初始值 1200 从末点恢复窗口起始内部 R，无前缀账号从内部 1200 起步。重算按验证过的回放推进 Glicko-2，以 1200 为初始值写入新的显示分历史，并重建 ID 去重集合和计分活跃时间。`GameEngine.verifyReplayResult` 与在线播放器共用逐 Tick 重放及终局校验。旧 Elo 或版本 1 库经离线纠正生成版本 2 快照，`UserStore` 启动时再升级至版本 3。
-- `/api/profile/:username`、`/api/leaderboard` 和 `/api/auth/me` 返回显示分、RD、σ 与 `provisional`。个人页 API 另返回 `maxRating`，取 1500、当前显示分和历史显示分的最大值。`views/profile.pug` / `static/profile.js` 显示 RD、暂定状态及悬停波动率。显示分用于段位颜色及简单和极易的开启门槛。三档难度均须由房主操作，其他成员的提交收到当前 `room_update`。
+- `/api/profile/:username`、`/api/leaderboard` 和 `/api/auth/me` 返回显示分、RD、σ 与 `provisional`。个人页 API 另返回 `maxRating`，取当前显示分和全部历史显示分的最大值；无历史时取当前显示分。`views/profile.pug` / `static/profile.js` 显示 RD、暂定状态及悬停波动率。显示分用于段位颜色及简单和极易的开启门槛。三档难度均须由房主操作，其他成员的提交收到当前 `room_update`。
 
 - `src/auth-store.ts` 的 `getRatingCandidates(now)` 供 Rating 榜单和个人主页共用。一次读取有效关联组，每组按显示分降序、注册时间升序、用户名升序选代表，再按同一顺序排列符合计分局数、封禁和七天活跃条件的候选。代表不合资格时无人替补。首页从过滤结果截取 Top 10，个人排名使用完整结果并保留原名次分段。无排名时 API 返回 `ratingRawRank: null`、`ratingDisplayRank: '-'`。`scripts/test-account-alt-leaderboard.mjs` 覆盖代表切换、资格、Profile、Top 10 和计分结算。
 - `src/rating-activity.js` 校验榜单活跃时间，也供离线活跃时间脚本从有效历史点恢复活动时间。新账号初始时间为 0，计分结算（含 R 不变的平局）刷新比赛时间。
