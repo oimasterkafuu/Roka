@@ -341,7 +341,7 @@ _一句话：个人主页逻辑：积分等级/进度、Rating 排名与 SVG Rat
 
 **views/ambassadors.pug → static/ambassadors.html + ambassadors.js** — 独立推广大使感谢墙 `/ambassadors`（公开，与 about 的 GitHub 贡献墙分离）：展示全局点击/归因注册/激活/排除聚合和大使徽章汇总，按用户名排序、不设竞技名次；整卡仍跳个人主页，卡内名字由 `usernameLink(..., {element:'span'})` 渲染并批量补色，避免嵌套链接；其余 DOM 经 `textContent` 与属性 API 构建，不渲染或接收受邀玩家对应关系，含真实空状态与失败提示；登录后可直接复制自己的 `/invite/<用户名>` 链接，未登录保留登录并分享按钮。
 
-**views/admin.pug → static/admin.html / admin.js** — 后台管理页 `/admin`（仅管理员；页面入口在首页顶栏，仅 admin 可见）：默认仪表盘，标签包括仪表盘、用户管理、安全风险、聊天审计与仅超管可见的策略 Bot；URL hash 恢复标签，支持方向键，所有动态文本走安全 DOM/text 渲染，无 JS 保留基本可读结构。仪表盘真实汇总用户、注册、封禁、注册拦截、用户名自动处置、待复核绕封关联、最近事件与最近扫描。用户列表每页 20 条，显示注册 IP、最近 IP/时间并按用户名或全部有界 IP 历史做子串搜索；保留封禁/解封与超管权限分配。安全风险页支持手动全量复查、事件类型/用户名/IP 筛选、绕封关联跳转用户搜索及批量注册拦截。聊天审计与 Bot 原有控件独立保留；Bot 模板枚举、启动、三项许可编辑与停止逻辑不变。
+**views/admin.pug → static/admin.html / admin.js** — 后台管理页 `/admin`（仅管理员；页面入口在首页顶栏，仅 admin 可见）：默认仪表盘，标签包括仪表盘、用户管理、安全风险、聊天审计与仅超管可见的策略 Bot；URL hash 恢复标签，支持方向键，所有动态文本走安全 DOM/text 渲染，无 JS 保留基本可读结构。仪表盘真实汇总用户、注册、封禁、注册拦截、历史用户名自动处置、待复核绕封关联及最近事件。用户列表每页 20 条，显示注册 IP、最近 IP/时间并按用户名或全部有界 IP 历史做子串搜索；保留封禁/解封与超管权限分配。安全风险页支持事件类型/用户名/IP 筛选、绕封关联跳转用户搜索及批量注册拦截，不提供全量扫描。聊天审计与 Bot 原有控件独立保留；Bot 模板枚举、启动、三项许可编辑与停止逻辑不变。
 _一句话：后台管理页：真实安全仪表盘、用户/IP 管理、风险复核、聊天审计与策略 Bot 标签。_
 
 **static/login.html** — 登录/注册表单 + 图形验证码 + 离屏蜜罐字段。
@@ -540,10 +540,10 @@ Anti-Human 迷宫决策：`bot/cutoff.cjs` 共享走廊威胁预算，`bot/front
 ### 后台安全审查与 IP 风险
 
 - `src/server/client-ip.ts`：共享真实客户端 IP 解析，只有远端为私网/回环地址时才接受 `X-Real-IP`，公网直连忽略自报头；IPv4 映射与 IPv6 统一规范化，回放限流继续使用同一 key。
-- `src/server/username-policy.ts`：独立小词表与 leetspeak/分隔符归一化，仅用于审查，不修改原名；正常名反例避免宽泛短词误伤。原 `username-security.ts` 已删除；注册成功后命中只写待人工复核，不封禁、不清会话，无扫描 timer。
-- `src/server/registration-security.ts`：注册成功后复用用户名策略记录待复核；同一真实 IP 滚动 24 小时成功注册第 3 个账号起拒绝并记录事件，阈值/窗口/期限集中于 `security-audit.ts`。有效永久封禁账号同 IP 新注册只记录 `possible_ban_evasion` 与关联账号，不自动封禁。
+- `src/server/username-policy.ts`：仅用于审查，不修改原名；归一化大小写、分隔符与 leetspeak，匹配英文、拼音、站点自定义性取向相关词、带边界的短缩写与完整数字代码；正常词的例外仅屏蔽对应命中，不抵消其他违规词。
+- `src/server/registration-security.ts`：注册成功后命中只写一次 `username_manual_review`，不拒绝注册、不封禁、不清会话，无登录复核或扫描定时器。同一真实 IP 滚动 24 小时允许 30 次成功注册，阈值/窗口/期限集中于 `security-audit.ts`。有效永久封禁账号同 IP 新注册只记录 `possible_ban_evasion` 与关联账号，不自动封禁。
 - `src/server/security-audit.ts`：`data/security-audit.json` 0600 原子写，2000 条 / 2 MiB 上限；保存扫描结果、注册拦截和风险关联供重启后查询。管理接口 `GET /api/admin/security/dashboard`、`GET /api/admin/security/events` 均走 `requireAdmin`，全部 `/api/admin/*` 响应 no-store。
-- `scripts/test-admin-security.mjs`：策略、IP 存储/重启/上限、注册防护、扫描幂等、会话失效、管理权限/no-store 与公开 DTO 隐私；`scripts/test-admin-security-ui.mjs` 用真实 Chromium 验证默认仪表盘、超管六标签/普通管理员五标签、hash/键盘、搜索、扫描、风险跳转、旧聊天/Bot DOM、1440/390 无溢出及无 JS 基本结构。两者纳入 `pnpm test`。
+- `scripts/test-admin-security.mjs`：策略正反例、IP 存储/重启/上限、注册防护，以及回环 HTTP 注册成功、会话有效、单次告警、管理权限/no-store 与公开 DTO 隐私；`scripts/test-admin-security-ui.mjs` 用真实 Chromium 验证后台布局和交互。两者纳入 `pnpm test`。
 
 ### 账号设备关联
 

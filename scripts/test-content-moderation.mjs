@@ -21,6 +21,7 @@ for (const name of [
   'cnm',
   'nmd',
   'tmd',
+  'sb',
   'sh4bi',
 ])
   assert.equal(inspectUsername(name).violated, true, name);
@@ -30,7 +31,6 @@ for (const name of [
   'nima',
   'cao',
   'ri',
-  'sb',
   'grass',
   'assistant',
   'classy',

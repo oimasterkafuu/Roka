@@ -95,9 +95,9 @@ pnpm run start
 
 ## 后台安全审查
 
-后台默认展示仪表盘，并提供用户管理、安全风险、聊天审计和仅超管可见的策略 Bot 标签。用户名在注册成功后核查，命中仅写待人工复核事件；允许创建账号，不自动封禁或清除会话。无启动或周期审核。用户注册 IP、最近 IP 与最多 20 条 IP 历史仅通过管理员 API 返回。同 IP 永久封禁关联只进入人工复核，不自动连坐；同一真实 IP 滚动 24 小时最多成功注册 30 个账号，后续注册拒绝 24 小时。安全事件保存在 `data/security-audit.json`，最多 2000 条且不超过 2 MiB。
+后台默认展示仪表盘，并提供用户管理、安全风险、聊天审计和仅超管可见的策略 Bot 标签。用户名只在注册成功后核查一次，命中仅写待人工复核事件，不影响注册、不自动封禁或清除会话；登录、启动和周期任务均不重复审核。用户注册 IP、最近 IP 与最多 20 条 IP 历史仅通过管理员 API 返回。同 IP 永久封禁关联只进入人工复核，不自动连坐；同一真实 IP 滚动 24 小时最多成功注册 30 个账号，后续注册拒绝 24 小时。安全事件保存在 `data/security-audit.json`，最多 2000 条且不超过 2 MiB。
 
-管理员安全接口为 `GET /api/admin/security/dashboard`、`GET /api/admin/security/events` 和 `POST /api/admin/security/scan`，均要求管理员权限并返回 `Cache-Control: no-store`。
+管理员安全接口为 `GET /api/admin/security/dashboard` 和 `GET /api/admin/security/events`，均要求管理员权限并返回 `Cache-Control: no-store`；不提供全量扫描接口。
 
 ## 小号管理
 
@@ -244,7 +244,9 @@ Glicko-2 使用浮点内部 Rating `R` 结算。新账号从 `R=1500, RD=350, σ
 
 注册成功后核查用户名；动态创建、编辑及评论创建成功落盘后核查该次正文。命中只写后台待人工复核事件，无命中不产生告警。读取、点赞、删除、重启不触发核查；没有启动/六小时扫描、游标或手动全量扫描接口。用户名格式、长度与 IP 注册限流仍有效；人工封禁和删除能力保留，审核不会自动封禁、清会话、删帖、隐藏或扣分。
 
-词表保留中文、英文边界与拼音/leetspeak 匹配，正常名字、grape、Scunthorpe 和代码标识符有反例测试。审计为 0600、最多 2000 条/2 MiB，正文证据只在管理员 no-store API 可见。旧扫描/封禁历史仍可查询。`pnpm run test:content-moderation`、`test:admin-security`、`test:admin-security-ui` 验证事件触发、注册成功、会话保持、权限与桌面/手机渲染。
+用户名策略覆盖英文、拼音、首字母缩写和数字谐音，并识别大小写、分隔符、leetspeak 变体和 `shxt` 等替代拼写；`nibaba` 也列入用户名专用词表。短缩写按边界匹配（可紧邻数字），不作为任意英文子串；数字谐音匹配完整数字串或由完整代码组成的连续串，不匹配残片。站点自定义规则对性取向相关词做高召回匹配；所有命中都只产生一条 `username_manual_review`，交由管理员人工复核。常见正常单词和人名有反例测试。
+
+正文词表保留中文、英文边界与拼音/leetspeak 匹配，正常单词和代码标识符有反例测试。审计为 0600、最多 2000 条/2 MiB，事件和正文证据只在管理员 `no-store` API 可见，公开资料不展示命中细节。旧扫描/封禁历史仍可查询。`pnpm run test:content-moderation`、`test:admin-security`、`test:admin-security-ui` 验证事件触发、注册成功、会话保持、权限与桌面/手机渲染。
 
 ### Star 用户外观与冷启动
 

@@ -9,7 +9,7 @@ const require = createRequire(import.meta.url);
 const { inspectUsername, normalizeUsernameForPolicy } = require('../dist/server/username-policy.js');
 const { normalizeIpToken } = require('../dist/server/client-ip.js');
 const { UserStore } = require('../dist/auth-store.js');
-const { encodeBinary } = require('../dist/binary-store.js');
+const { decodeBinary, encodeBinary } = require('../dist/binary-store.js');
 const {
   SecurityAuditStore,
   SECURITY_AUDIT_MAX_ENTRIES,
@@ -26,14 +26,98 @@ async function tempDir(label) {
 }
 
 async function testPolicy() {
-  for (const username of ['fuckcheng', 'FuCkChenG', 'f_u_c_k_cheng', 'fuck123', 'sh1thead', 'p0rnuser']) {
+  for (const username of [
+    'fuckcheng',
+    'FuCkChenG',
+    'f_u_c_k_cheng',
+    'fuck123',
+    'sh1thead',
+    'shxt_plus',
+    'S_h_X_t',
+    'nibaba',
+    'p0rnuser',
+    'd1ck',
+    'BigDick',
+    'dickcheng',
+    'wtfpig',
+    'fish_Damn',
+    'sb',
+    'sb998244353',
+    'SB666',
+    'nigesb',
+    'n1ge_s8',
+    'ysb',
+    'foo_s_b_bar',
+    '114514',
+    '114514tt3378',
+    'longzai114514',
+    '114_514',
+    '1919810',
+    '54088',
+    '54188',
+    '5418854188',
+    'I54188O',
+    '08845',
+    'woshigay',
+    'woshigay1',
+    'gay',
+    'gayag',
+    'lesbian',
+    'homosexual',
+    'lgbt',
+    'lgbtq',
+    'l_g_b_t_q',
+    'queer',
+    'bisexual',
+    'b1sexual',
+    'pansexual',
+    'pan_sexual',
+    'tongxinglian',
+    'tong_xing_lian',
+    'gouzaizhong',
+    'huang_pian',
+    'c_0_c_k',
+    'k-k-k',
+    'neo_n4zi',
+    'WhitePower',
+    'Dickens_d1ck',
+    'grapeshit',
+  ]) {
     assert.equal(inspectUsername(username).violated, true, username);
   }
-  for (const username of ['grass', 'assistant', 'classy', 'normal_user', 'scunthorpe', 'grape', 'analysis']) {
+  for (const username of [
+    'grass',
+    'assistant',
+    'classy',
+    'analysis',
+    'normal_user',
+    'sheet_plus',
+    'shex_plus',
+    'alibaba',
+    'scunthorpe',
+    'grape',
+    'grapes',
+    'Dickens',
+    'Dickens123',
+    'cocktail',
+    'Chiang_Kaishek',
+    'Kim_Jong_un',
+    'CCF_kao_kkksc03',
+    'kkksc03',
+    'newsboy',
+    'atlasbeta',
+    'ysbeta',
+    'A15899Z',
+    'user_5_8',
+    '114',
+    '514',
+    '21145140',
+    'x541881y',
+  ]) {
     assert.equal(inspectUsername(username).violated, false, username);
   }
   assert.equal(normalizeUsernameForPolicy('Fu7k'), 'futk');
-  assert.equal(inspectUsername('fuckcheng').violated, true);
+  assert.deepEqual(inspectUsername('Ｄ_１ＣＫ'), { violated: true, normalized: 'dick' });
   assert.equal(normalizeIpToken('::ffff:192.0.2.1'), '192.0.2.1');
   assert.equal(normalizeIpToken('::FFFF:C000:0201'), '192.0.2.1');
   assert.equal(normalizeIpToken('[2001:0DB8:0:0:0:0:0:1]:443'), '2001:db8::1');
@@ -83,29 +167,18 @@ async function testIpStorage() {
   assert.equal(restarted.listUsersForAdmin()[0].ipHistory.length, 20);
   assert.equal(restarted.listUsersForAdmin()[0].lastIp, '198.51.100.25');
 
-  const legacyDir = await tempDir('legacy');
-  await writeFile(
-    path.join(legacyDir, 'users.bin'),
-    await encodeBinary({
-      users: [
-        {
-          username: 'legacy_user',
-          passwordSalt: '00',
-          passwordHash: '00',
-          sessionId: null,
-          createdAt: 1,
-          updatedAt: 1,
-        },
-      ],
-    }),
-  );
-  const legacy = new UserStore(legacyDir);
-  await legacy.ensureReady();
-  const legacyEntry = legacy.listUsersForAdmin()[0];
-  assert.equal(legacyEntry.registeredIp, null);
-  assert.equal(legacyEntry.lastIp, null);
-  assert.deepEqual(legacyEntry.ipHistory, []);
-  console.log('PASS IP registration/login/activity, 20-entry LRU, legacy data and restart');
+  const missingIpDir = await tempDir('missing-ip');
+  const snapshot = await decodeBinary(await readFile(path.join(dir, 'users.bin')));
+  const [account] = snapshot.users;
+  for (const field of ['registeredIp', 'lastIp', 'lastIpAt', 'ipHistory']) delete account[field];
+  await writeFile(path.join(missingIpDir, 'users.bin'), await encodeBinary(snapshot));
+  const missingIpStore = new UserStore(missingIpDir);
+  await missingIpStore.ensureReady();
+  const missingIpEntry = missingIpStore.listUsersForAdmin()[0];
+  assert.equal(missingIpEntry.registeredIp, null);
+  assert.equal(missingIpEntry.lastIp, null);
+  assert.deepEqual(missingIpEntry.ipHistory, []);
+  console.log('PASS IP registration/login/activity, 20-entry LRU, missing fields and restart');
 }
 
 async function registerProtected(security, username, ip) {
@@ -115,7 +188,7 @@ async function registerProtected(security, username, ip) {
   await security.afterRegistration(username, ip, review.relatedBannedUsernames);
 }
 
-async function testRegistrationAndScanning() {
+async function testRegistrationReview() {
   const dir = await tempDir('policy');
   const store = new UserStore(dir);
   const audit = new SecurityAuditStore(dir);
@@ -159,6 +232,10 @@ async function testRegistrationAndScanning() {
   const sid = await store.rotateSession('fuckcheng');
   assert.equal(store.isSessionValid('fuckcheng', sid), true);
   assert.equal(store.getBanStatus('fuckcheng').banned, false);
+  for (const module of ['username-policy', 'registration-security']) {
+    const source = await readFile(new URL(`../src/server/${module}.ts`, import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /\b(?:setInterval|setTimeout)\b/, `${module} does not schedule scans`);
+  }
   console.log('PASS registration review-only, session preservation, limits and ban-evasion review');
 }
 
@@ -203,64 +280,96 @@ async function testHttpApi() {
   process.env.NODE_ENV = 'test';
   process.env.ROKA_STATIC_CDN = '0';
   const { app, boot } = require('../dist/server.js');
-  await boot(false);
-  const request = (method, url, { cookie, ip, body } = {}) =>
-    app.inject({
-      method,
-      url,
-      headers: {
-        ...(cookie ? { cookie } : {}),
-        ...(ip ? { 'x-real-ip': ip } : {}),
-        ...(body ? { 'content-type': 'application/json' } : {}),
-      },
-      ...(body ? { payload: JSON.stringify(body) } : {}),
-    });
-  const register = async (username, ip) => {
-    const response = await request('POST', '/api/auth/register', {
-      ip,
-      body: { username, password: 'password1', captchaId: 'test', captchaCode: 'test' },
-    });
-    assert.equal(response.statusCode, 200, response.body);
-    const cookies = Array.isArray(response.headers['set-cookie'])
-      ? response.headers['set-cookie']
-      : [response.headers['set-cookie']];
-    return cookies.find((cookie) => cookie.startsWith('auth_token=')).split(';')[0];
-  };
   try {
+    await boot(false);
+    const baseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
+    const request = async (method, url, { cookie, ip, body } = {}) => {
+      const response = await fetch(baseUrl + url, {
+        method,
+        headers: {
+          ...(cookie ? { cookie } : {}),
+          ...(ip ? { 'x-real-ip': ip } : {}),
+          ...(body ? { 'content-type': 'application/json' } : {}),
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+        redirect: 'manual',
+      });
+      const text = await response.text();
+      return {
+        statusCode: response.status,
+        headers: response.headers,
+        body: text,
+        json: () => JSON.parse(text),
+      };
+    };
+    const authenticate = async (action, username, ip) => {
+      const response = await request('POST', `/api/auth/${action}`, {
+        ip,
+        body: { username, password: 'password1', captchaId: 'test', captchaCode: 'test' },
+      });
+      assert.equal(response.statusCode, 200, `${action} ${username}: ${response.body}`);
+      assert.deepEqual(response.json(), { username });
+      const authCookie = response.headers.getSetCookie().find((cookie) => cookie.startsWith('auth_token='));
+      assert.ok(authCookie, `${action} ${username} sets a session cookie`);
+      return authCookie.split(';')[0];
+    };
+    const assertSession = async (username, cookie) => {
+      const response = await request('GET', '/api/auth/me', { cookie });
+      assert.equal(response.statusCode, 200, `${username}: ${response.body}`);
+      assert.equal(response.json().username, username);
+    };
+    const eventPath = '/api/admin/security/events?type=username_manual_review';
+    const getUsernameReviews = async () => {
+      const response = await request('GET', eventPath, { cookie: adminCookie });
+      assert.equal(response.statusCode, 200, response.body);
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      return response.json().items;
+    };
+
     for (const [cookie, status] of [
       [undefined, 401],
       [legacyCookie, 403],
     ]) {
-      const response = await request('GET', '/api/admin/security/dashboard', { cookie });
-      assert.equal(response.statusCode, status);
-      assert.equal(response.headers['cache-control'], 'no-store');
+      for (const route of ['/api/admin/security/dashboard', eventPath]) {
+        const response = await request('GET', route, { cookie });
+        assert.equal(response.statusCode, status, route);
+        assert.equal(response.headers.get('cache-control'), 'no-store', route);
+      }
     }
-    let normalCookie = await register('normal_http', '198.51.100.3');
-    assert.equal(
-      (await request('GET', '/api/admin/security/events', { cookie: normalCookie })).statusCode,
-      403,
+    await assertSession('fucklegacy', legacyCookie);
+    assert.deepEqual(await getUsernameReviews(), [], 'startup and reads do not review existing accounts');
+    await authenticate('register', 'normal_http', '198.51.100.3');
+    assert.deepEqual(await getUsernameReviews(), [], 'normal registration does not create a review');
+    const flaggedUsernames = [
+      'FUCKnew',
+      'GayNew',
+      'd1ckNew',
+      '114514New',
+      'SB666',
+      'ysb',
+      'shxt_plus',
+      'nibaba',
+    ];
+    for (const username of flaggedUsernames) {
+      const cookie = await authenticate('register', username, '198.51.100.4');
+      await assertSession(username, cookie);
+    }
+    const registrationReviews = await getUsernameReviews();
+    assert.deepEqual(
+      registrationReviews.map(({ username }) => username).sort(),
+      [...flaggedUsernames].sort(),
+      'each flagged registration creates exactly one review',
     );
-    const denied = await request('POST', '/api/auth/register', {
-      ip: '198.51.100.4',
-      body: { username: 'FUCKnew', password: 'password1', captchaId: 'test', captchaCode: 'test' },
-    });
-    assert.equal(denied.statusCode, 200);
+    for (const { action } of registrationReviews) assert.equal(action, 'flag_for_review');
 
-    const login = await request('POST', '/api/auth/login', {
-      ip: '2001:0DB8::2',
-      body: { username: 'normal_http', password: 'password1', captchaId: 'test', captchaCode: 'test' },
-    });
-    assert.equal(login.statusCode, 200);
-    const loginCookies = Array.isArray(login.headers['set-cookie'])
-      ? login.headers['set-cookie']
-      : [login.headers['set-cookie']];
-    normalCookie = loginCookies.find((cookie) => cookie.startsWith('auth_token=')).split(';')[0];
+    const normalCookie = await authenticate('login', 'normal_http', '2001:0DB8::2');
     const activity = await request('GET', '/api/auth/me', { cookie: normalCookie, ip: '198.51.100.5' });
     assert.equal(activity.statusCode, 200);
     const users = await request('GET', '/api/admin/users', { cookie: adminCookie });
     assert.equal(users.statusCode, 200);
-    assert.equal(users.headers['cache-control'], 'no-store');
-    const normal = users.json().items.find((user) => user.username === 'normal_http');
+    assert.equal(users.headers.get('cache-control'), 'no-store');
+    const adminUsers = users.json().items;
+    const normal = adminUsers.find((user) => user.username === 'normal_http');
     assert.equal(normal.registeredIp, '198.51.100.3');
     assert.equal(normal.lastIp, '198.51.100.5');
     assert.ok(normal.ipHistory.some((item) => item.ip === '2001:db8::2'));
@@ -268,7 +377,20 @@ async function testHttpApi() {
     assert.equal(publicProfile.statusCode, 200);
     assert.equal(JSON.stringify(publicProfile.json()).includes('198.51.100.3'), false);
     assert.equal(JSON.stringify(publicProfile.json()).includes('ipHistory'), false);
-    // Periodic content scan is the only added inspection path; publishing stays available.
+    const loginSessions = new Map();
+    for (const username of flaggedUsernames) {
+      const adminUser = adminUsers.find((user) => user.username === username);
+      assert.ok(adminUser, `${username} account exists`);
+      assert.equal(adminUser.bannedUntil, null, `${username} is not banned`);
+      const profile = await request('GET', `/api/profile/${username}`);
+      assert.equal(profile.statusCode, 200, profile.body);
+      assert.equal(profile.json().username, username);
+      assert.doesNotMatch(
+        profile.body,
+        /"(?:violated|normalized|terms|matchedTerms|securityEvents|action|reason|bannedUntil|username_manual_review|flag_for_review)"/,
+      );
+      loginSessions.set(username, await authenticate('login', username, '198.51.100.4'));
+    }
     const published = await request('POST', '/api/feeds', {
       cookie: normalCookie,
       body: { text: '傻逼 <script>alert(1)</script>' },
@@ -278,7 +400,7 @@ async function testHttpApi() {
     const contentEvents = await request('GET', '/api/admin/security/events?type=content_manual_review', {
       cookie: adminCookie,
     });
-    assert.equal(contentEvents.headers['cache-control'], 'no-store');
+    assert.equal(contentEvents.headers.get('cache-control'), 'no-store');
     assert.ok(contentEvents.json().items.some((e) => e.content.postId === postId));
     assert.equal(contentEvents.json().items.length, 1);
     const edit = await request('POST', '/api/feeds/edit', {
@@ -297,7 +419,11 @@ async function testHttpApi() {
       ).json().items.length;
     assert.equal(await countReviews(), 3);
     await request('GET', '/api/feeds');
-    await request('POST', '/api/feeds/like', { cookie: normalCookie, body: { id: postId } });
+    const like = await request('POST', '/api/feeds/like', {
+      cookie: loginSessions.get('ysb'),
+      body: { id: postId },
+    });
+    assert.equal(like.statusCode, 200, like.body);
     const removed = await request('POST', '/api/feeds/comment/delete', {
       cookie: normalCookie,
       body: { id: postId, commentId: comment.json().comment.id },
@@ -318,29 +444,30 @@ async function testHttpApi() {
     );
     const scan = await request('POST', '/api/admin/security/scan', { cookie: adminCookie, body: {} });
     assert.equal(scan.statusCode, 404);
-    assert.equal((await request('GET', '/api/auth/me', { cookie: legacyCookie })).statusCode, 200);
+    await assertSession('fucklegacy', legacyCookie);
+    for (const [username, cookie] of loginSessions) await assertSession(username, cookie);
     const dashboard = await request('GET', '/api/admin/security/dashboard', { cookie: adminCookie });
     assert.equal(dashboard.statusCode, 200);
-    assert.equal(dashboard.json().summary.totalUsers, 4);
+    assert.equal(dashboard.json().summary.totalUsers, 3 + flaggedUsernames.length);
     assert.equal(dashboard.json().summary.activeBans, 0);
     assert.equal(dashboard.json().summary.usernameAutoBans, 0);
-    const events = await request('GET', '/api/admin/security/events?type=username_manual_review', {
-      cookie: adminCookie,
-    });
-    assert.ok(events.json().items.some((entry) => entry.username === 'FUCKnew'));
-    assert.equal(events.headers['cache-control'], 'no-store');
+    assert.deepEqual(
+      await getUsernameReviews(),
+      registrationReviews,
+      'reads, logins and likes do not re-review',
+    );
   } finally {
     await app.close();
   }
   console.log(
-    'PASS admin HTTP permissions/no-store, registration/login IP, public privacy and session revocation',
+    'PASS admin HTTP permissions/no-store, IP tracking, private one-time username reviews and active sessions',
   );
 }
 
 try {
   await testPolicy();
   await testIpStorage();
-  await testRegistrationAndScanning();
+  await testRegistrationReview();
   await testAuditBounds();
   await testHttpApi();
 } finally {
