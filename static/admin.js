@@ -8,7 +8,9 @@ var userSearchQuery = '';
 var userPage = 1;
 var currentAdminTab = 'dashboard';
 var securityEventsCache = [];
-var securityLoaded = false;
+var securityBefore = null;
+var securityRequest = 0;
+var reviewRequest = 0;
 var chatLoaded = false;
 var usersLoaded = false;
 var botsLoaded = false;
@@ -26,10 +28,11 @@ var associationRequest = 0;
 var SECURITY_EVENT_LABELS = {
   username_rejected: '违规用户名拦截',
   username_auto_banned: '用户名自动封禁',
-  username_manual_review: '超管人工复核',
+  username_manual_review: '用户名待复核',
   possible_ban_evasion: '可能绕封关联',
   registration_rate_limited: '批量注册拦截',
   content_manual_review: '动态/评论待复核',
+  chat_manual_review: '公开聊天待复核',
   content_scan_completed: '内容核查结果',
   username_scan_completed: '全量扫描完成',
 };
@@ -130,7 +133,7 @@ function showAdminTab(name, loadData) {
   if (!loadData) return;
   if (name === 'dashboard') loadDashboard();
   if (name === 'users') loadUsers();
-  if (name === 'security') loadSecurityEvents(false);
+  if (name === 'security') refreshSecurity();
   if (name === 'account-associations' && currentUsername) loadAccountAssociations(1);
   if (name === 'chat' && !chatLoaded) loadChatAudit(false);
   if (name === 'bots' && viewerIsSuperAdmin) {
@@ -353,6 +356,7 @@ async function loadDashboard() {
       registrationBlocks24Hours: '#metric-registration-blocks',
       usernameAutoBans: '#metric-username-auto-bans',
       pendingBanEvasions: '#metric-pending-evasions',
+      pendingReviews: '#metric-pending-reviews',
     };
     Object.keys(fields).forEach(function (key) {
       $(fields[key]).text(typeof summary[key] === 'number' ? summary[key] : 0);
@@ -494,6 +498,13 @@ function renderUsers() {
             unbanUser(user.username);
           })
           .appendTo($ops);
+        if (user.ban && canBan(user)) {
+          $('<button type="button" class="btn btn-ghost btn-sm">编辑封禁理由</button>')
+            .on('click', function () {
+              openBanDialog(user.username, { currentReason: user.ban.reason });
+            })
+            .appendTo($ops);
+        }
       } else if (canBan(user)) {
         $('<button type="button" class="btn btn-danger btn-sm">封禁</button>')
           .on('click', function () {
@@ -665,10 +676,23 @@ async function setAdmin(username, granting) {
 
 /* ---------- 封禁对话框 ---------- */
 
-function openBanDialog(username) {
+var banDialogOptions = {};
+var banBusy = false;
+
+function openBanDialog(username, options) {
+  if (banBusy) return;
+  banDialogOptions = options || {};
+  var editing = 'currentReason' in banDialogOptions;
   $('#ban-target').text(username);
+  $('#ban-title').text(editing ? '编辑封禁理由' : '封禁用户');
+  $('#ban-confirm').text(editing ? '保存理由' : '确认封禁');
+  $('#ban-dialog-mask .ban-create-field').toggle(!editing);
   $('#ban-duration').val('3600000');
-  $('#ban-reason').val('管理员手动封禁');
+  $('#ban-custom-hours').val('24');
+  $('#ban-reason').val(banDialogOptions.defaultReason || '管理员手动封禁');
+  $('#ban-custom-reason')
+    .val(banDialogOptions.currentReason || '')
+    .attr('placeholder', editing ? '请输入新理由' : '留空使用上方理由');
   $('#ban-custom-field').hide();
   $('#ban-error').hide();
   $('#ban-dialog-mask').css('display', 'flex');
@@ -681,12 +705,20 @@ function closeBanDialog() {
 $('#ban-duration').on('change', function () {
   $('#ban-custom-field').toggle($(this).val() === 'custom');
 });
-$('#ban-cancel').on('click', closeBanDialog);
+$('#ban-cancel').on('click', function () {
+  if (!banBusy) closeBanDialog();
+});
 $('#ban-confirm').on('click', async function () {
+  if (banBusy) return;
   var username = $('#ban-target').text();
   var choice = $('#ban-duration').val();
-  var payload = { username: username, reason: $('#ban-reason').val() };
-  if (choice === 'permanent') {
+  var editing = 'currentReason' in banDialogOptions;
+  var customReason = $('#ban-custom-reason').val().trim();
+  var payload = { username: username, reason: customReason || (editing ? '' : $('#ban-reason').val()) };
+  if (banDialogOptions.eventId) payload.eventId = banDialogOptions.eventId;
+  if (editing) {
+    if (!customReason) return void $('#ban-error').text('请输入有效的封禁理由。').show();
+  } else if (choice === 'permanent') {
     payload.permanent = true;
   } else if (choice === 'custom') {
     var hours = Number($('#ban-custom-hours').val());
@@ -698,13 +730,19 @@ $('#ban-confirm').on('click', async function () {
   } else {
     payload.durationMs = Number(choice);
   }
+  banBusy = true;
+  $('#ban-dialog-mask :input').prop('disabled', true);
   try {
-    await apiPost('/api/admin/ban', payload);
+    await apiPost(editing ? '/api/admin/ban/reason' : '/api/admin/ban', payload);
     closeBanDialog();
     loadUsers();
     loadDashboard();
+    if (currentAdminTab === 'security') refreshSecurity();
   } catch (err) {
     $('#ban-error').text(err.message).show();
+  } finally {
+    banBusy = false;
+    $('#ban-dialog-mask :input').prop('disabled', false);
   }
 });
 
@@ -721,10 +759,18 @@ function contentEventText(entry) {
       (c.commentId ? '；comment ' + c.commentId : '') +
       '；版本 ' +
       fullTime(c.versionTime) +
-      '；命中 ' +
-      c.terms.join(', ') +
+      (c.author && c.author !== entry.username ? '；原作者 ' + c.author : '') +
       '；原文：' +
       c.text
+    );
+  }
+  if (entry.chat) {
+    return (
+      '；房间 ' +
+      entry.chat.room +
+      (entry.chat.gameId ? '；对局 ' + entry.chat.gameId : '') +
+      '；原文：' +
+      entry.chat.text
     );
   }
   if (entry.contentResult) {
@@ -745,6 +791,100 @@ function contentEventText(entry) {
     );
   }
   return '';
+}
+
+function resolutionText(entry) {
+  if (!entry.resolution) return entry.action === 'flag_for_review' ? '；待人工复核' : '';
+  return (
+    '；' +
+    (entry.resolution === 'ignored' ? '已忽略' : '已封禁') +
+    ' · ' +
+    entry.reviewedBy +
+    ' · ' +
+    fullTime(entry.reviewedAt)
+  );
+}
+
+function jumpToUser(username) {
+  $('#user-search').val(username);
+  userSearchQuery = username;
+  userPage = 1;
+  navigateAdminTab('users');
+  renderUsers();
+}
+
+function renderPendingReviews(items) {
+  var $queue = $('#security-pending').empty();
+  if (!items.length) $('<p class="panel-empty">暂无待人工复核事件。</p>').appendTo($queue);
+  items.forEach(function (entry) {
+    var $card = $('<article class="security-record review-card">').appendTo($queue);
+    $('<h4>')
+      .text(securityEventLabel(entry.type) + ' · ' + (entry.username || '未知用户'))
+      .appendTo($card);
+    $('<p>')
+      .text(
+        fullTime(entry.at) +
+          '；' +
+          entry.reason +
+          (entry.ip ? '；IP ' + entry.ip : '') +
+          contentEventText(entry),
+      )
+      .appendTo($card);
+    var $actions = $('<div class="security-record-links">').appendTo($card);
+    if (entry.type === 'possible_ban_evasion') {
+      [entry.username]
+        .concat(entry.relatedUsernames || [])
+        .filter(Boolean)
+        .forEach(function (username) {
+          $('<button type="button" class="btn btn-ghost btn-sm review-user">')
+            .text(username)
+            .on('click', function () {
+              jumpToUser(username);
+            })
+            .appendTo($actions);
+        });
+    }
+    $('<button type="button" class="btn btn-ghost btn-sm">忽略</button>')
+      .on('click', async function () {
+        var $buttons = $actions.find('button').prop('disabled', true);
+        try {
+          await apiPost('/api/admin/security/ignore', { eventId: entry.id });
+          refreshSecurity();
+          loadDashboard();
+        } catch (err) {
+          $('#security-review-error').text(err.message);
+          $buttons.prop('disabled', false);
+        }
+      })
+      .appendTo($actions);
+    if (entry.username) {
+      var defaultReason =
+        entry.type === 'username_manual_review'
+          ? '用户名违反社区规范'
+          : entry.type === 'possible_ban_evasion'
+            ? '规避封禁'
+            : '发布不当言论';
+      $('<button type="button" class="btn btn-danger btn-sm">一键封禁</button>')
+        .on('click', function () {
+          openBanDialog(entry.username, { eventId: entry.id, defaultReason: defaultReason });
+        })
+        .appendTo($actions);
+    }
+  });
+}
+
+async function loadPendingReviews() {
+  var id = ++reviewRequest;
+  try {
+    var res = await fetch('/api/admin/security/pending', { cache: 'no-store' });
+    if (!res.ok) throw new Error('待人工复核队列加载失败或无权限。');
+    var data = await res.json();
+    if (id !== reviewRequest) return;
+    $('#security-review-error').empty();
+    renderPendingReviews(data.items || []);
+  } catch (err) {
+    if (id === reviewRequest) $('#security-review-error').text(err.message);
+  }
 }
 
 function renderSecurityEvents() {
@@ -770,40 +910,12 @@ function renderSecurityEvents() {
           '：' +
           entry.reason +
           (entry.result ? '；' + scanResultText(entry.result) : '') +
-          contentEventText(entry),
+          contentEventText(entry) +
+          resolutionText(entry),
       )
       .appendTo($row);
   });
   $('#security-events-empty').toggle(securityEventsCache.length === 0);
-
-  var $evasions = $('#security-evasions').empty();
-  var evasions = securityEventsCache.filter(function (entry) {
-    return entry.type === 'possible_ban_evasion';
-  });
-  if (!evasions.length)
-    $('<p class="panel-empty"></p>').text('暂无待复核的同 IP 封禁关联。').appendTo($evasions);
-  evasions.forEach(function (entry) {
-    var $card = $('<div class="security-record"></div>').appendTo($evasions);
-    $('<p></p>')
-      .text(fullTime(entry.at) + '；IP ' + entry.ip)
-      .appendTo($card);
-    var $links = $('<div class="security-record-links"></div>').appendTo($card);
-    [entry.username]
-      .concat(entry.relatedUsernames || [])
-      .filter(Boolean)
-      .forEach(function (username) {
-        $('<button type="button" class="btn btn-ghost btn-sm"></button>')
-          .text(username)
-          .on('click', function () {
-            $('#user-search').val(username);
-            userSearchQuery = username;
-            userPage = 1;
-            navigateAdminTab('users');
-            renderUsers();
-          })
-          .appendTo($links);
-      });
-  });
 
   var $blocks = $('#security-blocks').empty();
   var blocks = securityEventsCache.filter(function (entry) {
@@ -817,27 +929,40 @@ function renderSecurityEvents() {
   });
 }
 
-async function loadSecurityEvents(force) {
-  if (securityLoaded && !force) return;
+async function loadSecurityEvents(older) {
+  var id = ++securityRequest;
+  $('#security-more').prop('disabled', true);
   try {
     var query = new URLSearchParams({
       type: $('#security-type').val(),
       username: $('#security-username').val().trim(),
       ip: $('#security-ip').val().trim(),
+      resolution: $('#security-resolution').val(),
     });
+    if (older && securityBefore) query.set('before', securityBefore);
     var res = await fetch('/api/admin/security/events?' + query, { cache: 'no-store' });
     if (!res.ok) throw new Error('安全事件加载失败或无权限。');
     var data = await res.json();
-    securityEventsCache = Array.isArray(data.items) ? data.items : [];
-    securityLoaded = true;
+    if (id !== securityRequest) return;
+    securityEventsCache = (older ? securityEventsCache : []).concat(data.items || []);
+    securityBefore = data.nextBefore || null;
+    $('#security-more').prop('hidden', !securityBefore);
     $('#security-error').text('');
     renderSecurityEvents();
   } catch (err) {
-    $('#security-error').text(err.message);
+    if (id === securityRequest) $('#security-error').text(err.message);
+  } finally {
+    if (id === securityRequest) $('#security-more').prop('disabled', false);
   }
 }
 
-$('#security-search').on('click', function () {
+function refreshSecurity() {
+  loadPendingReviews();
+  loadSecurityEvents(false);
+}
+
+$('#security-search').on('click', refreshSecurity);
+$('#security-more').on('click', function () {
   loadSecurityEvents(true);
 });
 

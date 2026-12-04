@@ -70,7 +70,7 @@ pnpm run build
 pnpm run start
 ```
 
-`pnpm run build` 会先用 Pug 将 `views/` 中的页面模板渲染到 `static/`，再构建介绍片和 TypeScript。`static/` 下全部 13 个 HTML 页面均由 `views/` 中的同名 Pug 模板生成，HTML 不作为手工维护源。
+`pnpm run build` 会先用 Pug 将 `views/` 中的页面模板渲染到 `static/`，再构建介绍片和 TypeScript。`static/` 下的 HTML 页面均由 `views/` 中的同名 Pug 模板生成，HTML 不作为手工维护源。
 
 共享 Header 仅用于 about、ambassadors、login、develop、develop-bot 五页。index、game、tutorial、tutorial-text、replays 保留各自专用布局与控件；profile、admin、updating 也使用各自的专用或独立结构，以上页面均不加载共享 Header。
 
@@ -93,11 +93,17 @@ pnpm run start
 
 游客可访问 `GET /api/stargazers`，返回 `{items, fetchedAt}`。关于页的贡献者墙与 Star 支持者墙共用自适应卡片网格，空表会显示支持者招募提示。
 
+## 社区投票与规范
+
+公开页面 `/community` 说明玩家与 Bot 行为、审核和数据保留规则。登录后可在首页公告旁打开社区投票。`GET /api/poll` 返回汇总票数和本人的选择，`POST /api/poll/vote` 接收 `{ optionId }`，每账号一票，不可改选或撤回。投票按时间惰性开启和关闭。
+
+管理员通过 `POST /api/admin/poll` 保存 `{ question, options: [{ id?, text }], startsAt, endsAt }`（毫秒时间戳）；改名、重排或改变投票时间保留原选项 ID 的票数。删除选项后，其原投票人仍视为已投。只有 `POST /api/admin/poll/reset` 携带 `{ confirmed: true }` 才清零并允许再次投票。票数和投票人一起原子写入 `data/poll.json`，重置同时更新恢复备份；Socket `home_poll` 仅作刷新通知，不携带投票内容或身份。`pnpm run test:community-polls` 验证存储、接口及真实浏览器流程。
+
 ## 后台安全审查
 
-后台默认展示仪表盘，并提供用户管理、安全风险、聊天审计和仅超管可见的策略 Bot 标签。用户名只在注册成功后核查一次，命中仅写待人工复核事件，不影响注册、不自动封禁或清除会话；登录、启动和周期任务均不重复审核。用户注册 IP、最近 IP 与最多 20 条 IP 历史仅通过管理员 API 返回。同 IP 永久封禁关联只进入人工复核，不自动连坐；同一真实 IP 滚动 24 小时最多成功注册 30 个账号，后续注册拒绝 24 小时。安全事件保存在 `data/security-audit.json`，最多 2000 条且不超过 2 MiB。
+后台「安全风险」集中展示未处置事件，仪表盘按实际待办计数。用户注册 IP、最近 IP 与最多 20 条 IP 历史仅通过管理员 API 返回。同 IP 永久封禁关联只进入人工复核，不自动连坐；同一真实 IP 滚动 24 小时最多成功注册 30 个账号，后续注册拒绝 24 小时。安全事件保存在 `data/security-audit.json`，最多 2000 条且不超过 2 MiB；公开聊天证据最长保留七天。
 
-管理员安全接口为 `GET /api/admin/security/dashboard` 和 `GET /api/admin/security/events`，均要求管理员权限并返回 `Cache-Control: no-store`；不提供全量扫描接口。
+管理员可通过 `GET /api/admin/security/pending` 查看待办，通过 `POST /api/admin/security/ignore` 提交 `{ eventId }` 忽略，或在 `POST /api/admin/ban` 附带 `eventId` 处理对应事件。`GET /api/admin/security/events` 支持处置状态筛选和向前分页，保留已忽略、已封禁的日志。`POST /api/admin/ban/reason` 接收 `{ username, reason }`，仅修改当前有效封禁的理由（1–200 字），不改变期限、证据或历史。这些接口与 `GET /api/admin/security/dashboard` 均要求管理员权限并返回 `Cache-Control: no-store`。
 
 ## 小号管理
 
@@ -222,7 +228,7 @@ Glicko-2 使用浮点内部 Rating `R` 结算。新账号从 `R=1500, RD=350, σ
 
 每局按队伍最好名次对其他队伍做胜／平／负逐队比较（1／0.5／0），同场比较一起参与一次更新。对手队伍的分取算术平均，RD 为 `√ΣRD² / n`。账号须是有效参赛者且未有效封禁，`RD > 110` 的暂定成绩只有在另一队至少有一个非暂定参赛者时才更新。只有暂定账号的对局不产生评级。结算以每局独立 ID 去重，评级、场数、时间和历史一起写盘。个人页与榜单 API 返回 `ratingDeviation`、`ratingVolatility` 和 `provisional`，个人页展示 RD 与暂定状态，悬停可看 σ。
 
-简单、极易和实际队伍人数不一致的对局整场不计 Rating，任何参赛者的 R、RD、σ、计分场数、最后计分时间和评级曲线均不变。中等难度的等人数对局按资格计分，包含有 Bot 的对局。开局时，计分 1v1 的玩家各自在左下角收到自己的预计胜负分差。简单、极易和人数不等的对局在开局、终局和在线回放页显示不计分原因。开局消息仅发到本房参赛者，不进入后台审计、动态或回放原档。托管 Bot 的聊天仅在本房发送，不落后台。
+简单、极易和实际队伍人数不一致的对局整场不计 Rating，任何参赛者的 R、RD、σ、计分场数、最后计分时间和评级曲线均不变。中等难度的等人数对局按资格计分，包含有 Bot 的对局。开局时，计分 1v1 的玩家各自在左下角收到自己的预计胜负分差。简单、极易和人数不等的对局在开局、终局和在线回放页显示不计分原因。开局系统消息仅发到本房参赛者，不进入后台审计、动态或回放原档。托管 Bot 的聊天仅在本房发送，不进入常规聊天审计；公开聊天命中仍可进入社区复核。
 
 混合评级纠正离线执行。曲线保留北京时间 2026 年 11 月 22 日 21:16:41.960 以前的 Elo 历史，之后按归档时间和回放 ID 顺序重算 Glicko-2，整条曲线保留最近 1,000 点。起始计分场数为旧备份总场数减去窗口内历史点数，下限为 0。窗口起始内部 Rating 由末个前缀显示点加 `1200 / 2 ** ratingGames` 获得。没有窗口前历史的账号以内部 1200、RD 350 起步。新增历史点使用初始值 1200 计算显示分。离线重算允许全暂定席位的已验证对局建立评级。北京时间 2026 年 11 月 29 日起归档的简单、极易及人数不等组队赛整局不计分，旧简单赛可通过核验计分。最终以指定停服时间结转 RD。
 
@@ -242,11 +248,9 @@ Glicko-2 使用浮点内部 Rating `R` 结算。新账号从 `R=1500, RD=350, σ
 
 ### 注册、动态与评论事件核查
 
-注册成功后核查用户名；动态创建、编辑及评论创建成功落盘后核查该次正文。命中只写后台待人工复核事件，无命中不产生告警。读取、点赞、删除、重启不触发核查；没有启动/六小时扫描、游标或手动全量扫描接口。用户名格式、长度与 IP 注册限流仍有效；人工封禁和删除能力保留，审核不会自动封禁、清会话、删帖、隐藏或扣分。
+注册、动态发布或编辑、评论和公开聊天在写入前预检。命中时 HTTP 返回 `409` 和 `code: warning_required`；聊天使用 `send_message` 回调（无回调时发 `chat_warning`）。拒绝或取消不创建内容、不消费验证码、不触发发布冷却。显式带 `confirmed: true` 重试且成功后才记录待复核事件，不自动封禁、删帖或扣分。队伍聊天不进入审核，新证据不保存 URL 私密部分；没有全量扫描或审核定时扫描。运行 `pnpm run test:content-moderation`、`pnpm run test:admin-security`、`pnpm run test:admin-security-ui` 和 `pnpm run test:chat-moderation` 验证这些流程。
 
-用户名策略覆盖英文、拼音、首字母缩写和数字谐音，并识别大小写、分隔符、leetspeak 变体和 `shxt` 等替代拼写；`nibaba` 也列入用户名专用词表。短缩写按边界匹配（可紧邻数字），不作为任意英文子串；数字谐音匹配完整数字串或由完整代码组成的连续串，不匹配残片。站点自定义规则对性取向相关词做高召回匹配；所有命中都只产生一条 `username_manual_review`，交由管理员人工复核。常见正常单词和人名有反例测试。
-
-正文词表保留中文、英文边界与拼音/leetspeak 匹配，正常单词和代码标识符有反例测试。审计为 0600、最多 2000 条/2 MiB，事件和正文证据只在管理员 `no-store` API 可见，公开资料不展示命中细节。旧扫描/封禁历史仍可查询。`pnpm run test:content-moderation`、`test:admin-security`、`test:admin-security-ui` 验证事件触发、注册成功、会话保持、权限与桌面/手机渲染。
+对局和回放地图支持以指针为中心的触控板捏合，以及现有的触屏捏合和鼠标平移。普通滚动和地图外的浏览器缩放不被地图处理。`pnpm run test:replay-mobile` 使用 Chromium 触屏/CDP 与合成事件校验这些交互，不代表实机触控板测试。
 
 ### Star 用户外观与冷启动
 

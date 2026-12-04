@@ -16,6 +16,7 @@ const pages = {
     'metric-total-users',
     'dashboard-events-body',
     'panel-security',
+    'security-pending',
     'security-events-body',
     'user-search',
     'users-body',
@@ -25,6 +26,7 @@ const pages = {
     'ban-dialog-mask',
   ],
   'ambassadors.html': ['app', 'ambassador-grid', 'ambassadors-status', 'ambassador-invite-link'],
+  'community.html': ['community-behavior', 'community-bots', 'community-privacy'],
   'develop-bot.html': ['app'],
   'develop.html': ['app'],
   'game.html': [
@@ -55,6 +57,7 @@ const pages = {
     'announcement-view',
     'announcement-text',
     'announcement-edit',
+    'poll-dialog',
     'leaderboard-list',
     'recently-online-list',
   ],
@@ -101,6 +104,7 @@ const expectedPages = Object.keys(pages).sort();
 const sharedHeaderPages = [
   'about.html',
   'ambassadors.html',
+  'community.html',
   'develop-bot.html',
   'develop.html',
   'login.html',
@@ -174,7 +178,7 @@ const staticPages = readdirSync(path.join(rootDir, 'static'))
 const templates = readdirSync(path.join(rootDir, 'views'))
   .filter((name) => name.endsWith('.pug') && name !== 'layout.pug')
   .sort();
-assert.deepEqual(staticPages, expectedPages, 'all and only the 13 expected static HTML pages');
+assert.deepEqual(staticPages, expectedPages, 'all and only the expected static HTML pages');
 assert.deepEqual(
   templates,
   expectedPages.map((name) => name.replace(/\.html$/, '.pug')),
@@ -218,6 +222,7 @@ for (const name of expectedPages) {
       ['/', '首页'],
       ['/replays', '回放'],
       ['/about', '关于'],
+      ['/community', '社区规范'],
     ]) {
       assert.ok(header.includes(`href="${href}"`), `${name}: ${label} navigation`);
     }
@@ -234,9 +239,9 @@ for (const name of expectedPages) {
     );
   }
 }
-assert.equal(normalizedHeaders.length, 7, 'exactly seven pages use the shared header');
+assert.equal(normalizedHeaders.length, sharedHeaderPages.length, 'all shared-header pages were checked');
 for (const header of normalizedHeaders) {
-  assert.equal(header, normalizedHeaders[0], 'all seven shared-header pages render the same structure');
+  assert.equal(header, normalizedHeaders[0], 'all shared-header pages render the same structure');
 }
 for (const name of specialPages) {
   assertNoSharedHeader(name, htmlFor(name));
@@ -467,6 +472,6 @@ assert.equal(user.calls[1].url, '/api/auth/logout');
 assert.equal(user.calls[1].options.method, 'POST');
 assert.equal(user.location.href, '/login');
 
-console.log('PASS build-pages: 13 same-named Pug/HTML pages, idempotent output, key DOM and script order');
-console.log('PASS headers: shared on seven pages; private controls and no shared assets on six pages');
+console.log(`PASS build-pages: ${expectedPages.length} same-named Pug/HTML pages, idempotent output, key DOM and script order`);
+console.log(`PASS headers: shared on ${sharedHeaderPages.length} pages; private controls on the other pages`);
 console.log('PASS inline scripts and site-header account state');

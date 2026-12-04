@@ -47,13 +47,14 @@ export const writeFileAtomicWithBackup = async (
   filePath: string,
   content: Buffer | string,
   backupContent?: Buffer,
+  mode?: number,
 ): Promise<void> => {
   const tmpPath = `${filePath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
   const backupTmpPath = `${tmpPath}.bak`;
   try {
-    await writeFile(tmpPath, content);
+    await writeFile(tmpPath, content, { mode });
     if (backupContent !== undefined) {
-      await writeFile(backupTmpPath, backupContent);
+      await writeFile(backupTmpPath, backupContent, { mode });
       await rename(backupTmpPath, backupPathOf(filePath));
     } else {
       const copied = await copyFile(filePath, backupTmpPath).then(

@@ -26,6 +26,22 @@ export function webOrigins(text: string): string[] {
   return [...origins];
 }
 
+const auditUrlPattern = new RegExp(
+  String.raw`(?:\b[a-z][a-z0-9+.-]*:)?\/\/[^\s<>]+|${urlPattern.source}`,
+  'gi',
+);
+export const redactAuditUrls = (text: string): string =>
+  text.replace(auditUrlPattern, (match) => {
+    try {
+      const address = match.includes('://') ? match : `https://${match.replace(/^\/\//, '')}`;
+      const url = new URL(address);
+      if (url.protocol === 'https:' || url.protocol === 'http:') return url.origin;
+    } catch {
+      return '[网址]';
+    }
+    return '[网址]';
+  });
+
 export interface ChatAuditEntry {
   id: string;
   username: string;
@@ -111,7 +127,7 @@ export class ChatModeration {
       gameId,
       at,
       // Preserve context but strip entire URL credentials, paths, queries and fragments.
-      text: text.replace(urlPattern, (match) => webOrigins(match)[0] ?? '[网址]').slice(0, CHAT_TEXT_MAX),
+      text: redactAuditUrls(text).slice(0, CHAT_TEXT_MAX),
       origins: webOrigins(text),
     };
     this.state.entries.push(entry);

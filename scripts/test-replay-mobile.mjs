@@ -230,6 +230,73 @@ try {
     const stats = document.querySelector('#replay-stats').getBoundingClientRect();
     return stats.top === leaderboard.bottom + 8 && stats.width === 264;
   });
+  const desktop = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
+  const trackpadPage = await desktop.newPage();
+  trackpadPage.on('pageerror', (error) => errors.push(error.message));
+  await trackpadPage.route('**/*', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin !== 'http://roka.test') return route.abort();
+    if (url.pathname === '/replays/local') return route.fulfill({ path: 'static/game.html' });
+    if (url.pathname === '/api/user-colors') return route.fulfill({ json: {} });
+    return route.fulfill({ path: `static${url.pathname}` }).catch(() => route.fulfill({ status: 404 }));
+  });
+  await trackpadPage.addInitScript((fixture) => {
+    sessionStorage.setItem('roka_local_replay', fixture);
+    localStorage.scale = '3';
+    window.GestureEvent ??= class extends MouseEvent {};
+  }, replay.toString('base64'));
+  await trackpadPage.goto('http://roka.test/replays/local');
+  await trackpadPage.waitForFunction(() => window.in_game);
+  const anchor = { x: 470, y: 455 };
+  const state = () => trackpadPage.evaluate(({ x, y }) => {
+    const bounds = document.querySelector('#map').getBoundingClientRect();
+    return { width: bounds.width, height: bounds.height, x: (x - bounds.left) / bounds.width, y: (y - bounds.top) / bounds.height, frame: window.cur_turn, size: window.mapCellSize };
+  }, anchor);
+  const syntheticWheel = (target, deltaY, ctrlKey, deltaMode = 0) => trackpadPage.evaluate(({ target, deltaY, ctrlKey, deltaMode, x, y }) => {
+    const element = target ? document.querySelector(target) : document.elementFromPoint(x, y);
+    const event = new WheelEvent('wheel', { deltaY, ctrlKey, deltaMode, clientX: x, clientY: y, bubbles: true, cancelable: true });
+    return !element.dispatchEvent(event);
+  }, { target, deltaY, ctrlKey, deltaMode, ...anchor });
+  const initialZoom = await state();
+  assert.equal(await syntheticWheel('#map_back', -80, false), false);
+  assert.equal(await syntheticWheel('#replay-bottom', -80, true), false);
+  assert.deepEqual(await state(), initialZoom);
+  const cdpDesktop = await desktop.newCDPSession(trackpadPage);
+  for (const deltaY of [-8, -18, -45]) {
+    const before = await state();
+    await cdpDesktop.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...anchor, deltaX: 0, deltaY, modifiers: 2 });
+    const after = await state();
+    assert.ok(after.width > before.width, 'each successive trackpad wheel enlarges the map');
+    assert.ok(Math.abs(after.x - initialZoom.x) < 0.001 && Math.abs(after.y - initialZoom.y) < 0.001, 'zoom is anchored at the pointer');
+  }
+  const enlarged = await state();
+  assert.equal(await syntheticWheel('#map td', 2, true, 1), true);
+  assert.ok((await state()).width < enlarged.width);
+  assert.equal(await syntheticWheel('#map_back', -5000, true), true);
+  const maximum = await state();
+  assert.equal(maximum.size, 60);
+  await syntheticWheel('#map', -5000, true);
+  assert.deepEqual(await state(), maximum);
+  await syntheticWheel('#map_back', 5000, true);
+  const minimum = await state();
+  assert.equal(minimum.size, 20);
+  assert.equal(minimum.frame, initialZoom.frame);
+  await syntheticWheel('#map', 5000, true);
+  assert.deepEqual(await state(), minimum);
+  const syntheticGesture = (type, target, scale) => trackpadPage.evaluate(({ type, target, scale, x, y }) => {
+    const event = new MouseEvent(type, { clientX: x, clientY: y, bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'scale', { value: scale });
+    return !document.querySelector(target).dispatchEvent(event);
+  }, { type, target, scale, ...anchor });
+  assert.equal(await syntheticGesture('gesturestart', '#replay-bottom', 1), false);
+  assert.equal(await syntheticGesture('gesturechange', '#replay-bottom', 1.5), false);
+  assert.deepEqual(await state(), minimum);
+  assert.equal(await syntheticGesture('gesturestart', '#map_back', 1), true);
+  assert.equal(await syntheticGesture('gesturechange', '#map_back', 1.5), true);
+  assert.equal((await state()).size, 30);
+  await syntheticGesture('gestureend', '#map_back', 1.5);
+  assert.equal(await syntheticGesture('gesturechange', '#map_back', 2), false);
+  await desktop.close();
   await page.evaluate(() => {
     window.deploy_queued = true;
     window.refreshDeployBanner();
@@ -263,7 +330,7 @@ try {
   }
   assert.deepEqual(errors, []);
   console.log(
-    'replay mobile browser tests and managed bot difficulty visibility passed (390, 320, 844 and 1440 px)',
+    'replay mobile/touch/pan and Chromium CDP/synthetic wheel and gesture tests passed (390, 320, 844 and 1440 px)',
   );
 } finally {
   await browser.close();

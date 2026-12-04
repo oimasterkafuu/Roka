@@ -273,7 +273,12 @@ async function testHttpApi() {
   const adminCookie = `auth_token=${jwt.sign({ sub: 'security_admin', sid: await setup.rotateSession('security_admin') }, secret)}`;
   const legacyCookie = `auth_token=${jwt.sign({ sub: 'fucklegacy', sid: legacySid }, secret)}`;
   const { CaptchaService } = require('../dist/server/captcha-service.js');
-  CaptchaService.prototype.verifyAndConsume = () => ({ ok: true });
+  const consumedCaptchas = new Set();
+  CaptchaService.prototype.verifyAndConsume = (id) => {
+    if (consumedCaptchas.has(id)) return { ok: false, error: '验证码已使用。' };
+    consumedCaptchas.add(id);
+    return { ok: true };
+  };
   process.env.ROKA_DATA_DIR = dir;
   process.env.JWT_SECRET = secret;
   process.env.WEBHOOK_SECRET = secret;
@@ -302,10 +307,23 @@ async function testHttpApi() {
         json: () => JSON.parse(text),
       };
     };
+    let captchaCount = 0;
     const authenticate = async (action, username, ip) => {
+      const captchaId = `test-${++captchaCount}`;
+      const body = { username, password: 'password1', captchaId, captchaCode: 'test' };
+      if (action === 'register' && inspectUsername(username).violated) {
+        const preflight = await request('POST', '/api/auth/register', {
+          ip,
+          body: { ...body, confirmed: 'true' },
+        });
+        assert.equal(preflight.statusCode, 409);
+        assert.equal(preflight.json().code, 'warning_required');
+        assert.equal(consumedCaptchas.has(captchaId), false);
+        body.confirmed = true;
+      }
       const response = await request('POST', `/api/auth/${action}`, {
         ip,
-        body: { username, password: 'password1', captchaId: 'test', captchaCode: 'test' },
+        body,
       });
       assert.equal(response.statusCode, 200, `${action} ${username}: ${response.body}`);
       assert.deepEqual(response.json(), { username });
@@ -389,11 +407,16 @@ async function testHttpApi() {
         profile.body,
         /"(?:violated|normalized|terms|matchedTerms|securityEvents|action|reason|bannedUntil|username_manual_review|flag_for_review)"/,
       );
-      loginSessions.set(username, await authenticate('login', username, '198.51.100.4'));
+      loginSessions.set(username, await authenticate('login', username, '198.51.100.6'));
     }
+    const publishBody = { text: '傻逼 <script>alert(1)</script>' };
+    const warning = await request('POST', '/api/feeds', { cookie: normalCookie, body: publishBody });
+    assert.equal(warning.statusCode, 409);
+    assert.equal(warning.json().code, 'warning_required');
+    assert.deepEqual((await request('GET', '/api/feeds')).json().items, []);
     const published = await request('POST', '/api/feeds', {
       cookie: normalCookie,
-      body: { text: '傻逼 <script>alert(1)</script>' },
+      body: { ...publishBody, confirmed: true },
     });
     assert.equal(published.statusCode, 200, published.body);
     const postId = published.json().post.id;
@@ -403,14 +426,27 @@ async function testHttpApi() {
     assert.equal(contentEvents.headers.get('cache-control'), 'no-store');
     assert.ok(contentEvents.json().items.some((e) => e.content.postId === postId));
     assert.equal(contentEvents.json().items.length, 1);
+    const editBody = { id: postId, text: '草泥马' };
+    const commentBody = { id: postId, text: 'nmsl' };
+    for (const [suffix, body] of [
+      ['edit', editBody],
+      ['comment', commentBody],
+    ]) {
+      const rejected = await request('POST', '/api/feeds/' + suffix, { cookie: normalCookie, body });
+      assert.equal(rejected.statusCode, 409);
+      assert.equal(rejected.json().code, 'warning_required');
+    }
+    const unmodified = (await request('GET', '/api/feeds')).json().items[0];
+    assert.equal(unmodified.text, publishBody.text);
+    assert.equal(unmodified.comments.length, 0);
     const edit = await request('POST', '/api/feeds/edit', {
       cookie: normalCookie,
-      body: { id: postId, text: '草泥马' },
+      body: { ...editBody, confirmed: true },
     });
     assert.equal(edit.statusCode, 200);
     const comment = await request('POST', '/api/feeds/comment', {
       cookie: normalCookie,
-      body: { id: postId, text: 'nmsl' },
+      body: { ...commentBody, confirmed: true },
     });
     assert.equal(comment.statusCode, 200);
     const countReviews = async () =>

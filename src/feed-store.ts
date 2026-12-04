@@ -16,8 +16,8 @@ interface FeedFile {
   posts: FeedPost[];
 }
 
-const POST_TEXT_MAX = 300;
-const COMMENT_TEXT_MAX = 200;
+export const POST_TEXT_MAX = 300;
+export const COMMENT_TEXT_MAX = 200;
 const COMMENTS_PER_POST_MAX = 200;
 const POST_COOLDOWN_MS = 30 * 1000;
 

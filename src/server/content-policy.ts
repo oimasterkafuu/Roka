@@ -1,4 +1,4 @@
-/** Small, explicit review vocabulary; never used to block publication. */
+/** Review vocabulary for the warning and post-publication review. */
 export const CONTENT_CHINESE_TERMS = [
   '傻逼',
   '傻b',

@@ -1472,13 +1472,42 @@ export class UserStore {
     });
   }
 
+  async updateCurrentBanReason(usernameInput: string, reasonInput: string): Promise<BanRecord | null> {
+    const reason = reasonInput.trim();
+    if (!reason || reason.length > 200) throw new Error('封禁理由需为 1–200 字。');
+    return this.withAuthMutationLock(usernameInput, async () => {
+      const user = this.usersByKey.get(this.normalize(usernameInput));
+      if (!user || user.isSuperAdmin) return null;
+      let currentBan: BanRecord | null = null;
+      const now = Date.now();
+      await this.writer.write(
+        () => {
+          if (!user.currentBan || !isBanActive(user.bannedUntil, Date.now())) return null;
+          currentBan = { ...user.currentBan, reason };
+          return this.encodeSnapshot((entry) =>
+            entry === user
+              ? { ...entry, currentBan: currentBan!, updatedAt: Math.max(entry.updatedAt, now) }
+              : entry,
+          );
+        },
+        () => {
+          if (currentBan && user.currentBan) user.currentBan = currentBan;
+          user.updatedAt = Math.max(user.updatedAt, now);
+        },
+      );
+      return currentBan;
+    });
+  }
+
   async unbanUser(usernameInput: string): Promise<void> {
-    const user = this.usersByKey.get(this.normalize(usernameInput));
-    if (!user) throw new Error('用户不存在。');
-    user.bannedUntil = undefined;
-    user.currentBan = undefined;
-    user.updatedAt = Date.now();
-    await this.persist();
+    await this.withAuthMutationLock(usernameInput, async () => {
+      const user = this.usersByKey.get(this.normalize(usernameInput));
+      if (!user) throw new Error('用户不存在。');
+      user.bannedUntil = undefined;
+      user.currentBan = undefined;
+      user.updatedAt = Date.now();
+      await this.persist();
+    });
   }
 
   async recordDisciplineEvent(usernameInput: string, event: DisciplineRecord): Promise<DisciplineRecord[]> {

@@ -92,6 +92,7 @@ class AuthService {
       '/develop',
       '/develop/bot',
       '/about',
+      '/community',
       '/ambassadors',
       '/replays',
       '/tutorial',

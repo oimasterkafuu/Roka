@@ -240,6 +240,8 @@ const server = http.createServer(async (req, res) => {
             (!ip || entry.ip?.includes(ip)),
         ),
       };
+    } else if (url.pathname === '/api/admin/security/pending') {
+      data = { items: securityEvents.filter((entry) => entry.action === 'flag_for_review') };
     } else if (url.pathname === '/api/admin/security/scan') {
       scanCalls += 1;
       data = { scanned: 4, hits: 1, autoBanned: 1, skipped: 0, completedAt: now + 1000 };
@@ -397,7 +399,7 @@ try {
     await page.locator('#security-type').selectOption('');
     await page.locator('#security-search').click();
     await page.waitForFunction(() => document.querySelectorAll('#security-events-body tr').length === 6);
-    await page.locator('#security-evasions button').first().click();
+    await page.locator('#security-pending .review-user').first().click();
     await page.waitForFunction(() => location.hash === '#users');
     assert.equal(await page.locator('#user-search').inputValue(), 'new_peer');
     assert.equal(await page.locator('#users-body tr').count(), 1);

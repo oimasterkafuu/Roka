@@ -27,6 +27,7 @@ html
     script(src='/sw-register.js?v={{V}}')
     script(src='/username.js?v={{V}}')
     script(src='/mention-autocomplete.js?v={{V}}')
+    script(src='/home-poll.js?v={{V}}')
     link(rel='stylesheet', href='/main.css?v={{V}}')
     link(rel='stylesheet', href='/styles/rating.css?v={{V}}')
     link(rel='stylesheet', href='/vendor/katex/katex.min.css?v={{V}}')
@@ -128,10 +129,10 @@ html
            右栏
         div.home-col
           section.card
-            h2.card-title
-              | &#32;公告&#32;
-              button#announcement-edit-btn.btn.btn-ghost.btn-sm(type='button', style='display: none')
-                | &#32;编辑&#32;
+            div.announcement-heading
+              h2.card-title 公告
+              button#announcement-edit-btn.btn.btn-ghost.btn-sm(type='button', style='display: none') 编辑
+              button#poll-open.btn.btn-ghost.btn-sm(type='button', aria-haspopup='dialog', hidden) 社区投票
             div#announcement-view
               div#announcement-text.announcement-text
               div#announcement-meta.announcement-meta
@@ -154,7 +155,40 @@ html
             a(href='/tutorial') 教程
             span.dot ·
             a(href='/about') 关于
+            span.dot ·
+            a(href='/community') 社区规范
             a#footer-version(target='_blank', rel='noopener', style='display: none')
+    dialog#poll-dialog(aria-labelledby='poll-dialog-title')
+      div.poll-header
+        h2#poll-dialog-title 社区投票
+        form(method='dialog')
+          button.btn.btn-ghost.btn-sm(type='submit', aria-label='关闭投票', title='关闭') ×
+      p#poll-error(role='status')
+      div#poll-summary
+        h3#poll-question
+        p#poll-meta
+        form#poll-vote-form
+          fieldset#poll-options(aria-label='投票选项')
+          button#poll-vote.btn.btn-primary.btn-sm(type='submit', hidden) 提交投票
+      div#poll-admin.poll-actions(hidden)
+        button#poll-edit.btn.btn-ghost.btn-sm(type='button') 编辑
+        button#poll-reset.btn.btn-ghost.btn-sm(type='button') 重置票数
+      form#poll-edit-form(hidden)
+        label
+          | 题目
+          input#poll-edit-question(type='text', maxlength='200', required)
+        div#poll-edit-options(aria-label='编辑选项')
+        button#poll-add-option.btn.btn-ghost.btn-sm(type='button') 新增选项
+        div.poll-dates
+          label
+            | 开始时间
+            input#poll-start(type='datetime-local', step='0.001', required)
+          label
+            | 结束时间
+            input#poll-end(type='datetime-local', step='0.001', required)
+        div.poll-actions
+          button#poll-cancel.btn.btn-ghost.btn-sm(type='button') 取消
+          button#poll-save.btn.btn-primary.btn-sm(type='submit') 保存
     div#replay-incompat-modal.replay-modal(style='display: none')
       div.replay-modal-card
         p 回放文件与当前版本不兼容或已损坏，无法查看。
@@ -239,9 +273,20 @@ html
                 var err = new Error((data && data.error) || '请求失败，请稍后再试。');
                 err.status = res.status;
                 err.retryAfter = data && data.retryAfter;
+                err.code = data && data.code;
                 throw err;
               }
               return data;
+            }
+
+            async function submitCommunityContent(url, payload) {
+              try {
+                return await apiPost(url, payload);
+              } catch (err) {
+                if (err.code !== 'warning_required') throw err;
+                if (!confirm(err.message)) return null;
+                return apiPost(url, { ...payload, confirmed: true });
+              }
             }
 
             /* ---------- 登录态与个人信息 ---------- */
@@ -1021,7 +1066,7 @@ html
               }
               feedPosting = true;
               try {
-                await apiPost('/api/feeds', { text: text });
+                if (!await submitCommunityContent('/api/feeds', { text: text })) return;
                 $('#feed-input').val('');
                 $('#feed-count').text('0/300');
                 // 新动态在第 1 页；若当前不在第 1 页则留在本页刷新即可。
@@ -1118,20 +1163,24 @@ html
             async function sendComment($item) {
               var $input = $item.find('.comment-input');
               var text = $input.val().trim();
-              if (!text) {
+              if (!text || $input.data('posting')) {
                 return;
               }
+              $input.data('posting', true);
               try {
-                var data = await apiPost('/api/feeds/comment', {
+                var data = await submitCommunityContent('/api/feeds/comment', {
                   id: $item.attr('data-id'),
                   text: text,
                 });
+                if (!data) return;
                 $item.find('.comment-list').append(createCommentElement(data.comment));
                 $input.val('');
                 var count = $item.find('.comment-item').length;
                 $item.find('.comment-toggle').text(commentButtonText(count));
               } catch (err) {
                 alert(err.message);
+              } finally {
+                $input.removeData('posting');
               }
             }
 
@@ -1154,14 +1203,18 @@ html
                     alert('内容不能为空。');
                     return;
                   }
+                  var button = this;
+                  button.disabled = true;
                   try {
-                    await apiPost('/api/feeds/edit', { id: id, text: text });
+                    if (!await submitCommunityContent('/api/feeds/edit', { id: id, text: text })) return;
                     // 渲染已改为就地增量更新，保存成功后先退出编辑态再刷新（同取消路径）。
                     $edit.remove();
                     $item.find('.feed-body-wrap, .feed-expand-btn, .feed-actions').show();
                     loadFeeds(feedPage);
                   } catch (err) {
                     alert(err.message);
+                  } finally {
+                    button.disabled = false;
                   }
                 })
                 .appendTo($actions);
@@ -1205,6 +1258,7 @@ html
               .catch(function () {})
               .then(function (loggedIn) {
                 if (loggedIn) {
+                  window.rokaHomePoll?.init(currentIsAdmin);
                   // 登录后引导浏览器通知权限（仅 permission 为 default 时弹解释窗）。
                   maybePromptNotificationPermission();
                   loadMyProfile();
@@ -1270,6 +1324,9 @@ html
                 });
                 socket.on('home_announcement', function () {
                   loadAnnouncement();
+                });
+                socket.on('home_poll', function () {
+                  window.rokaHomePoll?.refresh();
                 });
                 socket.on('home_feeds', function () {
                   loadFeeds(feedPage);

@@ -252,6 +252,8 @@ body.admin .dialog {
   padding: 20px;
   width: 320px;
   max-width: calc(100vw - 32px);
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
   box-sizing: border-box;
 }
 body.admin .dialog-title {
@@ -271,6 +273,14 @@ body.admin .dialog-field label {
 body.admin .dialog-field select,
 body.admin .dialog-field input {
   width: 100%;
+  box-sizing: border-box;
+}
+body.admin .review-card h4 {
+  margin: 0 0 0.4rem;
+}
+body.admin .review-card p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 body.admin .dialog-error {
   color: #d63535;

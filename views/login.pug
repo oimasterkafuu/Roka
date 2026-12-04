@@ -46,6 +46,8 @@ block content
       div(style='display: flex; gap: 8px; margin: 6px 0')
         button#login-btn(style='flex: 1; margin: 0') 登录
         button#register-btn.inverted(style='flex: 1; margin: 0') 注册
+      p
+        a(href='/community') 社区规范与隐私政策
       div(
         style='margin-top: 12px; padding-top: 10px; border-top: 1px solid #eceff4; font-size: 12px; line-height: 1.6; color: #6b7686; text-align: left'
       )
@@ -109,7 +111,9 @@ block scripts
       }
     }
 
+    var authSubmitting = false;
     async function submitAuth(action) {
+      if (authSubmitting) return;
       var username = $('#auth-username').val().trim();
       var password = $('#auth-password').val();
       var captchaCode = String($('#auth-captcha').val()).trim().toUpperCase();
@@ -123,31 +127,43 @@ block scripts
         await refreshCaptcha(false);
         return;
       }
+      authSubmitting = true;
+      $('#login-btn, #register-btn').prop('disabled', true);
       try {
         if (action === 'register') await referralReady;
         var website = String($('#auth-website').val() || '').trim();
-        const res = await fetch('/api/auth/' + action, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username, password, captchaId, captchaCode, website }),
-        });
-        const data = await res.json().catch(function () {
-          return {};
-        });
-        if (!res.ok) {
+        var payload = { username, password, captchaId, captchaCode, website };
+        while (true) {
+          const res = await fetch('/api/auth/' + action, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          const data = await res.json().catch(function () { return {}; });
+          if (res.ok) {
+            location.href = '/';
+            return;
+          }
+          if (data.code === 'warning_required' && !payload.confirmed) {
+            if (!confirm(data.error)) return;
+            payload.confirmed = true;
+            continue;
+          }
           $('#auth-error').text(data.error || '请求失败，请稍后重试。');
           await refreshCaptcha(false);
           return;
         }
-        location.href = '/';
       } catch (err) {
         $('#auth-error').text('网络异常，请重试。');
         await refreshCaptcha(false);
+      } finally {
+        authSubmitting = false;
+        $('#login-btn, #register-btn').prop('disabled', false);
       }
     }
 
     $('#captcha-image').on('click', function () {
-      refreshCaptcha(true);
+      if (!authSubmitting) refreshCaptcha(true);
     });
     $('#login-btn').on('click', function () {
       submitAuth('login');

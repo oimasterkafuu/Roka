@@ -74,6 +74,13 @@ async function audit(query = '') {
   assert.equal(res.headers.get('cache-control'), 'no-store');
   return (await res.json()).items;
 }
+async function reviews() {
+  const response = await fetch(base + '/api/admin/security/pending', {
+    headers: { cookie: cookies.chat_admin },
+  });
+  assert.equal(response.status, 200);
+  return (await response.json()).items.filter((entry) => entry.type === 'chat_manual_review');
+}
 async function post(url, cookie, body) {
   return fetch(base + url, {
     method: 'POST',
@@ -126,6 +133,28 @@ try {
   await afterRelease;
   await wait(async () => (await audit('?username=chat_ad')).length === 2, 'release restores chat');
   assert.equal((await audit('?candidates=1'))[0].reviewedBy, 'chat_admin');
+  const roomViolation = { text: '傻逼 <img src=x onerror=alert(1)>', team: false };
+  const seen = [];
+  peer.on('chat_message', (message) => seen.push(message.text));
+  const warningEvent = once(peer, 'chat_warning');
+  peer.emit('send_message', roomViolation);
+  assert.equal((await warningEvent)[0].code, 'warning_required');
+  assert.equal(
+    (await peer.timeout(3000).emitWithAck('send_message', { ...roomViolation, confirmed: 'true' })).code,
+    'warning_required',
+  );
+  assert.equal(seen.includes(roomViolation.text), false);
+  assert.deepEqual(await reviews(), []);
+  assert.deepEqual(await audit('?username=chat_peer'), []);
+  assert.equal(
+    (await peer.timeout(3000).emitWithAck('send_message', { ...roomViolation, confirmed: true })).ok,
+    true,
+  );
+  await wait(async () => (await reviews()).length === 1, 'room review');
+  const [roomFlag] = await reviews();
+  assert.deepEqual(roomFlag.chat, { room: 'ad-room', text: roomViolation.text });
+  assert.equal(roomFlag.username, 'chat_peer');
+  assert.ok(seen.includes(roomViolation.text));
   const normal = await connect('chat_normal', 'normal-room');
   let accepted = once(normal, 'chat_message');
   normal.emit('send_message', { text: '玩法说明 https://roka.oim.moe:444/tutorial', team: false });
@@ -145,15 +174,37 @@ try {
   normal.emit('change_ready', { ready: true });
   opponent.emit('change_ready', { ready: true });
   await started;
-  normal.emit('send_message', { text: 'private team discussion', team: true });
-  normal.emit('send_message', { text: 'public game discussion', team: false });
-  await wait(
-    async () => (await audit('?username=chat_normal')).some((e) => e.text === 'public game discussion'),
-    'game chat',
+  assert.equal(
+    (
+      await normal
+        .timeout(3000)
+        .emitWithAck('send_message', { text: '傻逼 private team discussion', team: true })
+    ).ok,
+    true,
   );
+  const gameMessage = {
+    text: '傻逼 https://name:private_password@ads.example.com/private_path?token=private_token#private_fragment',
+    team: false,
+  };
+  assert.equal(
+    (await normal.timeout(3000).emitWithAck('send_message', gameMessage)).code,
+    'warning_required',
+  );
+  assert.equal((await reviews()).length, 1);
+  assert.equal(
+    (await normal.timeout(3000).emitWithAck('send_message', { ...gameMessage, confirmed: true })).ok,
+    true,
+  );
+  await wait(async () => (await reviews()).length === 2, 'game chat');
   const items = await audit('?username=chat_normal');
-  assert.ok(items.find((e) => e.text === 'public game discussion').gameId);
+  const safeGameText = '傻逼 https://ads.example.com';
+  assert.ok(items.find((e) => e.text === safeGameText).gameId);
   assert.ok(!items.some((e) => e.text.includes('private team')));
+  const [gameFlag] = await reviews();
+  assert.ok(gameFlag.chat.gameId);
+  assert.equal(gameFlag.chat.room, 'normal-room');
+  assert.equal(gameFlag.chat.text, safeGameText);
+  assert.doesNotMatch(JSON.stringify(await reviews()), /private_/);
   const gameLink = once(normal, 'chat_message');
   normal.emit('send_message', { text: 'https://ads.example.xyz/deal', team: false });
   await gameLink;

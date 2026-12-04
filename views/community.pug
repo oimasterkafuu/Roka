@@ -1,0 +1,38 @@
+extends layout.pug
+
+block vars
+  - var htmlLang = 'zh-CN'
+  - var bodyClass = 'community-page'
+  - var currentPage = 'community'
+
+block head
+  title Roka - 社区规范与隐私政策
+  link(rel='stylesheet', href='/styles/community.css?v={{V}}')
+
+block content
+  main.community-copy
+    h1 社区规范与隐私政策
+    section(aria-labelledby='community-behavior')
+      h2#community-behavior 用户行为与用户名
+      p 请尊重其他玩家。禁止辱骂、人身攻击、歧视、色情或性暗示、违法违规内容、广告刷屏和恶意绕过封禁。用户名也适用这些规则，不得使用变体拼写、谐音或数字规避检测。
+      p 系统检测到可能违规的内容或用户名时会先警告。继续发布或完成注册后，命中记录可能进入人工复核。管理员根据证据可忽略记录或按规则封禁；警告本身不等于封禁。
+    section(aria-labelledby='community-bots')
+      h2#community-bots Bot 开发准则
+      p
+        | 开发前请阅读
+        a(href='/develop/bot') Bot 开发文档
+        | 。遵守实际协议、房间配置、速率限制和服务端校验，明确 Bot 身份，不冒充真人。不得利用漏洞、操纵 Rating、干扰正常对局、绕过验证或封禁，也不得收集与 Bot 功能无关的用户数据。
+      p 发现漏洞请负责任地向维护者反馈，不在对局中试用，不公开他人的私密数据。
+    section(aria-labelledby='community-privacy')
+      h2#community-privacy 隐私政策
+      ul
+        li 账号用于登录、展示用户资料和保存游戏记录。服务端只保存带随机盐的 scrypt 密码哈希，不保存明文密码。登录使用 HttpOnly 会话 Cookie，通常七天到期；退出、封禁等操作可撤销会话。
+        li 动态和评论对访客公开，公开聊天对相应房间、对局或可收到转发的玩家可见。公开聊天审计仅供管理员查阅，最长保留七天；队伍聊天不进入审计。新增审核记录不保留网址的凭据、路径、查询或片段。
+        li 注册和登录等活动会记录 IP，用于防止批量注册和辅助安全复核。IP 活动仅向管理员开放，历史记录有条数上限；安全审核日志也有条数和大小上限。共享 IP 只作为线索。
+        li 可选择绑定 GitHub，用于显示账号关联及相应徽标，也可解除绑定。登录后的设备观察用于账号关联与安全审核；观测请求通过 HTTPS 和应用层加密传输，服务端解密保存配置，仅管理员可查阅，不公开原始设备数据。
+        li 投票保存账号与选项的对应关系，以防重复计票。除本人可查看自己的选择外，其他用户和管理员只看到汇总票数。编辑不会清除投票人记录；管理员显式重置时清除当前记录并归零，存储保留一份原子写入的恢复备份。
+        li 账号、社区内容和设备记录按各功能的存储规则保留，不统一承诺固定删除周期。反馈请使用
+          a(href='https://github.com/oimasterkafuu/Roka/issues') 项目现有反馈渠道
+          | ；不要在公开议题中贴出密码、会话令牌或其他私密证据。
+      p
+        a(href='https://github.com/oimasterkafuu/Roka') 查看项目源代码

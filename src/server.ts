@@ -7,6 +7,7 @@ import fastifyStatic from '@fastify/static';
 import Fastify, { FastifyReply, FastifyRequest } from 'fastify';
 import { Server as SocketIOServer } from 'socket.io';
 import { Announcement, AnnouncementStore, ANNOUNCEMENT_TEXT_MAX } from './announcement-store';
+import { POLL_ID_PATTERN, PollError, PollStore } from './poll-store';
 import {
   COMMENT_POINTS,
   formatBanMessage,
@@ -16,7 +17,7 @@ import {
   RECEIVED_INTERACTION_POINTS,
   UserStore,
 } from './auth-store';
-import { FeedCooldownException, FeedStore } from './feed-store';
+import { COMMENT_TEXT_MAX, FeedCooldownException, FeedStore, POST_TEXT_MAX } from './feed-store';
 import { GameEngine } from './game-engine';
 import { isHuaxiaSeasonActive } from './map/huaxia-season';
 import { resolveMapSizeRatioByPlayers } from './map/map-size';
@@ -54,7 +55,7 @@ import { StaticAssetDelivery } from './server/static-assets';
 import { resolveClientIp, resolveRateLimitKey } from './server/client-ip';
 import { RegistrationSecurity } from './server/registration-security';
 import { SecurityAuditStore } from './server/security-audit';
-import { ContentSecurityService } from './server/content-security';
+import { ContentSecurityService, publicationWarning } from './server/content-security';
 
 const runtimeEnv = ensureRuntimeEnv();
 const app = Fastify({ logger: true });
@@ -104,6 +105,7 @@ const chatModeration = new ChatModeration(dataDir);
 const securityAudit = new SecurityAuditStore(dataDir);
 const contentSecurity = new ContentSecurityService(securityAudit);
 const announcementStore = new AnnouncementStore(dataDir);
+const pollStore = new PollStore(dataDir);
 const authService = new AuthService(userStore);
 const registrationSecurity = new RegistrationSecurity(userStore, securityAudit);
 const captchaService = new CaptchaService();
@@ -540,9 +542,15 @@ const boot = async (listen = true): Promise<void> => {
   const flushChatAudit = (): void => {
     void chatModeration.flush().catch((error) => app.log.error({ err: error }, 'chat audit write failed'));
   };
-  const chatAuditTimer = setInterval(flushChatAudit, 60_000);
+  const chatAuditTimer = setInterval(() => {
+    flushChatAudit();
+    void securityAudit
+      .expireChat()
+      .catch((error) => app.log.error({ err: error }, 'chat review expiry failed'));
+  }, 60_000);
   chatAuditTimer.unref();
   await announcementStore.ensureReady();
+  await pollStore.ensureReady();
   await userStore.initializeHistoricalPoints(await replayStore.listReplays(), feedStore.listAll());
   await stargazerService.start();
   app.addHook('onClose', async () => stargazerService.stop());
@@ -582,7 +590,9 @@ const boot = async (listen = true): Promise<void> => {
     if (
       pathname === accountDeviceObservePath ||
       pathname === accountDevicePublicKeyPath ||
-      pathname.startsWith('/api/admin/')
+      pathname.startsWith('/api/admin/') ||
+      pathname === '/api/poll' ||
+      pathname.startsWith('/api/poll/')
     ) {
       reply.header('Cache-Control', 'no-store');
     }
@@ -718,7 +728,11 @@ const boot = async (listen = true): Promise<void> => {
   });
 
   // createRateLimit evaluates independently of the global hook's rateLimitRan marker.
-  const createIndependentRateLimitPreHandler = (options: { max: number; timeWindow: string }) => {
+  const createIndependentRateLimitPreHandler = (options: {
+    max: number;
+    timeWindow: string;
+    keyGenerator?: (request: FastifyRequest) => string;
+  }) => {
     const checkRateLimit = app.createRateLimit(options);
     return async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
       const result = await checkRateLimit(request);
@@ -796,6 +810,7 @@ const boot = async (listen = true): Promise<void> => {
       captchaId?: string;
       captchaCode?: string;
       website?: string;
+      confirmed?: unknown;
     };
     const usernameRaw = String(body?.username ?? '');
     const password = String(body?.password ?? '');
@@ -806,6 +821,10 @@ const boot = async (listen = true): Promise<void> => {
     if (honeypot.length > 0) {
       return reply.code(400).send({ error: '请求无效。' });
     }
+
+    const warning =
+      USERNAME_REGEX.test(usernameRaw.trim()) && publicationWarning(usernameRaw, body?.confirmed, true);
+    if (warning) return reply.code(409).send(warning);
 
     const captchaCheck = captchaService.verifyAndConsume(captchaId, captchaCode);
     if (!captchaCheck.ok) {
@@ -1083,6 +1102,19 @@ const boot = async (listen = true): Promise<void> => {
     return authUser;
   };
 
+  const validateBanTarget = (target: string, admin: AuthUser, reply: FastifyReply): boolean => {
+    if (!USERNAME_REGEX.test(target) || !userStore.resolveUsername(target)) {
+      void reply.code(404).send({ error: '用户不存在。' });
+    } else if (target.toLowerCase() === admin.username.toLowerCase()) {
+      void reply.code(400).send({ error: '不能封禁自己。' });
+    } else if (userStore.isSuperAdminUser(target)) {
+      void reply.code(403).send({ error: '不能封禁超级管理员。' });
+    } else if (userStore.isAdminUser(target) && !userStore.isSuperAdminUser(admin.username)) {
+      void reply.code(403).send({ error: '只有超级管理员可以封禁管理员。' });
+    } else return true;
+    return false;
+  };
+
   const associationPage = (value: unknown): number =>
     typeof value === 'string' && /^[1-9][0-9]{0,7}$/.test(value) ? Number(value) : 1;
 
@@ -1171,6 +1203,7 @@ const boot = async (listen = true): Promise<void> => {
     const today = new Date(now);
     today.setHours(0, 0, 0, 0);
     const users = userStore.listUsersForAdmin();
+    const pending = securityAudit.pendingReviews();
     return reply.send({
       summary: {
         totalUsers: users.length,
@@ -1182,7 +1215,8 @@ const boot = async (listen = true): Promise<void> => {
           now - 24 * 60 * 60 * 1000,
         ),
         usernameAutoBans: securityAudit.count('username_auto_banned'),
-        pendingBanEvasions: securityAudit.count('possible_ban_evasion'),
+        pendingBanEvasions: pending.filter((entry) => entry.type === 'possible_ban_evasion').length,
+        pendingReviews: pending.length,
       },
       recentEvents: securityAudit.list({}, 10),
       lastScan: securityAudit.latestScan(),
@@ -1191,14 +1225,47 @@ const boot = async (listen = true): Promise<void> => {
 
   app.get('/api/admin/security/events', async (request, reply) => {
     if (!requireAdmin(request, reply)) return;
-    const query = request.query as { type?: unknown; username?: unknown; ip?: unknown };
-    return reply.send({
-      items: securityAudit.list({
-        type: String(query.type ?? '').slice(0, 50),
-        username: String(query.username ?? '').slice(0, 100),
-        ip: String(query.ip ?? '').slice(0, 100),
-      }),
+    const query = request.query as {
+      type?: unknown;
+      username?: unknown;
+      ip?: unknown;
+      before?: unknown;
+      resolution?: unknown;
+    };
+    const resolution = query.resolution;
+    const items = securityAudit.list({
+      type: String(query.type ?? '').slice(0, 50),
+      username: String(query.username ?? '').slice(0, 100),
+      ip: String(query.ip ?? '').slice(0, 100),
+      before: String(query.before ?? '').slice(0, 36),
+      resolution:
+        resolution === 'pending' || resolution === 'ignored' || resolution === 'banned'
+          ? resolution
+          : undefined,
     });
+    return reply.send({ items, nextBefore: items.length === 100 ? items.at(-1)?.id : null });
+  });
+
+  app.get('/api/admin/security/pending', async (request, reply) => {
+    if (!requireAdmin(request, reply)) return;
+    return reply.send({ items: securityAudit.pendingReviews() });
+  });
+
+  const reviewActionOptions = {
+    bodyLimit: 4096,
+    preHandler: createIndependentRateLimitPreHandler({ max: 60, timeWindow: '1 minute' }),
+  };
+  app.post('/api/admin/security/ignore', reviewActionOptions, async (request, reply) => {
+    const admin = requireAdmin(request, reply);
+    if (!admin) return;
+    const { eventId } = (request.body ?? {}) as { eventId?: unknown };
+    if (typeof eventId !== 'string' || !POLL_ID_PATTERN.test(eventId)) {
+      return reply.code(400).send({ error: '安全事件 ID 无效。' });
+    }
+    if (!(await securityAudit.resolveReview(eventId, admin.username, 'ignored'))) {
+      return reply.code(409).send({ error: '该事件已处置或不再可复核。' });
+    }
+    return reply.send({ ok: true });
   });
 
   app.get('/api/admin/users', async (request, reply) => {
@@ -1232,7 +1299,7 @@ const boot = async (listen = true): Promise<void> => {
   );
 
   // 封禁：{ username, permanent?: boolean, durationMs?: number }；permanent 优先。
-  app.post('/api/admin/ban', { preHandler: adminActionRateLimitPreHandler }, async (request, reply) => {
+  app.post('/api/admin/ban', reviewActionOptions, async (request, reply) => {
     const admin = requireAdmin(request, reply);
     if (!admin) {
       return;
@@ -1242,21 +1309,10 @@ const boot = async (listen = true): Promise<void> => {
       permanent?: unknown;
       durationMs?: unknown;
       reason?: unknown;
+      eventId?: unknown;
     };
     const target = String(body?.username ?? '').trim();
-    if (!USERNAME_REGEX.test(target) || !userStore.getPublicProfile(target)) {
-      return reply.code(404).send({ error: '用户不存在。' });
-    }
-    if (target.toLowerCase() === admin.username.toLowerCase()) {
-      return reply.code(400).send({ error: '不能封禁自己。' });
-    }
-    if (userStore.isSuperAdminUser(target)) {
-      return reply.code(403).send({ error: '不能封禁超级管理员。' });
-    }
-    // admin 之间不能互相封禁，只有超级管理员可以封禁 admin。
-    if (userStore.isAdminUser(target) && !userStore.isSuperAdminUser(admin.username)) {
-      return reply.code(403).send({ error: '只有超级管理员可以封禁管理员。' });
-    }
+    if (!validateBanTarget(target, admin, reply)) return;
 
     const permanent = body?.permanent === true;
     const durationRaw = Number(body?.durationMs);
@@ -1267,16 +1323,53 @@ const boot = async (listen = true): Promise<void> => {
       ? -1
       : Date.now() + Math.min(BAN_DURATION_MAX_MS, Math.max(BAN_DURATION_MIN_MS, Math.floor(durationRaw)));
 
-    const reason =
-      String(body?.reason ?? '')
-        .trim()
-        .slice(0, 200) || '管理员手动封禁';
-    await userStore.banUser(target, bannedUntil, reason);
-    // 踢下线：清空会话使旧 JWT 立即失效，并断开该用户全部 socket 连接。
-    await userStore.clearSession(target);
-    authService.disconnectUserSockets(target);
-    io.emit('home_leaderboard');
+    const reason = typeof body?.reason === 'string' ? body.reason.trim() : '';
+    if ((body?.reason !== undefined && typeof body.reason !== 'string') || reason.length > 200) {
+      return reply.code(400).send({ error: '封禁理由不能超过 200 字。' });
+    }
+    const ban = async () => {
+      await userStore.banUser(target, bannedUntil, reason || '管理员手动封禁');
+      authService.disconnectUserSockets(target);
+      io.emit('home_leaderboard');
+    };
+    if (body?.eventId !== undefined) {
+      if (typeof body.eventId !== 'string' || !POLL_ID_PATTERN.test(body.eventId)) {
+        return reply.code(400).send({ error: '安全事件 ID 无效。' });
+      }
+      const resolved = await securityAudit.resolveReview(
+        body.eventId,
+        admin.username,
+        'banned',
+        async (entry) => {
+          if (
+            entry.username?.toLowerCase() !== target.toLowerCase() ||
+            !validateBanTarget(target, admin, reply)
+          )
+            return false;
+          await ban();
+          return true;
+        },
+      );
+      if (!resolved && !reply.sent) return reply.code(409).send({ error: '该事件已处置或不属于该用户。' });
+      if (reply.sent) return;
+    } else await ban();
     return reply.send({ ok: true, bannedUntil });
+  });
+
+  app.post('/api/admin/ban/reason', reviewActionOptions, async (request, reply) => {
+    const admin = requireAdmin(request, reply);
+    if (!admin) return;
+    const { username, reason } = (request.body ?? {}) as { username?: unknown; reason?: unknown };
+    if (typeof username !== 'string' || !validateBanTarget(username.trim(), admin, reply)) {
+      if (!reply.sent) return reply.code(400).send({ error: '用户名无效。' });
+      return;
+    }
+    if (typeof reason !== 'string' || !reason.trim() || reason.trim().length > 200) {
+      return reply.code(400).send({ error: '封禁理由需为 1–200 字。' });
+    }
+    const ban = await userStore.updateCurrentBanReason(username.trim(), reason);
+    if (!ban) return reply.code(409).send({ error: '该用户没有可编辑的有效封禁。' });
+    return reply.send({ ok: true, ban });
   });
 
   app.post('/api/admin/unban', { preHandler: adminActionRateLimitPreHandler }, async (request, reply) => {
@@ -1534,9 +1627,12 @@ const boot = async (listen = true): Promise<void> => {
     if (!authUser) {
       return reply.code(401).send({ error: '未登录或登录已失效。' });
     }
-    const body = request.body as { text?: unknown };
+    const body = request.body as { text?: unknown; confirmed?: unknown };
+    const text = String(body?.text ?? '').trim();
+    const warning = text.length <= POST_TEXT_MAX && publicationWarning(text, body?.confirmed);
+    if (warning) return reply.code(409).send(warning);
     try {
-      const post = await feedStore.create(authUser.username, String(body?.text ?? ''));
+      const post = await feedStore.create(authUser.username, text);
       await contentSecurity
         .reviewPost(post)
         .catch((err) => app.log.error({ err }, 'content review audit write failed'));
@@ -1556,7 +1652,7 @@ const boot = async (listen = true): Promise<void> => {
     if (!authUser) {
       return reply.code(401).send({ error: '未登录或登录已失效。' });
     }
-    const body = request.body as { id?: unknown; text?: unknown };
+    const body = request.body as { id?: unknown; text?: unknown; confirmed?: unknown };
     const post = feedStore.getById(String(body?.id ?? ''));
     if (!post) {
       return reply.code(404).send({ error: '动态不存在。' });
@@ -1564,11 +1660,14 @@ const boot = async (listen = true): Promise<void> => {
     if (post.author !== authUser.username && !userStore.isAdminUser(authUser.username)) {
       return reply.code(403).send({ error: '没有权限编辑该动态。' });
     }
+    const text = String(body?.text ?? '').trim();
+    const warning = text.length <= POST_TEXT_MAX && publicationWarning(text, body?.confirmed);
+    if (warning) return reply.code(409).send(warning);
     try {
-      const updated = await feedStore.update(post.id, String(body?.text ?? ''));
+      const updated = await feedStore.update(post.id, text);
       if (updated)
         await contentSecurity
-          .reviewPost(updated)
+          .reviewPost(updated, authUser.username)
           .catch((err) => app.log.error({ err }, 'content review audit write failed'));
       io.emit('home_feeds');
       return reply.send({ post: decorateFeedPost(updated as FeedPost, authUser.username) });
@@ -1624,14 +1723,13 @@ const boot = async (listen = true): Promise<void> => {
     if (!authUser) {
       return reply.code(401).send({ error: '未登录或登录已失效。' });
     }
-    const body = request.body as { id?: unknown; text?: unknown };
+    const body = request.body as { id?: unknown; text?: unknown; confirmed?: unknown };
+    const text = String(body?.text ?? '').trim();
+    const warning = text.length <= COMMENT_TEXT_MAX && publicationWarning(text, body?.confirmed);
+    if (warning) return reply.code(409).send(warning);
     try {
       const post = feedStore.getById(String(body?.id ?? ''));
-      const comment = await feedStore.addComment(
-        String(body?.id ?? ''),
-        authUser.username,
-        String(body?.text ?? ''),
-      );
+      const comment = await feedStore.addComment(String(body?.id ?? ''), authUser.username, text);
       if (!comment || !post) {
         return reply.code(404).send({ error: '动态不存在。' });
       }
@@ -1731,6 +1829,90 @@ const boot = async (listen = true): Promise<void> => {
         error: error instanceof Error ? error.message : `公告内容不能超过 ${ANNOUNCEMENT_TEXT_MAX} 字。`,
       });
     }
+  });
+
+  app.get('/api/poll', async (request, reply) => {
+    const user = (request as AuthRequest).authUser!;
+    return reply.send({ poll: pollStore.get(user.username) });
+  });
+
+  const pollWriteOptions = {
+    bodyLimit: 16 * 1024,
+    preHandler: createIndependentRateLimitPreHandler({
+      max: 20,
+      timeWindow: '1 minute',
+      keyGenerator: (request) =>
+        (request as AuthRequest).authUser?.username.toLowerCase() ?? resolveRateLimitKey(request),
+    }),
+  };
+  const savePoll = async (reply: FastifyReply, user: AuthUser, write: () => Promise<void>) => {
+    try {
+      await write();
+    } catch (error) {
+      if (error instanceof PollError) return reply.code(error.status).send({ error: error.message });
+      throw error;
+    }
+    io.emit('home_poll');
+    return reply.send({ poll: pollStore.get(user.username) });
+  };
+  app.post('/api/poll/vote', pollWriteOptions, async (request, reply) => {
+    const user = (request as AuthRequest).authUser!;
+    const body = request.body as { optionId?: unknown } | null;
+    if (
+      !body ||
+      Object.keys(body).length !== 1 ||
+      typeof body.optionId !== 'string' ||
+      !POLL_ID_PATTERN.test(body.optionId)
+    ) {
+      return reply.code(400).send({ error: '投票选项无效。' });
+    }
+    const optionId = body.optionId;
+    return savePoll(reply, user, () => pollStore.vote(user.username, optionId));
+  });
+  app.post('/api/admin/poll', pollWriteOptions, async (request, reply) => {
+    const admin = requireAdmin(request, reply);
+    if (!admin) return;
+    const body = request.body as {
+      question?: unknown;
+      options?: unknown;
+      startsAt?: unknown;
+      endsAt?: unknown;
+    } | null;
+    if (
+      !body ||
+      Object.keys(body).length !== 4 ||
+      typeof body.question !== 'string' ||
+      typeof body.startsAt !== 'number' ||
+      typeof body.endsAt !== 'number' ||
+      !Array.isArray(body.options) ||
+      body.options.length < 2 ||
+      body.options.length > 10
+    ) {
+      return reply.code(400).send({ error: '请填写题目、2–10 个选项和有效时间。' });
+    }
+    const options: { id?: string; text: string }[] = [];
+    for (const option of body.options as ({ id?: unknown; text?: unknown } | null)[]) {
+      if (
+        !option ||
+        typeof option.text !== 'string' ||
+        Object.keys(option).length !== (option.id === undefined ? 1 : 2) ||
+        (option.id !== undefined && (typeof option.id !== 'string' || !POLL_ID_PATTERN.test(option.id)))
+      ) {
+        return reply.code(400).send({ error: '投票选项无效。' });
+      }
+      options.push({ id: typeof option.id === 'string' ? option.id : undefined, text: option.text });
+    }
+    const input = { question: body.question, startsAt: body.startsAt, endsAt: body.endsAt, options };
+    return savePoll(reply, admin, () => pollStore.edit(input, admin.username));
+  });
+  app.post('/api/admin/poll/reset', pollWriteOptions, async (request, reply) => {
+    const admin = requireAdmin(request, reply);
+    if (!admin) return;
+    const body = request.body as { confirmed?: unknown } | null;
+    if (!body || Object.keys(body).length !== 1 || body.confirmed !== true) {
+      return reply.code(400).send({ error: '请确认重置票数。' });
+    }
+    return savePoll(reply, admin, () => pollStore.reset(admin.username));
   });
 
   app.get('/api/leaderboard', async (_request, reply) => {
@@ -1963,6 +2145,9 @@ const boot = async (listen = true): Promise<void> => {
   );
 
   app.get('/about', async (request, reply) => serveAssetTemplate(request, reply, 'about.html', 'text/html'));
+  app.get('/community', async (request, reply) =>
+    serveAssetTemplate(request, reply, 'community.html', 'text/html'),
+  );
   app.get('/ambassadors', async (request, reply) =>
     serveAssetTemplate(request, reply, 'ambassadors.html', 'text/html'),
   );
@@ -2803,62 +2988,76 @@ const boot = async (listen = true): Promise<void> => {
       }
     });
 
-    socket.on('send_message', (data: { text: string; team: boolean }) => {
-      if (!data || typeof data.text !== 'string') return;
-      const text = data.text.trim();
-      if (!text || text.length > CHAT_TEXT_MAX || !lobbyService.lobbyOfSid.has(socket.id)) {
-        return;
-      }
-
-      const blocked = chatModeration.check(username);
-      if (blocked) {
-        socket.emit('error_message', { error: blocked });
-        return;
-      }
-      const gid = lobbyService.gameUid.get(socket.id);
-      if (gid) {
-        const accepted = lobbyService.gameInstances.get(gid)?.sendMessage(socket.id, {
-          text,
-          team: Boolean(data.team),
-        });
-        if (accepted && !data.team && socket.data.isServerBot !== true) {
-          chatModeration.record(socket.id, text, gid);
-          flushChatAudit();
+    socket.on(
+      'send_message',
+      (data: { text: string; team: boolean; confirmed?: unknown }, ack?: (result: object) => void) => {
+        const respond = (result: object): void => {
+          if (typeof ack === 'function') ack(result);
+        };
+        if (!data || typeof data.text !== 'string') return respond({ error: '聊天内容无效。' });
+        const text = data.text.trim();
+        const lobbyId = lobbyService.lobbyOfSid.get(socket.id);
+        if (!text || text.length > CHAT_TEXT_MAX || !lobbyId) {
+          return respond({ error: '聊天内容无效或未加入房间。' });
         }
-        return;
-      }
-
-      const lobbyId = lobbyService.lobbyOfSid.get(socket.id);
-      if (!lobbyId) {
-        return;
-      }
-
-      const players = lobbyService.lobbyPlayers.get(lobbyId);
-      if (!players) {
-        return;
-      }
-
-      let color = 0;
-      let uid = username;
-      for (let i = 0; i < players.length; i += 1) {
-        if (players[i].sid === socket.id) {
-          color = i + 1;
-          uid = players[i].uid;
-          break;
+        const gid = lobbyService.gameUid.get(socket.id);
+        const team = Boolean(data.team);
+        if (team && !gid) return respond({ error: '当前不在对局中，无法发送队伍消息。' });
+        const warning = !team && publicationWarning(text, data.confirmed);
+        if (warning) {
+          if (typeof ack === 'function') respond(warning);
+          else socket.emit('chat_warning', warning);
+          return;
         }
-      }
 
-      const roomVal = lobbyService.getLobbyVal(lobbyId);
-      if (socket.data.isServerBot !== true) {
-        chatModeration.record(socket.id, text);
-        flushChatAudit();
-      }
-      lobbyService.recordLobbyActivity(socket.id);
-      lobbyService.sendSystemMessage(io, roomVal, 'room', uid, color, text);
-      if (socket.data.isServerBot !== true) {
-        lobbyService.relayGlobalChat(io, roomVal, lobbyId, uid, color, text);
-      }
-    });
+        const roomVal = lobbyService.getLobbyVal(lobbyId);
+        const auditChat = () => {
+          if (team) return;
+          if (socket.data.isServerBot !== true) {
+            chatModeration.record(socket.id, text, gid);
+            flushChatAudit();
+          }
+          void contentSecurity
+            .reviewChat(username, lobbyId, gid, text)
+            .catch((err) => app.log.error({ err }, 'chat review audit write failed'));
+        };
+
+        const blocked = chatModeration.check(username);
+        if (blocked) {
+          if (typeof ack !== 'function') socket.emit('error_message', { error: blocked });
+          return respond({ error: blocked });
+        }
+        if (gid) {
+          const accepted = lobbyService.gameInstances.get(gid)?.sendMessage(socket.id, { text, team });
+          if (!accepted) return respond({ error: '当前不能发送对局消息。' });
+          auditChat();
+          return respond({ ok: true });
+        }
+
+        const players = lobbyService.lobbyPlayers.get(lobbyId);
+        if (!players) {
+          return respond({ error: '当前不能发送房间消息。' });
+        }
+
+        let color = 0;
+        let uid = username;
+        for (let i = 0; i < players.length; i += 1) {
+          if (players[i].sid === socket.id) {
+            color = i + 1;
+            uid = players[i].uid;
+            break;
+          }
+        }
+
+        lobbyService.recordLobbyActivity(socket.id);
+        lobbyService.sendSystemMessage(io, roomVal, 'room', uid, color, text);
+        if (socket.data.isServerBot !== true) {
+          lobbyService.relayGlobalChat(io, roomVal, lobbyId, uid, color, text);
+        }
+        auditChat();
+        respond({ ok: true });
+      },
+    );
 
     socket.on('surrender', () => {
       const gid = lobbyService.gameUid.get(socket.id);

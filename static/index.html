@@ -27,6 +27,7 @@
     <script src="/sw-register.js?v={{V}}"></script>
     <script src="/username.js?v={{V}}"></script>
     <script src="/mention-autocomplete.js?v={{V}}"></script>
+    <script src="/home-poll.js?v={{V}}"></script>
     <link rel="stylesheet" href="/main.css?v={{V}}" />
     <link rel="stylesheet" href="/styles/rating.css?v={{V}}" />
     <link rel="stylesheet" href="/vendor/katex/katex.min.css?v={{V}}" />
@@ -160,16 +161,25 @@
         <!--右栏-->
         <div class="home-col">
           <section class="card">
-            <h2 class="card-title">
-              &#32;公告&#32;<button
+            <div class="announcement-heading">
+              <h2 class="card-title">公告</h2>
+              <button
                 class="btn btn-ghost btn-sm"
                 id="announcement-edit-btn"
                 type="button"
                 style="display: none"
               >
-                &#32;编辑&#32;
+                编辑</button
+              ><button
+                class="btn btn-ghost btn-sm"
+                id="poll-open"
+                type="button"
+                aria-haspopup="dialog"
+                hidden="hidden"
+              >
+                社区投票
               </button>
-            </h2>
+            </div>
             <div id="announcement-view">
               <div class="announcement-text" id="announcement-text"></div>
               <div class="announcement-meta" id="announcement-meta"></div>
@@ -194,12 +204,52 @@
           </section>
           <footer class="home-footer">
             <a href="/develop">开发</a><span class="dot">·</span><a href="/tutorial">教程</a
-            ><span class="dot">·</span><a href="/about">关于</a
+            ><span class="dot">·</span><a href="/about">关于</a><span class="dot">·</span
+            ><a href="/community">社区规范</a
             ><a id="footer-version" target="_blank" rel="noopener" style="display: none"></a>
           </footer>
         </div>
       </div>
     </div>
+    <dialog id="poll-dialog" aria-labelledby="poll-dialog-title">
+      <div class="poll-header">
+        <h2 id="poll-dialog-title">社区投票</h2>
+        <form method="dialog">
+          <button class="btn btn-ghost btn-sm" type="submit" aria-label="关闭投票" title="关闭">×</button>
+        </form>
+      </div>
+      <p id="poll-error" role="status"></p>
+      <div id="poll-summary">
+        <h3 id="poll-question"></h3>
+        <p id="poll-meta"></p>
+        <form id="poll-vote-form">
+          <fieldset id="poll-options" aria-label="投票选项"></fieldset>
+          <button class="btn btn-primary btn-sm" id="poll-vote" type="submit" hidden="hidden">
+            提交投票
+          </button>
+        </form>
+      </div>
+      <div class="poll-actions" id="poll-admin" hidden="hidden">
+        <button class="btn btn-ghost btn-sm" id="poll-edit" type="button">编辑</button
+        ><button class="btn btn-ghost btn-sm" id="poll-reset" type="button">重置票数</button>
+      </div>
+      <form id="poll-edit-form" hidden="hidden">
+        <label>题目<input id="poll-edit-question" type="text" maxlength="200" required="required" /></label>
+        <div id="poll-edit-options" aria-label="编辑选项"></div>
+        <button class="btn btn-ghost btn-sm" id="poll-add-option" type="button">新增选项</button>
+        <div class="poll-dates">
+          <label
+            >开始时间<input id="poll-start" type="datetime-local" step="0.001" required="required" /></label
+          ><label
+            >结束时间<input id="poll-end" type="datetime-local" step="0.001" required="required"
+          /></label>
+        </div>
+        <div class="poll-actions">
+          <button class="btn btn-ghost btn-sm" id="poll-cancel" type="button">取消</button
+          ><button class="btn btn-primary btn-sm" id="poll-save" type="submit">保存</button>
+        </div>
+      </form>
+    </dialog>
     <div class="replay-modal" id="replay-incompat-modal" style="display: none">
       <div class="replay-modal-card">
         <p>回放文件与当前版本不兼容或已损坏，无法查看。</p>
@@ -286,9 +336,20 @@
           var err = new Error((data && data.error) || '请求失败，请稍后再试。');
           err.status = res.status;
           err.retryAfter = data && data.retryAfter;
+          err.code = data && data.code;
           throw err;
         }
         return data;
+      }
+
+      async function submitCommunityContent(url, payload) {
+        try {
+          return await apiPost(url, payload);
+        } catch (err) {
+          if (err.code !== 'warning_required') throw err;
+          if (!confirm(err.message)) return null;
+          return apiPost(url, { ...payload, confirmed: true });
+        }
       }
 
       /* ---------- 登录态与个人信息 ---------- */
@@ -1071,7 +1132,7 @@
         }
         feedPosting = true;
         try {
-          await apiPost('/api/feeds', { text: text });
+          if (!(await submitCommunityContent('/api/feeds', { text: text }))) return;
           $('#feed-input').val('');
           $('#feed-count').text('0/300');
           // 新动态在第 1 页；若当前不在第 1 页则留在本页刷新即可。
@@ -1168,20 +1229,24 @@
       async function sendComment($item) {
         var $input = $item.find('.comment-input');
         var text = $input.val().trim();
-        if (!text) {
+        if (!text || $input.data('posting')) {
           return;
         }
+        $input.data('posting', true);
         try {
-          var data = await apiPost('/api/feeds/comment', {
+          var data = await submitCommunityContent('/api/feeds/comment', {
             id: $item.attr('data-id'),
             text: text,
           });
+          if (!data) return;
           $item.find('.comment-list').append(createCommentElement(data.comment));
           $input.val('');
           var count = $item.find('.comment-item').length;
           $item.find('.comment-toggle').text(commentButtonText(count));
         } catch (err) {
           alert(err.message);
+        } finally {
+          $input.removeData('posting');
         }
       }
 
@@ -1204,14 +1269,18 @@
               alert('内容不能为空。');
               return;
             }
+            var button = this;
+            button.disabled = true;
             try {
-              await apiPost('/api/feeds/edit', { id: id, text: text });
+              if (!(await submitCommunityContent('/api/feeds/edit', { id: id, text: text }))) return;
               // 渲染已改为就地增量更新，保存成功后先退出编辑态再刷新（同取消路径）。
               $edit.remove();
               $item.find('.feed-body-wrap, .feed-expand-btn, .feed-actions').show();
               loadFeeds(feedPage);
             } catch (err) {
               alert(err.message);
+            } finally {
+              button.disabled = false;
             }
           })
           .appendTo($actions);
@@ -1255,6 +1324,7 @@
         .catch(function () {})
         .then(function (loggedIn) {
           if (loggedIn) {
+            window.rokaHomePoll?.init(currentIsAdmin);
             // 登录后引导浏览器通知权限（仅 permission 为 default 时弹解释窗）。
             maybePromptNotificationPermission();
             loadMyProfile();
@@ -1322,6 +1392,9 @@
           });
           socket.on('home_announcement', function () {
             loadAnnouncement();
+          });
+          socket.on('home_poll', function () {
+            window.rokaHomePoll?.refresh();
           });
           socket.on('home_feeds', function () {
             loadFeeds(feedPage);

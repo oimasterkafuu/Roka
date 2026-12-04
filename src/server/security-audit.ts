@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { CHAT_RETENTION_MS } from './chat-moderation';
 
 export const SECURITY_AUDIT_MAX_ENTRIES = 2000;
 export const SECURITY_AUDIT_MAX_BYTES = 2 * 1024 * 1024;
@@ -35,11 +36,13 @@ export interface ContentEvidence {
   postId: string;
   commentId?: string;
   versionTime: number;
+  author?: string;
   terms: string[];
   text: string;
 }
 export type SecurityEventType =
   | 'content_manual_review'
+  | 'chat_manual_review'
   | 'content_scan_completed'
   | 'username_rejected'
   | 'username_auto_banned'
@@ -60,6 +63,10 @@ export interface SecurityAuditEntry {
   result?: UsernameScanResult;
   content?: ContentEvidence;
   contentResult?: ContentScanResult;
+  chat?: { room: string; gameId?: string; text: string };
+  reviewedAt?: number;
+  reviewedBy?: string;
+  resolution?: 'ignored' | 'banned';
 }
 
 interface SecurityAuditFile {
@@ -70,15 +77,19 @@ export interface SecurityAuditQuery {
   type?: string;
   username?: string;
   ip?: string;
+  resolution?: 'pending' | 'ignored' | 'banned';
+  before?: string;
 }
 
 export class SecurityAuditStore {
   private entries: SecurityAuditEntry[] = [];
   private readonly file: string;
-  private pending?: Promise<void>;
-  private dirty = false;
+  private queue: Promise<void> = Promise.resolve();
 
-  constructor(dataDir: string) {
+  constructor(
+    dataDir: string,
+    private readonly now = Date.now,
+  ) {
     this.file = path.join(dataDir, 'security-audit.json');
   }
 
@@ -97,7 +108,6 @@ export class SecurityAuditStore {
           typeof entry.action === 'string' &&
           typeof entry.reason === 'string',
       );
-      this.prune();
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
@@ -108,13 +118,11 @@ export class SecurityAuditStore {
     const stored: SecurityAuditEntry = {
       ...entry,
       id: randomUUID(),
-      at: entry.at ?? Date.now(),
+      at: entry.at ?? this.now(),
       relatedUsernames: entry.relatedUsernames ? [...entry.relatedUsernames] : undefined,
       result: entry.result ? { ...entry.result } : undefined,
     };
-    this.entries.push(stored);
-    this.prune();
-    await this.flush();
+    await this.update(async () => [...this.entries, stored]);
     return {
       ...stored,
       relatedUsernames: stored.relatedUsernames ? [...stored.relatedUsernames] : undefined,
@@ -125,14 +133,21 @@ export class SecurityAuditStore {
     const username = query.username?.trim().toLowerCase() ?? '';
     const ip = query.ip?.trim().toLowerCase() ?? '';
     const capped = Math.max(1, Math.min(100, Math.floor(limit) || 100));
-    return this.entries
+    const entries = this.retained();
+    const end = query.before ? entries.findIndex((entry) => entry.id === query.before) : entries.length;
+    return entries
+      .slice(0, Math.max(0, end))
       .filter(
         (entry) =>
           (!query.type || entry.type === query.type) &&
           (!username ||
             entry.username?.toLowerCase().includes(username) ||
             entry.relatedUsernames?.some((item) => item.toLowerCase().includes(username))) &&
-          (!ip || entry.ip?.toLowerCase().includes(ip)),
+          (!ip || entry.ip?.toLowerCase().includes(ip)) &&
+          (!query.resolution ||
+            (query.resolution === 'pending'
+              ? isPendingReview(entry)
+              : entry.resolution === query.resolution)),
       )
       .slice(-capped)
       .reverse()
@@ -141,6 +156,32 @@ export class SecurityAuditStore {
         relatedUsernames: entry.relatedUsernames ? [...entry.relatedUsernames] : undefined,
         result: entry.result ? { ...entry.result } : undefined,
       }));
+  }
+
+  pendingReviews(): SecurityAuditEntry[] {
+    return this.retained()
+      .filter(isPendingReview)
+      .reverse()
+      .map((entry) => ({ ...entry }));
+  }
+
+  async resolveReview(
+    id: string,
+    admin: string,
+    resolution: NonNullable<SecurityAuditEntry['resolution']>,
+    beforeResolve?: (entry: SecurityAuditEntry) => Promise<boolean>,
+  ): Promise<boolean> {
+    let resolved = false;
+    await this.update(async () => {
+      const entries = this.retained();
+      const entry = entries.find((item) => item.id === id && isPendingReview(item));
+      if (!entry || (beforeResolve && !(await beforeResolve({ ...entry })))) return;
+      resolved = true;
+      return entries.map((item) =>
+        item === entry ? { ...entry, reviewedAt: this.now(), reviewedBy: admin, resolution } : item,
+      );
+    });
+    return resolved;
   }
 
   count(type: SecurityEventType, since = 0): number {
@@ -160,36 +201,45 @@ export class SecurityAuditStore {
     return entry?.result ? { ...entry.result } : null;
   }
 
-  private prune(): void {
-    this.entries = this.entries.slice(-SECURITY_AUDIT_MAX_ENTRIES);
+  private retained(entries = this.entries): SecurityAuditEntry[] {
+    const cutoff = this.now() - CHAT_RETENTION_MS;
+    return entries.filter((entry) => entry.type !== 'chat_manual_review' || entry.at > cutoff);
+  }
+
+  private async persist(entries: SecurityAuditEntry[]): Promise<void> {
+    const next = this.retained(entries).slice(-SECURITY_AUDIT_MAX_ENTRIES);
     while (
-      this.entries.length > 0 &&
-      Buffer.byteLength(JSON.stringify({ entries: this.entries })) > SECURITY_AUDIT_MAX_BYTES
+      next.length > 0 &&
+      Buffer.byteLength(JSON.stringify({ entries: next })) > SECURITY_AUDIT_MAX_BYTES
     ) {
-      this.entries.shift();
+      next.shift();
     }
+    const tmp = `${this.file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+    await writeFile(tmp, JSON.stringify({ entries: next }), { mode: 0o600 });
+    await rename(tmp, this.file);
+    this.entries = next;
   }
 
   flush(): Promise<void> {
-    this.dirty = true;
-    if (!this.pending) {
-      this.pending = (async () => {
-        do {
-          this.dirty = false;
-          this.prune();
-          const tmp = `${this.file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-          const serialized = JSON.stringify({ entries: this.entries });
-          if (Buffer.byteLength(serialized) > SECURITY_AUDIT_MAX_BYTES)
-            throw new Error('Security audit exceeds size limit');
-          await writeFile(tmp, serialized, {
-            mode: 0o600,
-          });
-          await rename(tmp, this.file);
-        } while (this.dirty);
-      })().finally(() => {
-        this.pending = undefined;
-      });
-    }
-    return this.pending;
+    return this.update(async () => this.entries);
+  }
+
+  expireChat(): Promise<void> {
+    return this.update(async () => {
+      const entries = this.retained();
+      if (entries.length !== this.entries.length) return entries;
+    });
+  }
+
+  private update(change: () => Promise<SecurityAuditEntry[] | undefined>): Promise<void> {
+    const task = this.queue.then(async () => {
+      const next = await change();
+      if (next) await this.persist(next);
+    });
+    this.queue = task.catch(() => undefined);
+    return task;
   }
 }
+
+const isPendingReview = (entry: SecurityAuditEntry): boolean =>
+  entry.action === 'flag_for_review' && !entry.resolution;

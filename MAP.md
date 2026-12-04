@@ -277,7 +277,7 @@ _一句话：共享类型/协议定义汇总。_
 
 ## 前端源码地图（static/）
 
-原生 JS + jQuery；全部 13 个 HTML 均由 `views/` 中的同名 Pug 模板构建生成，不直接维护 `static/*.html`。共享 Header 用于 about、ambassadors、login、develop、develop-bot、replays、tutorial-text 七页，其中 replays 保留唯一正文 h1 及查询、列表、分页、上传控件；index、game、tutorial 保留专用布局与控件，profile、admin、updating 也使用专用或独立结构，以上六页均不加载共享 Header 及其资源。
+原生 JS + jQuery；HTML 均由 `views/` 中的同名 Pug 模板构建生成，不直接维护 `static/*.html`。共享 Header 用于 about、ambassadors、community、login、develop、develop-bot、replays、tutorial-text，其中 replays 保留查询、分页和上传控件；index、game、tutorial、profile、admin、updating 不加载共享 Header。
 
 - **内容/文档页**（about、develop、develop-bot、tutorial-text）：共享 `styles/docs.css` 统一样式与 `docs.js`（登录态展示、`data-goto` 导航、KaTeX 公式渲染，含数学内容的页面引入 `vendor/katex/` 的 katex.min.js + auto-render.min.js）；页面特有样式保留内联。
 - **功能页**：index.html / profile.js（REST 交互，socket `home_*` 失效通知驱动刷新）；game.html + main.js + main/\*（对局与回放共用一套骨架，**脚本全局化、加载顺序敏感**）。
@@ -603,12 +603,13 @@ Anti-Human v3 多线：`bot-template/anti-human-bot/bot/state.cjs` 镜像全局�
 - `src/server/static-assets.ts`：`#roka-initial-style` 用 html 伪元素呈现旋转圆环与文字，继续隐藏 body，由资源运行时移除整段样式。
 - `scripts/test-replay-loading-ui.mjs` / `pnpm run test:replay-loading-ui`：真实 Chromium 采样生成的 game.html DOM、最终 CSS 与服务端注入 HTML，覆盖桌面/手机百分比几何、单向全轨道动画、状态切换无位移、首屏旋转及移除、减少动态效果和 pageerror；纳入 `pnpm test`，可导出仓库外测量 JSON。
 
-### 注册/动态/评论事件核查
+### 社区投票、规范与发布复核
 
-- `registration-security.ts` 在注册成功后记录 `username_manual_review`；注册前只执行独立 IP 安全校验，命中词不阻止账号创建。`username-security.ts` 及手动扫描路由/按钮已删除。
-- `content-security.ts` 只提供 `reviewPost/reviewComment`，由 `server.ts` 在创建/编辑动态及创建评论落盘后调用。没有 timer、全量/增量扫描或游标；点赞、删除、读取不会重复核查。命中只写 `content_manual_review`，失败记服务日志不把已保存内容报告为发布失败。
-- `security-audit.ts` 保留旧事件类型/扫描结果供历史查询；移除内容游标加载、保存与扫描提交代码，历史事件仍受 2000 条/2 MiB/0600 约束。后台权限、no-store 与人工封禁能力保留。
-- `test-content-moderation.mjs`、`test-admin-security.mjs`、`test-admin-security-ui.mjs` 覆盖事件触发、注册成功、不自动封禁/清会话、无周期审核及隐私/权限/布局。
+- `src/poll-store.ts`：单投票 `data/poll.json`；串行校验并写入票数和账号选择，备份恢复，惰性时间状态。`src/server.ts` 分离登录查看/投票和管理员编辑/重置，返回 `no-store` 的 DTO；`home_poll` 只通知刷新。`views/index.pug` 与 `static/home-poll.js` 提供读票、投票和编辑对话框。
+- `views/community.pug → static/community.html` / `static/styles/community.css`：公开 `/community` 复用共享导航和静态模板缓存，登录卡与首页页脚也链接到此页。
+- `src/server/content-security.ts` 复用现有策略做 `warning_required` 预检；`src/server.ts` 在注册、动态、评论和公开聊天成功后记命中事件，注册前不消费验证码，队聊不审计。`static/main.js` 用 Socket 确认回调保留未发送文本，首页与登录模板用 HTTP 明确确认重试。
+- `src/server/security-audit.ts` 持久化 Flag 处置人、时间与结果；聊天审核证据去除网址私密部分，沿用现有聊天到期清理。`static/admin.js` 与 `views/admin.pug` 分开展示待处理队列和可分页、按处置状态筛选的日志。`src/auth-store.ts` 的 `updateCurrentBanReason` 原子更新当前理由，不写封禁历史。
+- `scripts/test-community-polls.mjs` 覆盖投票、真实服务与浏览器、审核处置持久化；`scripts/test-admin-security.mjs` / `test-chat-moderation-server.mjs` 覆盖 HTTP/Socket 预检。`static/main.js` 的 `bindMapGestures()` 共用触屏/触控板地图倍率、锚点和边界；`scripts/test-replay-mobile.mjs` 在 Chromium 验证触屏、拖动、捏合及其事件作用域。
 
 ### Star 用户外观与冷启动
 

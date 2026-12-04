@@ -5,20 +5,47 @@
 
 function bindMapGestures() {
   var map = $('#map');
+  var mapElement = map[0];
   var pointers = new Map();
   var pointerType;
-  var expectedScale;
+  var gestureScale;
+
+  function zoomMap(multiplier, x, y) {
+    var nextSize = Math.max(scale_sizes[1], Math.min(scale_sizes.at(-1), mapCellSize * multiplier));
+    if (nextSize === mapCellSize) return;
+    var ratio = nextSize / mapCellSize;
+    var bounds = mapElement.getBoundingClientRect();
+    if (!bounds.width || !bounds.height) return;
+    var anchorX = (x - bounds.left) / bounds.width;
+    var anchorY = (y - bounds.top) / bounds.height;
+    mapCellSize = nextSize;
+    var nearest = scale;
+    for (var index = 1; index < scale_sizes.length; index++) {
+      if (Math.abs(scale_sizes[index] - nextSize) < Math.abs(scale_sizes[nearest] - nextSize))
+        nearest = index;
+    }
+    if (nearest !== scale) {
+      scale = nearest;
+      localStorage.scale = scale.toString();
+      render();
+    }
+    mapElement.style.setProperty('--map-zoom', (bounds.width * ratio) / mapElement.offsetWidth);
+    var resized = mapElement.getBoundingClientRect();
+    map.css({
+      left: parseFloat(map.css('left')) + x - (resized.left + anchorX * resized.width),
+      top: parseFloat(map.css('top')) + y - (resized.top + anchorY * resized.height),
+    });
+  }
 
   function start(event) {
     if (!in_game || event.button !== 0) return;
     if (pointers.size && (pointerType !== 'touch' || event.pointerType !== 'touch')) return;
     pointerType = event.pointerType;
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-    expectedScale = scale_sizes[scale];
   }
 
   function finish(event) {
-    if (pointers.delete(event.pointerId)) expectedScale = scale_sizes[scale];
+    pointers.delete(event.pointerId);
   }
 
   function move(event) {
@@ -43,31 +70,52 @@ function bindMapGestures() {
     var previousDistance = Math.hypot(previous.x - other.x, previous.y - other.y);
     var distance = Math.hypot(current.x - other.x, current.y - other.y);
     if (!previousDistance || !distance) return;
-    expectedScale = Math.max(
-      scale_sizes[1],
-      Math.min(scale_sizes.at(-1), (expectedScale * distance) / previousDistance),
-    );
-    var nearest = scale;
-    for (var index = 1; index < scale_sizes.length; index++) {
-      if (Math.abs(scale_sizes[index] - expectedScale) < Math.abs(scale_sizes[nearest] - expectedScale)) {
-        nearest = index;
-      }
-    }
-    if (nearest !== scale) {
-      scale = nearest;
-      localStorage.scale = scale.toString();
-      render();
-    }
+    zoomMap(distance / previousDistance, (current.x + other.x) / 2, (current.y + other.y) / 2);
   }
 
-  document.getElementById('map').addEventListener('pointerdown', start);
-  document.getElementById('map_back').addEventListener('pointerdown', start);
+  var mapBackdrop = document.getElementById('map_back');
+  [mapElement, mapBackdrop].forEach(function (target) {
+    target.addEventListener('pointerdown', start);
+    target.addEventListener(
+      'wheel',
+      function (event) {
+        if (!in_game || !event.ctrlKey || !event.cancelable) return;
+        event.preventDefault();
+        if (gestureScale !== undefined) return;
+        var unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? window.innerHeight : 1;
+        zoomMap(Math.exp((-event.deltaY * unit) / 180), event.clientX, event.clientY);
+      },
+      { passive: false },
+    );
+  });
+  if (typeof window.GestureEvent === 'function') {
+    var mapArea = document.getElementById('game');
+    mapArea.addEventListener('gesturestart', function (event) {
+      if (!in_game || pointers.size) return;
+      event.preventDefault();
+      gestureScale = event.scale || 1;
+    });
+    window.addEventListener(
+      'gesturechange',
+      function (event) {
+        if (gestureScale === undefined || !in_game || !(event.scale > 0)) return;
+        event.preventDefault();
+        zoomMap(event.scale / gestureScale, event.clientX, event.clientY);
+        gestureScale = event.scale;
+      },
+      { passive: false },
+    );
+    window.addEventListener('gestureend', function () {
+      gestureScale = undefined;
+    });
+  }
   window.addEventListener('pointermove', move);
   window.addEventListener('pointerup', finish);
   window.addEventListener('pointercancel', finish);
   window.addEventListener('lostpointercapture', finish);
   window.addEventListener('blur', function () {
     pointers.clear();
+    gestureScale = undefined;
   });
 }
 
@@ -92,6 +140,7 @@ var n,
   sely,
   selt,
   in_game = false;
+var mapCellSize;
 var grid_type,
   army_cnt,
   isolated,
@@ -384,8 +433,8 @@ function init_map(_n, _m, general) {
   if (!general || general[0] == -1) {
     general = [n / 2 - 0.5, m / 2 - 0.5];
   }
-  $('#map').css('left', $(document).width() / 2 + (m / 2 - general[1] - 0.5) * scale_sizes[scale] + 'px');
-  $('#map').css('top', $(document).height() / 2 + (n / 2 - general[0] - 0.5) * scale_sizes[scale] + 'px');
+  $('#map').css('left', $(document).width() / 2 + (m / 2 - general[1] - 0.5) * mapCellSize + 'px');
+  $('#map').css('top', $(document).height() / 2 + (n / 2 - general[0] - 0.5) * mapCellSize + 'px');
   for (let row = 0; row < n; row++) {
     for (let col = 0; col < m; col++) {
       $(cell_elems[row][col]).on('click', function (event) {
@@ -557,7 +606,7 @@ function buildSelected(op) {
 
 // 目标格中心是否在当前视野内（#map 的 left/top 经 translate(-50%,-50%) 定位，即地图中心坐标）。
 function isCellVisible(bx, by) {
-  var s = scale_sizes[scale];
+  var s = mapCellSize;
   var left = parseFloat($('#map').css('left'));
   var top = parseFloat($('#map').css('top'));
   if (isNaN(left) || isNaN(top)) return false;
@@ -580,8 +629,8 @@ function focusSelectedCells(cells) {
   }
   const centerRow = (minRow + maxRow) / 2;
   const centerCol = (minCol + maxCol) / 2;
-  $('#map').css('left', $(document).width() / 2 + (m / 2 - centerCol - 0.5) * scale_sizes[scale] + 'px');
-  $('#map').css('top', $(document).height() / 2 + (n / 2 - centerRow - 0.5) * scale_sizes[scale] + 'px');
+  $('#map').css('left', $(document).width() / 2 + (m / 2 - centerCol - 0.5) * mapCellSize + 'px');
+  $('#map').css('top', $(document).height() / 2 + (n / 2 - centerRow - 0.5) * mapCellSize + 'px');
 }
 
 function jumpToGeneral() {
@@ -718,7 +767,9 @@ function focusGameChat(team) {
   }, 0);
 }
 
-function submitChatInput() {
+var chatSending = false;
+async function submitChatInput() {
+  if (chatSending) return;
   var text = chatStr.trim();
   if (text.length === 0) {
     chatStr = '';
@@ -727,9 +778,41 @@ function submitChatInput() {
     $('#chatroom-input').blur();
     return;
   }
-  socket.emit('send_message', { text: text, team: is_team });
-  ((chatStr = ''), (is_team = false));
-  $('#chatroom-input').val('');
+  var team = is_team;
+  var draft = chatStr;
+  var $input = $('#chatroom-input');
+  function send(confirmed) {
+    return new Promise(function (resolve, reject) {
+      if (!socket.connected) return reject(new Error('尚未连接，消息未发送。'));
+      var timer = setTimeout(function () {
+        reject(new Error('未收到发送确认，请检查连接。'));
+      }, 5000);
+      socket.emit('send_message', { text: text, team: team, confirmed: confirmed }, function (result) {
+        clearTimeout(timer);
+        resolve(result);
+      });
+    });
+  }
+  chatSending = true;
+  $input.prop('readOnly', true);
+  try {
+    var result = await send(false);
+    if (result?.code === 'warning_required') {
+      if (!confirm(result.error)) return;
+      result = await send(true);
+    }
+    if (!result?.ok) throw new Error(result?.error || '聊天发送失败。');
+    if (chatStr === draft) {
+      chatStr = '';
+      is_team = false;
+      $input.val('');
+    }
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    chatSending = false;
+    $input.prop('readOnly', false);
+  }
 }
 
 function setRoomTopLeftVisible(show) {
@@ -754,25 +837,9 @@ $(document).ready(function () {
     selt = 1;
     render();
   });
-  $('#map, #map_back').on('wheel', function (e) {
-    if (in_game) {
-      if (e.originalEvent.deltaY > 0) {
-        scale = Math.max(scale - 1, 1);
-      } else {
-        scale = Math.min(scale + 1, 6);
-      }
-      if (typeof localStorage != 'undefined') {
-        localStorage.scale = scale.toString();
-      }
-      render();
-    }
-  });
-  if (typeof localStorage != 'undefined') {
-    if (typeof localStorage.scale == 'undefined') {
-      localStorage.scale = '3';
-    }
-    scale = parseInt(localStorage.scale);
-  }
+  var storedScale = Number(localStorage.scale);
+  scale = Number.isInteger(storedScale) && scale_sizes[storedScale] ? storedScale : 3;
+  mapCellSize = scale_sizes[scale];
 });
 
 if (!is_replay) {

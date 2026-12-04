@@ -1,0 +1,29 @@
+body.community-page {
+  position: static;
+  height: auto;
+  min-height: 100vh;
+  overflow: auto;
+}
+.community-copy {
+  box-sizing: border-box;
+  max-width: 52rem;
+  margin: 0 auto;
+  padding: 1.5rem clamp(1rem, 4%, 2rem) 2rem;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+.community-copy h1 {
+  margin: 0 0 1rem;
+  font-size: 1.7rem;
+}
+.community-copy h2 {
+  margin: 1.4rem 0 0.4rem;
+  font-size: 1.25rem;
+}
+.community-copy p,
+.community-copy li {
+  margin: 0 0 0.65rem;
+}
+.community-copy ul {
+  padding-inline-start: 1.5em;
+}

@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="icon" href="/icons/favicon.ico?v={{V}}" sizes="any" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/icons/icon-32.png?v={{V}}" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v={{V}}" />
+    <link rel="apple-touch-icon" href="/icons/icon-180.png?v={{V}}" />
+    <meta
+      name="viewport"
+      content="width=device-width, height=device-height, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=0"
+    />
+    <link rel="stylesheet" href="/main.css?v={{V}}" />
+    <link rel="stylesheet" href="/styles/site-header.css?v={{V}}" />
+    <script src="/vendor/jquery/jquery-3.6.0.min.js?v={{V}}"></script>
+    <script src="/username.js?v={{V}}"></script>
+    <script defer src="/site-header.js?v={{V}}"></script>
+    <title>Roka - 社区规范与隐私政策</title>
+    <link rel="stylesheet" href="/styles/community.css?v={{V}}" />
+  </head>
+  <body class="community-page">
+    <header class="site-header">
+      <div class="site-header-inner">
+        <a class="site-brand" href="/" aria-label="Roka 首页"
+          ><img
+            class="brand-icon"
+            src="/icons/icon-48.png?v={{V}}"
+            srcset="/icons/icon-48.png?v={{V}} 1x, /icons/icon-192.png?v={{V}} 2x"
+            alt="Roka 图标"
+          /><span class="brand-name">Roka</span></a
+        >
+        <nav class="site-nav" aria-label="站点导航">
+          <a class="site-nav-link" href="/">首页</a><a class="site-nav-link" href="/replays">回放</a
+          ><a class="site-nav-link" href="/about">关于</a
+          ><a class="site-nav-link" href="/community" aria-current="page">社区规范</a>
+        </nav>
+        <div class="site-account" aria-label="账号">
+          <span class="site-account-name" id="site-account-name" hidden></span
+          ><a class="btn btn-primary btn-sm" id="site-login" href="/login">登录</a
+          ><button class="btn btn-ghost btn-sm" id="site-logout" type="button" hidden>退出登录</button>
+        </div>
+      </div>
+    </header>
+    <main class="community-copy">
+      <h1>社区规范与隐私政策</h1>
+      <section aria-labelledby="community-behavior">
+        <h2 id="community-behavior">用户行为与用户名</h2>
+        <p>
+          请尊重其他玩家。禁止辱骂、人身攻击、歧视、色情或性暗示、违法违规内容、广告刷屏和恶意绕过封禁。用户名也适用这些规则，不得使用变体拼写、谐音或数字规避检测。
+        </p>
+        <p>
+          系统检测到可能违规的内容或用户名时会先警告。继续发布或完成注册后，命中记录可能进入人工复核。管理员根据证据可忽略记录或按规则封禁；警告本身不等于封禁。
+        </p>
+      </section>
+      <section aria-labelledby="community-bots">
+        <h2 id="community-bots">Bot 开发准则</h2>
+        <p>
+          开发前请阅读<a href="/develop/bot">Bot 开发文档</a
+          >。遵守实际协议、房间配置、速率限制和服务端校验，明确 Bot 身份，不冒充真人。不得利用漏洞、操纵
+          Rating、干扰正常对局、绕过验证或封禁，也不得收集与 Bot 功能无关的用户数据。
+        </p>
+        <p>发现漏洞请负责任地向维护者反馈，不在对局中试用，不公开他人的私密数据。</p>
+      </section>
+      <section aria-labelledby="community-privacy">
+        <h2 id="community-privacy">隐私政策</h2>
+        <ul>
+          <li>
+            账号用于登录、展示用户资料和保存游戏记录。服务端只保存带随机盐的 scrypt
+            密码哈希，不保存明文密码。登录使用 HttpOnly 会话
+            Cookie，通常七天到期；退出、封禁等操作可撤销会话。
+          </li>
+          <li>
+            动态和评论对访客公开，公开聊天对相应房间、对局或可收到转发的玩家可见。公开聊天审计仅供管理员查阅，最长保留七天；队伍聊天不进入审计。新增审核记录不保留网址的凭据、路径、查询或片段。
+          </li>
+          <li>
+            注册和登录等活动会记录 IP，用于防止批量注册和辅助安全复核。IP
+            活动仅向管理员开放，历史记录有条数上限；安全审核日志也有条数和大小上限。共享 IP 只作为线索。
+          </li>
+          <li>
+            可选择绑定
+            GitHub，用于显示账号关联及相应徽标，也可解除绑定。登录后的设备观察用于账号关联与安全审核；观测请求通过
+            HTTPS 和应用层加密传输，服务端解密保存配置，仅管理员可查阅，不公开原始设备数据。
+          </li>
+          <li>
+            投票保存账号与选项的对应关系，以防重复计票。除本人可查看自己的选择外，其他用户和管理员只看到汇总票数。编辑不会清除投票人记录；管理员显式重置时清除当前记录并归零，存储保留一份原子写入的恢复备份。
+          </li>
+          <li>
+            账号、社区内容和设备记录按各功能的存储规则保留，不统一承诺固定删除周期。反馈请使用<a
+              href="https://github.com/oimasterkafuu/Roka/issues"
+              >项目现有反馈渠道</a
+            >；不要在公开议题中贴出密码、会话令牌或其他私密证据。
+          </li>
+        </ul>
+        <p><a href="https://github.com/oimasterkafuu/Roka">查看项目源代码</a></p>
+      </section>
+    </main>
+  </body>
+</html>

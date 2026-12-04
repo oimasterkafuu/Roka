@@ -56,6 +56,9 @@ html
           div.metric-card.metric-alert
             span.metric-label 待复核绕封关联
             strong#metric-pending-evasions.metric-value -
+          div.metric-card.metric-alert
+            span.metric-label 待人工复核
+            strong#metric-pending-reviews.metric-value -
         p#dashboard-last-scan.security-status 历史全量扫描：尚无记录
         h3.card-subtitle 最近安全事件
         div.table-scroll
@@ -97,7 +100,10 @@ html
       section#panel-security.card.admin-panel.security-panel(role='tabpanel', aria-labelledby='tab-security')
         h2.card-title 安全风险
         p.security-hint 同 IP 仅作为复核线索，不会自动连坐；批量注册拦截只影响后续新注册，不封禁既有正常账号。
-        p.security-hint 动态与评论启动后及每六小时增量核查，命中仅记录待人工复核，不自动删除、隐藏、封禁或扣分。
+        h3.card-subtitle 待人工复核
+        p#security-review-error.security-status(role='status')
+        div#security-pending.security-records
+        h3.card-subtitle 安全审计日志
         div.security-filters
           select#security-type(aria-label='安全事件类型')
             option(value='') 全部事件
@@ -107,14 +113,18 @@ html
             option(value='possible_ban_evasion') 可能绕封关联
             option(value='registration_rate_limited') 批量注册拦截
             option(value='content_manual_review') 动态/评论待复核
+            option(value='chat_manual_review') 公开聊天待复核
             option(value='content_scan_completed') 内容核查结果
             option(value='username_scan_completed') 全量扫描结果
           input#security-username(type='text', placeholder='用户名子串', maxlength='100')
           input#security-ip(type='text', placeholder='IP 子串', maxlength='100')
+          select#security-resolution(aria-label='处置状态')
+            option(value='') 全部状态
+            option(value='pending') 待人工复核
+            option(value='ignored') 已忽略
+            option(value='banned') 已封禁
           button#security-search.btn.btn-secondary.btn-sm(type='button') 筛选
         p#security-error.security-status(role='status')
-        h3.card-subtitle 可能绕封关联
-        div#security-evasions.security-records
         h3.card-subtitle 批量注册拦截
         div#security-blocks.security-records
         h3.card-subtitle 安全审计事件
@@ -129,6 +139,7 @@ html
                 th 动作 / 原因
             tbody#security-events-body
         p#security-events-empty.panel-empty(style='display: none') 暂无匹配事件。
+        button#security-more.btn.btn-ghost.btn-sm(type='button', hidden) 更早事件
 
       section#panel-account-associations.card.admin-panel(role='tabpanel', aria-labelledby='tab-account-associations', hidden)
         h2.card-title 小号管理
@@ -213,9 +224,10 @@ html
     div#ban-dialog-mask.dialog-mask(style='display: none')
       div.dialog
         h3.dialog-title
-          | 封禁用户&#32;
+          span#ban-title 封禁用户
+          | &#32;
           span#ban-target
-        div.dialog-field
+        div.dialog-field.ban-create-field
           label(for='ban-duration') 封禁时长
           select#ban-duration
             option(value='3600000') 1 小时
@@ -226,13 +238,18 @@ html
         div#ban-custom-field.dialog-field(style='display: none')
           label(for='ban-custom-hours') 自定义时长（小时）
           input#ban-custom-hours(type='number', min='1', step='1', value='24')
-        div.dialog-field
+        div.dialog-field.ban-create-field
           label(for='ban-reason') 封禁理由
           select#ban-reason
             option(value='管理员手动封禁') 管理员手动封禁
             option(value='消极游戏') 消极游戏
             option(value='连续挂机') 连续挂机
             option(value='发布不当言论') 发布不当言论
+            option(value='用户名违反社区规范') 用户名违反社区规范
+            option(value='规避封禁') 规避封禁
+        div.dialog-field
+          label(for='ban-custom-reason') 自定义理由
+          input#ban-custom-reason(type='text', maxlength='200', placeholder='留空使用上方理由')
         p#ban-error.dialog-error(style='display: none')
         div.dialog-actions
           button#ban-cancel.btn.btn-ghost.btn-sm(type='button') 取消

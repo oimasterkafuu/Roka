@@ -30,7 +30,8 @@
         >
         <nav class="site-nav" aria-label="站点导航">
           <a class="site-nav-link" href="/">首页</a><a class="site-nav-link" href="/replays">回放</a
-          ><a class="site-nav-link" href="/about">关于</a>
+          ><a class="site-nav-link" href="/about">关于</a
+          ><a class="site-nav-link" href="/community">社区规范</a>
         </nav>
         <div class="site-account" aria-label="账号">
           <span class="site-account-name" id="site-account-name" hidden></span
@@ -81,6 +82,7 @@
           <button id="login-btn" style="flex: 1; margin: 0">登录</button
           ><button class="inverted" id="register-btn" style="flex: 1; margin: 0">注册</button>
         </div>
+        <p><a href="/community">社区规范与隐私政策</a></p>
         <div
           style="
             margin-top: 12px;
@@ -154,7 +156,9 @@
         }
       }
 
+      var authSubmitting = false;
       async function submitAuth(action) {
+        if (authSubmitting) return;
         var username = $('#auth-username').val().trim();
         var password = $('#auth-password').val();
         var captchaCode = String($('#auth-captcha').val()).trim().toUpperCase();
@@ -168,31 +172,45 @@
           await refreshCaptcha(false);
           return;
         }
+        authSubmitting = true;
+        $('#login-btn, #register-btn').prop('disabled', true);
         try {
           if (action === 'register') await referralReady;
           var website = String($('#auth-website').val() || '').trim();
-          const res = await fetch('/api/auth/' + action, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ username, password, captchaId, captchaCode, website }),
-          });
-          const data = await res.json().catch(function () {
-            return {};
-          });
-          if (!res.ok) {
+          var payload = { username, password, captchaId, captchaCode, website };
+          while (true) {
+            const res = await fetch('/api/auth/' + action, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload),
+            });
+            const data = await res.json().catch(function () {
+              return {};
+            });
+            if (res.ok) {
+              location.href = '/';
+              return;
+            }
+            if (data.code === 'warning_required' && !payload.confirmed) {
+              if (!confirm(data.error)) return;
+              payload.confirmed = true;
+              continue;
+            }
             $('#auth-error').text(data.error || '请求失败，请稍后重试。');
             await refreshCaptcha(false);
             return;
           }
-          location.href = '/';
         } catch (err) {
           $('#auth-error').text('网络异常，请重试。');
           await refreshCaptcha(false);
+        } finally {
+          authSubmitting = false;
+          $('#login-btn, #register-btn').prop('disabled', false);
         }
       }
 
       $('#captcha-image').on('click', function () {
-        refreshCaptcha(true);
+        if (!authSubmitting) refreshCaptcha(true);
       });
       $('#login-btn').on('click', function () {
         submitAuth('login');
