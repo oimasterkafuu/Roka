@@ -95,9 +95,9 @@ pnpm run start
 
 ## 社区投票与规范
 
-公开页面 `/community` 说明玩家与 Bot 行为、审核和数据保留规则。登录后可在首页公告旁打开社区投票。`GET /api/poll` 返回汇总票数和本人的选择，`POST /api/poll/vote` 接收 `{ optionId }`，每账号一票，不可改选或撤回。投票按时间惰性开启和关闭。
+公开页面 `/community` 说明玩家与 Bot 行为、审核和数据保留规则。登录后可在首页公告上方的独立投票卡片查看状态、选项、票数和百分比，并直接投票；未配置时显示空态。`GET /api/poll` 返回汇总票数和本人的选择，`POST /api/poll/vote` 接收 `{ optionId }`，每账号一票，不可改选或撤回。投票按时间惰性开启和关闭。
 
-管理员通过 `POST /api/admin/poll` 保存 `{ question, options: [{ id?, text }], startsAt, endsAt }`（毫秒时间戳）；改名、重排或改变投票时间保留原选项 ID 的票数。删除选项后，其原投票人仍视为已投。只有 `POST /api/admin/poll/reset` 携带 `{ confirmed: true }` 才清零并允许再次投票。票数和投票人一起原子写入 `data/poll.json`，重置同时更新恢复备份；Socket `home_poll` 仅作刷新通知，不携带投票内容或身份。`pnpm run test:community-polls` 验证存储、接口及真实浏览器流程。
+管理员可从卡片创建、编辑投票或二次确认重置票数。`POST /api/admin/poll` 保存 `{ question, options: [{ id?, text }], startsAt, endsAt }`（毫秒时间戳）；改名、重排或改变投票时间保留原选项 ID 的票数。删除选项后，其原投票人仍视为已投。只有 `POST /api/admin/poll/reset` 携带 `{ confirmed: true }` 才清零并允许再次投票。票数和投票人一起原子写入 `data/poll.json`，重置同时更新恢复备份；Socket `home_poll` 仅作刷新通知，不携带投票内容或身份。`pnpm run test:community-polls` 验证存储、接口及真实浏览器流程。
 
 ## 后台安全审查
 

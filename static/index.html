@@ -160,24 +160,39 @@
         </div>
         <!--右栏-->
         <div class="home-col">
-          <section class="card">
+          <section class="card" id="poll-card" aria-labelledby="poll-title" hidden="hidden">
+            <h2 class="card-title" id="poll-title">社区投票</h2>
+            <p class="panel-empty" id="poll-loading" role="status">加载中…</p>
+            <p class="poll-error" id="poll-error" role="status"></p>
+            <p class="panel-empty" id="poll-empty" hidden="hidden">暂无社区投票</p>
+            <div id="poll-summary" hidden="hidden">
+              <h3 id="poll-question"></h3>
+              <p id="poll-meta" role="status"></p>
+              <form id="poll-vote-form">
+                <fieldset id="poll-options" aria-label="投票选项"></fieldset>
+                <button class="btn btn-primary btn-sm" id="poll-vote" type="submit" hidden="hidden">
+                  提交投票
+                </button>
+              </form>
+            </div>
+            <div class="poll-actions" id="poll-admin" hidden="hidden">
+              <button class="btn btn-ghost btn-sm" id="poll-edit" type="button" aria-haspopup="dialog">
+                编辑</button
+              ><button class="btn btn-ghost btn-sm" id="poll-reset" type="button" hidden="hidden">
+                重置票数
+              </button>
+            </div>
+          </section>
+          <section class="card" id="announcement-card" aria-labelledby="announcement-title">
             <div class="announcement-heading">
-              <h2 class="card-title">公告</h2>
+              <h2 class="card-title" id="announcement-title">公告</h2>
               <button
                 class="btn btn-ghost btn-sm"
                 id="announcement-edit-btn"
                 type="button"
                 style="display: none"
               >
-                编辑</button
-              ><button
-                class="btn btn-ghost btn-sm"
-                id="poll-open"
-                type="button"
-                aria-haspopup="dialog"
-                hidden="hidden"
-              >
-                社区投票
+                编辑
               </button>
             </div>
             <div id="announcement-view">
@@ -211,29 +226,10 @@
         </div>
       </div>
     </div>
-    <dialog id="poll-dialog" aria-labelledby="poll-dialog-title">
-      <div class="poll-header">
-        <h2 id="poll-dialog-title">社区投票</h2>
-        <form method="dialog">
-          <button class="btn btn-ghost btn-sm" type="submit" aria-label="关闭投票" title="关闭">×</button>
-        </form>
-      </div>
-      <p id="poll-error" role="status"></p>
-      <div id="poll-summary">
-        <h3 id="poll-question"></h3>
-        <p id="poll-meta"></p>
-        <form id="poll-vote-form">
-          <fieldset id="poll-options" aria-label="投票选项"></fieldset>
-          <button class="btn btn-primary btn-sm" id="poll-vote" type="submit" hidden="hidden">
-            提交投票
-          </button>
-        </form>
-      </div>
-      <div class="poll-actions" id="poll-admin" hidden="hidden">
-        <button class="btn btn-ghost btn-sm" id="poll-edit" type="button">编辑</button
-        ><button class="btn btn-ghost btn-sm" id="poll-reset" type="button">重置票数</button>
-      </div>
-      <form id="poll-edit-form" hidden="hidden">
+    <dialog id="poll-editor" aria-labelledby="poll-editor-title">
+      <h2 class="card-title" id="poll-editor-title">编辑社区投票</h2>
+      <p class="poll-error" id="poll-editor-error" role="status"></p>
+      <form id="poll-edit-form">
         <label>题目<input id="poll-edit-question" type="text" maxlength="200" required="required" /></label>
         <div id="poll-edit-options" aria-label="编辑选项"></div>
         <button class="btn btn-ghost btn-sm" id="poll-add-option" type="button">新增选项</button>
@@ -1347,6 +1343,7 @@
           socket.on('connect', function () {
             if (homeSocketHasConnected) queueRoomsRefresh();
             homeSocketHasConnected = true;
+            window.rokaHomePoll?.refresh();
           });
           var sessionReloading = false;
           function checkHomeSession() {

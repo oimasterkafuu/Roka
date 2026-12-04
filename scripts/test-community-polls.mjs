@@ -167,9 +167,11 @@ async function testHttpAndBrowser() {
       assert.equal((await call('/api/admin/ban/reason', name, {})).status, status);
     }
     assert.equal((await call('/api/poll')).status, 401);
+    assert.equal((await call('/api/poll', 'viewer')).json.poll, null);
     const adminEdit = {
       ...election,
       question: xss + 'x'.repeat(120),
+      options: [{ text: xss + 'x'.repeat(40) }, election.options[1]],
       startsAt: Date.now() - 60000,
       endsAt: Date.now() + 600000,
     };
@@ -186,20 +188,7 @@ async function testHttpAndBrowser() {
       (await call('/api/admin/poll', 'chief', { ...adminEdit, question: 'x'.repeat(17000) })).status,
       413,
     );
-    const configured = await call('/api/admin/poll', 'chief', adminEdit);
-    assert.equal(configured.status, 200);
-    const [first, second] = configured.json.poll.options;
     assert.equal((await call('/api/admin/poll/reset', 'chief', { confirmed: 'true' })).status, 400);
-    const concurrent = await Promise.all(
-      Array.from({ length: 6 }, () => call('/api/poll/vote', 'other_voter', { optionId: second.id })),
-    );
-    assert.equal(concurrent.filter(({ status }) => status === 200).length, 1);
-    assert.equal(concurrent.filter(({ status }) => status === 409).length, 5);
-    const viewerPoll = await call('/api/poll', 'viewer');
-    assert.equal(viewerPoll.headers.get('cache-control'), 'no-store');
-    assert.equal(viewerPoll.json.poll.selectedOptionId, null);
-    assert.equal(viewerPoll.json.poll.totalVotes, 1);
-    assert.doesNotMatch(JSON.stringify(viewerPoll.json), /other_voter|updatedBy|"voters"/);
 
     const community = await fetch(base + '/community');
     assert.equal(community.status, 200);
@@ -275,7 +264,13 @@ async function testHttpAndBrowser() {
     });
     const errors = [];
     async function newPage(username, width) {
-      const context = await browser.newContext({ viewport: { width, height: 840 }, serviceWorkers: 'block' });
+      const mobile = width === 390;
+      const context = await browser.newContext({
+        viewport: { width, height: 840 },
+        isMobile: mobile,
+        hasTouch: mobile,
+        serviceWorkers: 'block',
+      });
       if (username)
         await context.addCookies([{ name: 'auth_token', value: cookies.get(username), url: base }]);
       await context.addInitScript(() => {
@@ -286,69 +281,165 @@ async function testHttpAndBrowser() {
       page.on('pageerror', (error) => errors.push(error.message));
       return page;
     }
-    async function assertLayout(page, width, dialog) {
+    async function assertLayout(page, width, element) {
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-      if (dialog) {
-        const bounds = await dialog.boundingBox();
+      if (element) {
+        const bounds = await element.boundingBox();
+        assert.ok(bounds);
         assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= width);
-        assert.ok(await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth));
+        assert.ok(await element.evaluate((node) => node.scrollWidth <= node.clientWidth));
       }
     }
-    const guest = await newPage(null, 320);
+    async function assertPollLayout(page, width) {
+      const card = page.locator('#poll-card');
+      const announcement = page.locator('#announcement-card');
+      await assertLayout(page, width, card);
+      const pollBounds = await card.boundingBox();
+      const announcementBounds = await announcement.boundingBox();
+      assert.ok(announcementBounds);
+      assert.equal(pollBounds.x, announcementBounds.x);
+      assert.equal(pollBounds.width, announcementBounds.width);
+      assert.ok(pollBounds.y + pollBounds.height < announcementBounds.y);
+      assert.equal(await page.locator('#poll-card + #announcement-card').count(), 1);
+      assert.equal(await announcement.getByRole('button', { name: '社区投票' }).count(), 0);
+      for (const row of await card.locator('.poll-option').all()) {
+        const text = await row.locator('.poll-option-text').boundingBox();
+        const count = await row.locator('.poll-count').boundingBox();
+        assert.ok(text.width > 0 && text.x + text.width <= count.x);
+        assert.ok(count.x + count.width <= pollBounds.x + pollBounds.width);
+      }
+    }
+    const guest = await newPage(null, 390);
+    const guestPollRequests = [];
+    guest.on('request', (request) => {
+      if (new URL(request.url()).pathname === '/api/poll') guestPollRequests.push(request.url());
+    });
     await guest.goto(base);
     await guest.locator('#login-btn').waitFor();
-    assert.equal(await guest.locator('#poll-open').isHidden(), true);
+    assert.equal(await guest.locator('#poll-card').isHidden(), true);
+    assert.equal(await guest.locator('#poll-admin').isHidden(), true);
+    assert.equal(await guest.locator('#poll-editor').isHidden(), true);
     await guest.locator('#login-btn').click();
     await guest.locator('.center a[href="/community"]').click();
     await guest.getByRole('heading', { name: '社区规范与隐私政策' }).waitFor();
     assert.equal(await guest.locator('.site-nav a[aria-current=page]').getAttribute('href'), '/community');
-    await assertLayout(guest, 320);
+    assert.deepEqual(guestPollRequests, []);
+    await assertLayout(guest, 390);
 
     const viewer = await newPage('viewer', 1440);
     await viewer.goto(base);
-    await viewer.locator('#poll-open').click();
-    const modal = viewer.locator('#poll-dialog');
-    await viewer.locator('#poll-options input').first().check();
+    const viewerCard = viewer.locator('#poll-card');
+    await viewerCard.getByRole('heading', { name: '社区投票' }).waitFor();
+    await viewerCard.getByText('暂无社区投票').waitFor();
+    assert.equal(await viewerCard.locator('.poll-option').count(), 0);
+    assert.equal(await viewerCard.locator('#poll-vote').isHidden(), true);
     assert.equal(await viewer.locator('#poll-admin').isHidden(), true);
-    assert.equal(await modal.locator('img, script').count(), 0);
-    assert.ok((await viewer.locator('#poll-question').innerText()).includes(xss));
-    await assertLayout(viewer, 1440, modal);
-    await viewer.locator('#poll-vote').click();
-    await viewer.getByText('1 票 · 我的选择', { exact: true }).waitFor();
-    assert.equal(await viewer.locator('#poll-vote').isHidden(), true);
-    assert.equal((await call('/api/poll/vote', 'viewer', { optionId: first.id })).status, 409);
+    await assertPollLayout(viewer, 1440);
 
-    const admin = await newPage('chief', 320);
+    const admin = await newPage('chief', 390);
     await admin.goto(base);
-    await admin.locator('#poll-open').click();
-    await admin.locator('#poll-edit').click();
-    await admin.locator('#poll-edit-question').fill('修改后的题目');
-    await admin.locator('#poll-edit-options input').first().fill('选项二');
-    await admin.locator('#poll-save').click();
-    await admin
-      .locator('#poll-error')
+    const adminCard = admin.locator('#poll-card');
+    const editor = admin.locator('#poll-editor');
+    const reset = adminCard.getByRole('button', { name: '重置票数' });
+    await adminCard.getByText('暂无社区投票').waitFor();
+    assert.equal(await reset.isHidden(), true);
+    await assertPollLayout(admin, 390);
+    await adminCard.getByRole('button', { name: '创建投票' }).click();
+    await editor.getByRole('heading', { name: '创建社区投票' }).waitFor();
+    await editor.locator('#poll-edit-question').fill(adminEdit.question);
+    const optionInputs = editor.locator('#poll-edit-options input');
+    await optionInputs.first().fill(adminEdit.options[0].text);
+    await optionInputs.last().fill(adminEdit.options[1].text);
+    await editor.locator('#poll-save').click();
+    await editor.waitFor({ state: 'hidden' });
+    await viewerCard.getByRole('heading', { name: adminEdit.question, exact: true }).waitFor();
+    assert.equal(await viewerCard.locator('#poll-admin').isHidden(), true);
+    assert.equal(await viewerCard.locator('img, script').count(), 0);
+    assert.equal(await viewerCard.getByText(adminEdit.options[0].text, { exact: true }).count(), 1);
+    assert.equal(await viewerCard.getByText('0 票（0%）', { exact: true }).count(), 2);
+    await assertPollLayout(viewer, 1440);
+    await assertPollLayout(admin, 390);
+
+    const configured = await call('/api/poll', 'chief');
+    const [first, second] = configured.json.poll.options;
+    const concurrent = await Promise.all(
+      Array.from({ length: 6 }, () => call('/api/poll/vote', 'other_voter', { optionId: second.id })),
+    );
+    assert.equal(concurrent.filter(({ status }) => status === 200).length, 1);
+    assert.equal(concurrent.filter(({ status }) => status === 409).length, 5);
+    const viewerPoll = await call('/api/poll', 'viewer');
+    assert.equal(viewerPoll.headers.get('cache-control'), 'no-store');
+    assert.equal(viewerPoll.json.poll.selectedOptionId, null);
+    assert.equal(viewerPoll.json.poll.totalVotes, 1);
+    assert.doesNotMatch(JSON.stringify(viewerPoll.json), /other_voter|updatedBy|"voters"/);
+    await viewerCard.getByText('1 票（100%）', { exact: true }).waitFor();
+    await viewerCard.getByText(/进行中 · 共 1 票/).waitFor();
+    const vote = viewerCard.getByRole('button', { name: '提交投票' });
+    assert.equal(await vote.isDisabled(), true);
+    await viewerCard.getByRole('radio').first().check();
+    await vote.click();
+    const chosen = viewerCard.locator('.poll-option').filter({ hasText: '我的选择' });
+    await chosen.getByText('我的选择', { exact: true }).waitFor();
+    assert.match(await chosen.innerText(), /1 票（50%）/);
+    assert.equal(await vote.isHidden(), true);
+    assert.equal(await viewerCard.getByRole('radio').count(), 0);
+    assert.equal(await viewer.locator('dialog[open]').count(), 0);
+    await adminCard.getByText(/进行中 · 共 2 票/).waitFor();
+    assert.equal((await call('/api/poll/vote', 'viewer', { optionId: second.id })).status, 409);
+
+    await adminCard.getByRole('button', { name: '编辑', exact: true }).click();
+    await editor.locator('#poll-edit-question').fill('修改后的题目');
+    await optionInputs.first().fill('选项二');
+    await editor.locator('#poll-save').click();
+    await editor
+      .locator('#poll-editor-error')
       .getByText(/不能重复/)
       .waitFor();
-    assert.equal(await admin.locator('#poll-edit-options input').first().inputValue(), '选项二');
-    await admin.locator('#poll-edit-options input').first().fill('改名后仍有票');
-    await admin.locator('.poll-move-down').first().click();
-    await assertLayout(admin, 320, admin.locator('#poll-dialog'));
-    await admin.locator('#poll-save').click();
-    await admin.getByText('修改后的题目').waitFor();
+    assert.equal(await optionInputs.first().inputValue(), '选项二');
+    await optionInputs.first().fill('改名后仍有票');
+    await editor.locator('.poll-move-down').first().click();
+    await assertLayout(admin, 390, editor);
+    await editor.locator('#poll-save').click();
+    await editor.waitFor({ state: 'hidden' });
+    await adminCard.getByText('修改后的题目').waitFor();
+    await viewerCard.getByText('修改后的题目').waitFor();
+    await chosen.getByText('改名后仍有票').waitFor();
     assert.equal((await call('/api/poll', 'viewer')).json.poll.options[1].id, first.id);
-    assert.match(await viewer.locator('#poll-options').innerText(), /我的选择/);
-    await viewer.getByText('改名后仍有票').waitFor();
-    admin.once('dialog', (popup) => popup.dismiss());
-    await admin.locator('#poll-reset').click();
+    assert.match(await chosen.innerText(), /1 票（50%）/);
+    const dismissed = admin.waitForEvent('dialog');
+    await Promise.all([reset.click(), dismissed.then((popup) => popup.dismiss())]);
+    assert.match((await dismissed).message(), /确定清空所有票数和投票记录/);
     assert.equal((await call('/api/poll', 'viewer')).json.poll.totalVotes, 2);
     admin.once('dialog', (popup) => popup.accept());
-    await admin.locator('#poll-reset').click();
-    await viewer.getByText(/共 0 票/).waitFor();
+    await reset.click();
+    await viewerCard.getByText(/共 0 票/).waitFor();
+    assert.equal(await viewerCard.getByText('0 票（0%）', { exact: true }).count(), 2);
     assert.equal((await call('/api/poll', 'viewer')).json.poll.hasVoted, false);
-    await viewer.keyboard.press('Escape');
-    assert.equal(await modal.isHidden(), true);
-    await viewer.locator('#poll-open').click();
-    await viewer.locator('#poll-options input').first().waitFor();
+    await viewer.setViewportSize({ width: 390, height: 840 });
+    await assertPollLayout(viewer, 390);
+    await viewerCard.getByRole('radio').last().check();
+    await vote.click();
+    await chosen.getByText('改名后仍有票').waitFor();
+    assert.match(await chosen.innerText(), /1 票（100%）/);
+    assert.equal(await viewer.locator('dialog[open]').count(), 0);
+    const savedPoll = (await call('/api/poll', 'chief')).json.poll;
+    for (const [startOffset, endOffset, status] of [
+      [60000, 120000, '尚未开始'],
+      [-120000, -60000, '已结束'],
+    ]) {
+      const now = Date.now();
+      const changed = await call('/api/admin/poll', 'chief', {
+        question: savedPoll.question,
+        options: savedPoll.options.map(({ id, text }) => ({ id, text })),
+        startsAt: now + startOffset,
+        endsAt: now + endOffset,
+      });
+      assert.equal(changed.status, 200);
+      await adminCard.getByText(status + ' · 共 1 票', { exact: false }).waitFor();
+      assert.equal(await adminCard.getByRole('radio').count(), 0);
+      assert.equal(await adminCard.locator('#poll-vote').isHidden(), true);
+    }
+    await viewer.setViewportSize({ width: 1440, height: 840 });
 
     await admin.goto(base + '/admin#security');
     const chatCard = admin.locator('#security-pending .review-card').filter({ hasText: 'review_target' });
@@ -402,7 +493,6 @@ async function testHttpAndBrowser() {
     assert.equal(summary.pendingReviews, 2);
     assert.equal(summary.pendingBanEvasions, 1);
 
-    await viewer.keyboard.press('Escape');
     const feedText = '傻逼 ' + xss;
     const feedInput = viewer.locator('#feed-input');
     await feedInput.fill(feedText);
@@ -449,7 +539,7 @@ async function testHttpAndBrowser() {
   await users.ensureReady();
   assert.equal(users.getBanStatus('review_target').ban.reason, '更新后的封禁理由');
   console.log(
-    'PASS poll HTTP, real captcha, guest/community, desktop and narrow Chromium voting, XSS, ignore/ban/reason and restart',
+    'PASS poll HTTP, real captcha, guest access, 1440/390px poll card, XSS, ignore/ban/reason and restart',
   );
 }
 

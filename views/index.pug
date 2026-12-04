@@ -128,11 +128,24 @@ html
         //
            右栏
         div.home-col
-          section.card
+          section#poll-card.card(aria-labelledby='poll-title', hidden)
+            h2#poll-title.card-title 社区投票
+            p#poll-loading.panel-empty(role='status') 加载中…
+            p#poll-error.poll-error(role='status')
+            p#poll-empty.panel-empty(hidden) 暂无社区投票
+            div#poll-summary(hidden)
+              h3#poll-question
+              p#poll-meta(role='status')
+              form#poll-vote-form
+                fieldset#poll-options(aria-label='投票选项')
+                button#poll-vote.btn.btn-primary.btn-sm(type='submit', hidden) 提交投票
+            div#poll-admin.poll-actions(hidden)
+              button#poll-edit.btn.btn-ghost.btn-sm(type='button', aria-haspopup='dialog') 编辑
+              button#poll-reset.btn.btn-ghost.btn-sm(type='button', hidden) 重置票数
+          section#announcement-card.card(aria-labelledby='announcement-title')
             div.announcement-heading
-              h2.card-title 公告
+              h2#announcement-title.card-title 公告
               button#announcement-edit-btn.btn.btn-ghost.btn-sm(type='button', style='display: none') 编辑
-              button#poll-open.btn.btn-ghost.btn-sm(type='button', aria-haspopup='dialog', hidden) 社区投票
             div#announcement-view
               div#announcement-text.announcement-text
               div#announcement-meta.announcement-meta
@@ -158,22 +171,10 @@ html
             span.dot ·
             a(href='/community') 社区规范
             a#footer-version(target='_blank', rel='noopener', style='display: none')
-    dialog#poll-dialog(aria-labelledby='poll-dialog-title')
-      div.poll-header
-        h2#poll-dialog-title 社区投票
-        form(method='dialog')
-          button.btn.btn-ghost.btn-sm(type='submit', aria-label='关闭投票', title='关闭') ×
-      p#poll-error(role='status')
-      div#poll-summary
-        h3#poll-question
-        p#poll-meta
-        form#poll-vote-form
-          fieldset#poll-options(aria-label='投票选项')
-          button#poll-vote.btn.btn-primary.btn-sm(type='submit', hidden) 提交投票
-      div#poll-admin.poll-actions(hidden)
-        button#poll-edit.btn.btn-ghost.btn-sm(type='button') 编辑
-        button#poll-reset.btn.btn-ghost.btn-sm(type='button') 重置票数
-      form#poll-edit-form(hidden)
+    dialog#poll-editor(aria-labelledby='poll-editor-title')
+      h2#poll-editor-title.card-title 编辑社区投票
+      p#poll-editor-error.poll-error(role='status')
+      form#poll-edit-form
         label
           | 题目
           input#poll-edit-question(type='text', maxlength='200', required)
@@ -1281,6 +1282,7 @@ html
                 socket.on('connect', function () {
                   if (homeSocketHasConnected) queueRoomsRefresh();
                   homeSocketHasConnected = true;
+                  window.rokaHomePoll?.refresh();
                 });
                 var sessionReloading = false;
                 function checkHomeSession() {

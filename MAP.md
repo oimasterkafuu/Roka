@@ -605,7 +605,7 @@ Anti-Human v3 多线：`bot-template/anti-human-bot/bot/state.cjs` 镜像全局�
 
 ### 社区投票、规范与发布复核
 
-- `src/poll-store.ts`：单投票 `data/poll.json`；串行校验并写入票数和账号选择，备份恢复，惰性时间状态。`src/server.ts` 分离登录查看/投票和管理员编辑/重置，返回 `no-store` 的 DTO；`home_poll` 只通知刷新。`views/index.pug` 与 `static/home-poll.js` 提供读票、投票和编辑对话框。
+- `src/poll-store.ts`：单投票 `data/poll.json`；串行校验并写入票数和账号选择，备份恢复，惰性时间状态。`src/server.ts` 分离登录查看/投票和管理员编辑/重置，返回 `no-store` 的 DTO；`home_poll` 只通知刷新。`views/index.pug`、`static/home-poll.js` 与 `static/styles/home.css` 在公告上方呈现独立投票卡片，登录后可直接查看和投票；只有管理员可打开创建/编辑对话框或确认重置票数。
 - `views/community.pug → static/community.html` / `static/styles/community.css`：公开 `/community` 复用共享导航和静态模板缓存，登录卡与首页页脚也链接到此页。
 - `src/server/content-security.ts` 复用现有策略做 `warning_required` 预检；`src/server.ts` 在注册、动态、评论和公开聊天成功后记命中事件，注册前不消费验证码，队聊不审计。`static/main.js` 用 Socket 确认回调保留未发送文本，首页与登录模板用 HTTP 明确确认重试。
 - `src/server/security-audit.ts` 持久化 Flag 处置人、时间与结果；聊天审核证据去除网址私密部分，沿用现有聊天到期清理。`static/admin.js` 与 `views/admin.pug` 分开展示待处理队列和可分页、按处置状态筛选的日志。`src/auth-store.ts` 的 `updateCurrentBanReason` 原子更新当前理由，不写封禁历史。

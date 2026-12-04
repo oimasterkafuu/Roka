@@ -1,8 +1,8 @@
 (function () {
-  var dialog;
+  var card;
+  var editor;
   var poll = null;
   var admin = false;
-  var editing = false;
   var busy = false;
   var refreshQueued = false;
   var refreshId = 0;
@@ -29,20 +29,22 @@
 
   function render() {
     clearTimeout(boundaryTimer);
-    $('#poll-summary').prop('hidden', editing);
-    $('#poll-admin').prop('hidden', !admin || editing);
-    $('#poll-edit-form').prop('hidden', !editing);
-    $('#poll-reset').prop('disabled', busy || !poll);
-    $('#poll-edit').prop('disabled', busy);
-    if (editing) return;
+    $('#poll-loading').prop('hidden', true);
+    $('#poll-empty').prop('hidden', !!poll);
+    $('#poll-summary').prop('hidden', !poll);
+    $('#poll-admin').prop('hidden', !admin);
+    $('#poll-reset').prop('hidden', !poll).prop('disabled', busy);
+    $('#poll-edit')
+      .text(poll ? '编辑' : '创建投票')
+      .prop('disabled', busy);
+    if (!poll) return;
     var $options = $('#poll-options').empty();
-    var open = !!poll && poll.status === 'open' && !poll.hasVoted;
+    var open = poll.status === 'open' && !poll.hasVoted;
     $('#poll-vote')
       .prop('hidden', !open)
       .prop('disabled', busy || !selected);
     $options.prop('disabled', busy);
-    $('#poll-question').text(poll ? poll.question : '暂无社区投票');
-    if (!poll) return void $('#poll-meta').empty();
+    $('#poll-question').text(poll.question);
     var statuses = { scheduled: '尚未开始', open: '进行中', ended: '已结束' };
     var status = statuses[poll.status] + ' · 共 ' + poll.totalVotes + ' 票';
     if (poll.hasVoted) {
@@ -60,7 +62,9 @@
         new Date(poll.endsAt).toLocaleString(),
     );
     poll.options.forEach(function (option) {
-      var $row = $('<label class="poll-option">').appendTo($options);
+      var $row = $(open ? '<label>' : '<div>')
+        .addClass('poll-option')
+        .appendTo($options);
       if (open) {
         $('<input type="radio" name="poll-choice">')
           .val(option.id)
@@ -72,9 +76,12 @@
           .appendTo($row);
       }
       $('<span class="poll-option-text">').text(option.text).appendTo($row);
-      $('<span class="poll-count">')
-        .text(option.votes + ' 票' + (option.id === poll.selectedOptionId ? ' · 我的选择' : ''))
+      var percent = poll.totalVotes ? Math.round((option.votes / poll.totalVotes) * 100) : 0;
+      var $count = $('<span class="poll-count">')
+        .text(option.votes + ' 票（' + percent + '%）')
         .appendTo($row);
+      if (option.id === poll.selectedOptionId)
+        $('<span class="poll-chosen">').text('我的选择').appendTo($count);
     });
     if (poll.status !== 'ended') {
       var remaining = (poll.status === 'scheduled' ? poll.startsAt : poll.endsAt) - poll.serverTime;
@@ -83,19 +90,15 @@
   }
 
   async function refresh() {
-    if (!dialog || !dialog.open) return;
-    if (editing || busy) {
+    if (!card) return;
+    if (busy) {
       refreshQueued = true;
       return;
     }
     var id = ++refreshId;
     try {
       var result = await request('/api/poll');
-      if (id !== refreshId || !dialog.open) return;
-      if (editing || busy) {
-        refreshQueued = true;
-        return;
-      }
+      if (id !== refreshId) return;
       poll = result;
       if (
         !poll ||
@@ -104,9 +107,13 @@
         })
       )
         selected = null;
+      $('#poll-error').empty();
       render();
     } catch (error) {
-      if (id === refreshId && dialog.open) $('#poll-error').text(error.message);
+      if (id === refreshId) {
+        $('#poll-loading').prop('hidden', true);
+        $('#poll-error').text(error.message);
+      }
     }
   }
 
@@ -161,23 +168,29 @@
     if (busy) return;
     busy = true;
     ++refreshId;
-    dialog.setAttribute('aria-busy', 'true');
-    $('#poll-error').empty();
-    $('#poll-edit-form :input').prop('disabled', true);
+    var editing = editor?.open;
+    var surface = editing ? editor : card;
+    var $error = $(editing ? '#poll-editor-error' : '#poll-error').empty();
+    var saved = false;
+    surface.setAttribute('aria-busy', 'true');
+    if (editing) $('#poll-edit-form :input').prop('disabled', true);
     render();
     try {
       poll = await request(path, payload);
-      editing = false;
       selected = null;
+      saved = true;
     } catch (error) {
-      $('#poll-error').text(error.message);
+      $error.text(error.message);
     } finally {
       busy = false;
-      dialog.removeAttribute('aria-busy');
-      $('#poll-edit-form :input').prop('disabled', false);
-      updateEditorButtons();
+      surface.removeAttribute('aria-busy');
+      if (editing) {
+        $('#poll-edit-form :input').prop('disabled', false);
+        updateEditorButtons();
+      }
       render();
-      if (refreshQueued && !editing) {
+      if (editing && saved) editor.close();
+      if (refreshQueued) {
         refreshQueued = false;
         void refresh();
       }
@@ -185,46 +198,32 @@
   }
 
   function init(isAdmin) {
+    card = document.getElementById('poll-card');
     admin = isAdmin;
-    dialog = document.getElementById('poll-dialog');
-    $('#poll-open')
-      .prop('hidden', false)
-      .on('click', function () {
-        $('#poll-error').empty();
-        if (!busy) $('#poll-question').text('加载中…');
-        dialog.showModal();
-        void refresh();
-      });
-    $(dialog).on('close', function () {
-      clearTimeout(boundaryTimer);
-      if (!busy) {
-        editing = false;
-        selected = null;
-        render();
-        clearTimeout(boundaryTimer);
-      }
-    });
+    card.hidden = false;
     $('#poll-vote-form').on('submit', function (event) {
       event.preventDefault();
       if (selected && poll?.status === 'open' && !poll.hasVoted)
         void write('/api/poll/vote', { optionId: selected });
     });
+    void refresh();
+    if (!admin) return;
+    editor = document.getElementById('poll-editor');
+    $(editor).on('cancel', function (event) {
+      if (busy) event.preventDefault();
+    });
     $('#poll-edit').on('click', function () {
-      editing = true;
-      $('#poll-error').empty();
+      $('#poll-editor-title').text(poll ? '编辑社区投票' : '创建社区投票');
+      $('#poll-editor-error').empty();
       $('#poll-edit-question').val(poll?.question ?? '');
       $('#poll-start').val(localInput(poll?.startsAt ?? Date.now()));
       $('#poll-end').val(localInput(poll?.endsAt ?? Date.now() + 7 * 86400000));
       $('#poll-edit-options').empty();
       (poll?.options ?? [{ text: '' }, { text: '' }]).forEach(addOption);
-      render();
-      $('#poll-edit-question').trigger('focus');
+      editor.showModal();
     });
     $('#poll-cancel').on('click', function () {
-      editing = false;
-      $('#poll-error').empty();
-      render();
-      void refresh();
+      editor.close();
     });
     $('#poll-add-option').on('click', function () {
       addOption({ text: '' });

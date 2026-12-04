@@ -283,62 +283,36 @@ body.home .panel-pager .pager-info {
   color: #9aa4b2;
 }
 
-/* 公告（富文本由服务端渲染消毒，与动态同一条管线） */
-body.home .announcement-heading,
-#poll-dialog .poll-header,
-#poll-dialog .poll-actions,
-#poll-dialog .poll-option,
-#poll-dialog .poll-edit-row {
+body.home .poll-actions:not([hidden]),
+#poll-card .poll-option,
+#poll-editor .poll-edit-row {
   display: flex;
   align-items: center;
   gap: 0.45rem;
 }
-body.home .announcement-heading {
-  flex-wrap: wrap;
-  margin-bottom: 0.5rem;
-}
-body.home .announcement-heading .card-title {
-  margin: 0 auto 0 0;
-}
-#poll-dialog {
-  width: min(32rem, calc(100% - 1.5rem));
-  max-height: calc(100dvh - 1.5rem);
-  box-sizing: border-box;
-  padding: 1rem;
-  border: 1px solid #d5dce6;
-  border-radius: 8px;
-  color: #253042;
-  overflow: auto;
+#poll-card {
   overflow-wrap: anywhere;
 }
-#poll-dialog::backdrop {
-  background: rgba(37, 48, 66, 0.36);
+#poll-card .panel-empty {
+  margin: 0;
+  padding: 0;
+  text-align: start;
+  color: #526278;
 }
-#poll-dialog [hidden],
-#poll-open[hidden] {
-  display: none !important;
-}
-#poll-dialog .poll-header {
-  justify-content: space-between;
-}
-#poll-dialog h2,
-#poll-dialog h3 {
-  margin: 0.25rem 0;
-}
-#poll-dialog h2 {
-  font-size: 1.15rem;
-}
-#poll-dialog h3 {
+#poll-question {
+  margin: 0;
   font-size: 1rem;
 }
 #poll-meta {
+  margin: 0.35rem 0;
+  font-size: 0.85rem;
   white-space: pre-line;
   color: #526278;
 }
-#poll-error {
+body.home .poll-error {
   color: #a4262c;
 }
-#poll-error:empty {
+body.home .poll-error:empty {
   display: none;
 }
 #poll-options {
@@ -347,43 +321,87 @@ body.home .announcement-heading .card-title {
   margin: 0;
   padding: 0;
 }
-#poll-dialog .poll-option {
+#poll-card .poll-option {
   padding: 0.5rem 0;
-  border-bottom: 1px solid #e3e8f0;
+  border-bottom: 1px solid var(--color-border);
 }
-#poll-dialog .poll-option-text {
+#poll-options input[type='radio'] {
+  flex-shrink: 0;
+  margin: 0;
+  accent-color: var(--color-primary);
+}
+#poll-options input[type='radio']:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+#poll-card .poll-option-text {
   flex: 1;
   min-width: 0;
 }
-#poll-dialog .poll-count {
-  flex: 0 0 auto;
+#poll-card .poll-count {
+  text-align: end;
+  white-space: nowrap;
   font-size: 0.85rem;
 }
-#poll-dialog .poll-actions {
-  justify-content: flex-end;
+#poll-card .poll-chosen {
+  display: block;
+  color: var(--color-primary);
+}
+body.home .poll-actions {
   flex-wrap: wrap;
   margin-top: 0.65rem;
 }
-#poll-dialog .poll-edit-row {
+body.home #poll-vote {
+  margin-top: 0.65rem;
+}
+#poll-editor {
+  width: min(32rem, calc(100% - 1.5rem));
+  max-height: calc(100dvh - 1.5rem);
+  box-sizing: border-box;
+  padding: 1rem;
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+#poll-editor::backdrop {
+  background: rgba(37, 48, 66, 0.36);
+}
+#poll-editor .poll-actions {
+  justify-content: flex-end;
+}
+#poll-editor .poll-edit-row {
   margin: 0.4rem 0;
 }
-#poll-dialog input:not([type='radio']) {
+#poll-editor input {
   width: 100%;
   min-width: 0;
-  box-sizing: border-box;
 }
-#poll-dialog .poll-edit-row input {
+#poll-editor .poll-edit-row input {
   flex: 1;
 }
-#poll-dialog .poll-dates {
+#poll-editor .poll-dates {
   display: flex;
   flex-wrap: wrap;
   gap: 0.55rem;
   margin-top: 0.7rem;
 }
-#poll-dialog .poll-dates label {
+#poll-editor .poll-dates label {
   flex: 1 1 12rem;
   min-width: 0;
+}
+
+/* 公告（富文本由服务端渲染消毒，与动态同一条管线） */
+body.home .announcement-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+body.home .announcement-heading .card-title {
+  margin: 0 auto 0 0;
 }
 body.home .announcement-text {
   font-size: 14px;
