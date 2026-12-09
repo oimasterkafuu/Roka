@@ -63,6 +63,16 @@ const DEFAULT_MAX_BOARD = 800;
 // both sides of a mirror, and the measured gains come from the attrition that
 // follows.
 const DEFAULT_START_TURN = 60;
+// Crown ceiling in a fog single-line room (ENDGAME.md). See the `homes` knob
+// below: the stock ceiling is derived from mobile army and lands on 3-4 crowns
+// for a whole game, which loses the crown-income race against a rival that
+// sprawls. Eight is the measured value (anti fog 37 -> 57 wins).
+const DEFAULT_HOMES = 8;
+// Earliest turn for the fog crown economy (ENDGAME.md). 0 is the measured
+// default: the crown pays back after 100 ticks, so the mid-game is where the
+// rival's sprawl runs away. Delaying to 200 protects the fast relay mirror duel
+// (relay fog 37.5% -> 51.6%) at the cost of the anti cell (89.1% -> 57.8%).
+const DEFAULT_ECON_TURN = 0;
 // Reserve per remaining step toward the objective. A fogged cell can hide any
 // number of units; eight is the measured compromise between walking into an
 // ambush and never moving at all (see BOT3_FOG.md).
@@ -183,7 +193,16 @@ function fogConfig(overrides = {}, env = process.env) {
     // there (the measured matrix in BOT3_FOG.md shows a -1 flip).
     maze: overrides.maze ?? flag(env.BOT3_FOG_MAZE, false),
     expand: overrides.expand ?? flag(env.BOT3_FOG_EXPAND, false),
-    invest: overrides.invest ?? flag(env.BOT3_FOG_INVEST, false),
+    // Fog crown economy (ENDGAME.md). A fog single-line room has no `single`
+    // front planner, so the crown ceiling falls back to one crown per ~185
+    // mobile army: three or four crowns for the whole game. A rival that turns
+    // its 40 land into twenty crowns then out-earns us by an order of magnitude
+    // and the long game is lost even with twice its army and three times its
+    // land (traced `anti/baseline-4/seat 1`: 4 crowns / 542 army against 21
+    // crowns that end on 5688 army). Raising the ceiling and letting a 100-army
+    // rear stack buy a crown is measured at +20 wins on the anti fog cell and
+    // +6 on apex fog, with the relay mirror unchanged.
+    invest: overrides.invest ?? flag(env.BOT3_FOG_INVEST, true),
     guard: overrides.guard ?? flag(env.BOT3_FOG_GUARD, false),
     // Scout: steer the column at the belief region while no crown is known.
     scout: overrides.scout ?? flag(env.BOT3_FOG_SCOUT, false),
@@ -207,7 +226,9 @@ function fogConfig(overrides = {}, env = process.env) {
     // Raise the crown ceiling in fog. A crown is +1 army per tick and one more
     // body between a raider and elimination; the stock planner caps the count
     // by mobile army instead of by what the map can support.
-    homes: overrides.homes ?? number(env.BOT3_FOG_HOMES, 0, 0, 32),
+    homes: overrides.homes ?? number(env.BOT3_FOG_HOMES, DEFAULT_HOMES, 0, 32),
+    // Only spend the army on crowns once the game is clearly a long grind.
+    econTurn: overrides.econTurn ?? number(env.BOT3_FOG_ECON_TURN, DEFAULT_ECON_TURN, 0, 100000),
     // Cap a column advance that does not take land while the border still has
     // neutral cells to paint (see `fogPaintCap`).
     paint: overrides.paint ?? number(env.BOT3_FOG_PAINT, paint3 ? DEFAULT_PAINT3 : DEFAULT_PAINT, 0, 10000),
@@ -432,6 +453,7 @@ module.exports = {
   INVEST_SCORE,
   DEFAULT_MAX_BOARD,
   DEFAULT_START_TURN,
+  DEFAULT_HOMES,
   DEFAULT_GUESS,
   DEFAULT_FLOOR,
   DEFAULT_AIM_LEAD,

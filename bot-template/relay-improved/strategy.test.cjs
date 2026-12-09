@@ -446,7 +446,8 @@ test('open the closing phase only on a dominated, crown-sprawling serial room', 
     maxBoard: 800,
     startTurn: 60,
     minCrowns: 6,
-    armyFloor: 1.35,
+    armyFloor: 2,
+    crownLead: 0,
     pushTurn: 0,
     pushScale: 0.75,
   });
@@ -460,9 +461,10 @@ test('open the closing phase only on a dominated, crown-sprawling serial room', 
     turn: 140,
     multi: false,
     size: 221,
-    army: 800,
+    army: 1100,
     enemyArmy: 500,
     enemyCrowns: 7,
+    ourCrowns: 4,
     danger: 0,
   };
   assert.equal(closingUpdate(board, room).active, true);
@@ -471,6 +473,13 @@ test('open the closing phase only on a dominated, crown-sprawling serial room', 
   assert.equal(closingUpdate({ closing: freshClosing() }, { ...room, multi: true }).active, false);
   assert.equal(closingUpdate({ closing: freshClosing() }, { ...room, size: 900 }).active, false);
   assert.equal(closingUpdate({ closing: freshClosing() }, { ...room, army: 600 }).active, false);
+  // ENDGAME.md: a 1.8x lead is not the dead-even attrition the funnel is for --
+  // sending it would stop the crown building that is out-compounding the rival.
+  assert.equal(closingUpdate({ closing: freshClosing() }, { ...room, army: 900 }).active, false);
+  // Optional economy stand-down: a crown lead still stands the funnel down.
+  const leadCfg = closingConfig({}, { BOT3_CLOSING_LEAD: '2' });
+  assert.equal(closingUpdate({ closing: freshClosing() }, { ...room, ourCrowns: 12 }, leadCfg).active, false);
+  assert.equal(closingUpdate({ closing: freshClosing() }, { ...room, ourCrowns: 5 }, leadCfg).active, true);
   assert.equal(closingUpdate({ closing: freshClosing() }, { ...room, enemyCrowns: 3 }).active, false);
   assert.equal(closingUpdate({ closing: freshClosing() }, { ...room, turn: 40 }).active, false);
   // A threat pauses the plan instead of latching it away for the rest of the
@@ -700,7 +709,9 @@ test('default the fog belief, spread, crown and raid experiments off', () => {
   assert.equal(d.raid, false);
   assert.equal(d.belief, false);
   assert.equal(d.spread, 0);
-  assert.equal(d.homes, 0);
+  // ENDGAME.md: the crown ceiling and the 100-army rear crown are on by default.
+  assert.equal(d.homes, 8);
+  assert.equal(d.invest, true);
   assert.equal(d.maze, false);
   assert.equal(d.aimLead, DEFAULT_AIM_LEAD);
   assert.equal(d.aimLeadSwamp, DEFAULT_SWAMP_LEAD);
