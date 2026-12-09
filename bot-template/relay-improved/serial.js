@@ -57,19 +57,27 @@ function integer(value, fallback, min, max) {
   return Math.min(max, Math.max(min, Math.round(parsed)));
 }
 
-// Measured defaults (see SERIAL.md): acceptance 49/64 (76.6%), hold-out 52/64
-// (81.3%) against the original relay-bot. `fill` is the shape rule and `cut`
-// the explicit sever; the two are complementary (49/64 with both, 42/64 with
-// `fill` alone, 36/64 with `cut` alone).
+// Measured defaults (see SERIAL.md): the 384-game matrix is 276+/384 against
+// relay/anti/apex. The two knobs that moved the matrix are `fill` (0: the
+// thickness weight costs burst tempo) and the cut floor, which is exact in a
+// clear room and conservative in fog (`cutMin` / `cutMinFog`).
 const DEFAULTS = {
   enabled: true,
+  // Room gates. `fog` is the room the layer was measured in; `clear` extends the
+  // same rules to a fully visible single-line room, where the cut anchor is the
+  // rival's real building set (see `enemyAnchors`).
+  fog: true,
+  clear: true,
   maxBoard: 800,
   // Burst paint priority.
   rush: 9000,
   rushFrom: 2,
   rushUntil: 50,
   open: 0,
-  fill: 40,
+  // Thickening weight. Measured at 0: the exact clear-room cut already prices
+  // the pocket geometry, and the extra thickness weight only costs burst tempo
+  // (see SERIAL.md for the ablation).
+  fill: 0,
   // Build discipline.
   build: 100,
   buildFront: 2,
@@ -80,7 +88,13 @@ const DEFAULTS = {
   anchorMin: 40,
   // Explicit cut: a capture that severs a rival pocket from its own anchors.
   cut: 2000,
-  cutMin: 12,
+  // Minimum army the capture has to sever. A clear room prices the severance
+  // exactly, so any real pocket is worth the tick. In fog the picture can
+  // overstate a pocket (an unseen supply route is treated as cut), and the
+  // measured traces there spend ~45 ticks per game on 12-35 army pockets that
+  // cost more than they deny, so the fogged threshold is the larger one.
+  cutMin: 8,
+  cutMinFog: 50,
   // Only cut on a tick the planner would otherwise spend merging or painting.
   // An attack already in the batch is a real blow; the cut is a tempo move.
   cutIdle: false,
@@ -98,6 +112,8 @@ function config(overrides = {}, env = process.env) {
   };
   return {
     enabled: pickFlag('enabled', DEFAULTS.enabled),
+    fog: pickFlag('fog', DEFAULTS.fog),
+    clear: pickFlag('clear', DEFAULTS.clear),
     maxBoard: pick('maxBoard', DEFAULTS.maxBoard, 1, 100000),
     rush: pick('rush', DEFAULTS.rush, 0, 1e6),
     rushFrom: pick('rushFrom', DEFAULTS.rushFrom, 0, 1000),
@@ -111,16 +127,21 @@ function config(overrides = {}, env = process.env) {
     anchorMin: pick('anchorMin', DEFAULTS.anchorMin, 0, 10000),
     cut: pick('cut', DEFAULTS.cut, 0, 1e6),
     cutMin: pick('cutMin', DEFAULTS.cutMin, 0, 10000),
+    cutMinFog: pick('cutMinFog', DEFAULTS.cutMinFog, 0, 10000),
     cutIdle: pickFlag('cutIdle', DEFAULTS.cutIdle),
     trace: pickFlag('trace', DEFAULTS.trace),
   };
 }
 
-// Enemy cells still receiving supply from the rival empire. Fog hides the route
-// home, so an enemy cell is anchored when it touches a cell that `b.memory`
-// remembers as rival territory: that is the best available picture of their
-// interior. A pocket with no such contact is enclosed by us, so capturing its
-// last link really does sever it.
+// Enemy cells still receiving supply from the rival empire. A clear room needs
+// no heuristic: every rival building is visible and `applyConnectivity` roots
+// only at buildings (`src/game-engine.ts`), so this set is exactly the engine's
+// root set and `cutValue` is exact there.
+//
+// Fog hides the route home, so an enemy cell is anchored when it touches a cell
+// that `b.memory` remembers as rival territory: that is the best available
+// picture of their interior. A pocket with no such contact is enclosed by us, so
+// capturing its last link really does sever it.
 function enemyAnchors(b, tile, mine) {
   const anchors = [];
   for (let i = 0; i < b.size; i++) {
@@ -374,6 +395,7 @@ function applySerial(cfg, ctx, candidates) {
   // capture (`BOT3_SERIAL_CUT=0` disables it). With `cutIdle` the cut only fills
   // a tick the planner would have spent merging or painting.
   const topAttack = !top.build && ownerOf(tile[top.to]) !== 0 && ownerOf(tile[top.to]) !== mine;
+  const cutFloor = ctx.fog ? cfg.cutMinFog : cfg.cutMin;
   if (cfg.cut > 0 && !(cfg.cutIdle && topAttack)) {
     let best = null;
     for (let i = 0; i < b.size; i++) {
@@ -386,7 +408,7 @@ function applySerial(cfg, ctx, candidates) {
         const push = pushOf(b, units, tile, mine, i, to);
         if (push <= units[to]) continue;
         const cut = cutValue(b, tile, units, mine, to);
-        if (cut.severedArmy < cfg.cutMin) continue;
+        if (cut.severedArmy < cutFloor) continue;
         const score = cfg.cut + cut.severedArmy * 4 - units[to];
         if (!best || score > best.score)
           best = { score, from: i, to, mode: 0, build: null, send: push, severed: cut.severedArmy };

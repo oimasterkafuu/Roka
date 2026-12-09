@@ -175,3 +175,82 @@ test('serial: cutValue counts the army a single capture severs', () => {
   assert.equal(cut.severed, 3);
   assert.equal(cut.severedArmy, 60);
 });
+
+test('serial: a clear board prices the severance exactly, without the fog heuristic', () => {
+  const me = 1;
+  const cols = 7;
+  const rows = 3;
+  const rival = 2;
+  // A rival corridor hanging off its only building. `applyConnectivity` roots
+  // at buildings, so what a capture severs is exactly the part of the corridor
+  // that loses every path back to the building.
+  const b = board(rows, cols, me, [[id(rows, cols, 1, 0), rival + 50, 5]]);
+  for (let c = 1; c < cols; c++) b.grid_type[id(rows, cols, 1, c)] = rival;
+  const units = Float64Array.from(b.army_cnt);
+  units[id(rows, cols, 1, 1)] = 2;
+  units[id(rows, cols, 1, 2)] = 3;
+  units[id(rows, cols, 1, 3)] = 4;
+  units[id(rows, cols, 1, 4)] = 5;
+  units[id(rows, cols, 1, 5)] = 6;
+  units[id(rows, cols, 1, 6)] = 7;
+  assert.deepEqual(cutValue(b, b.grid_type, units, me, id(rows, cols, 1, 3)), {
+    severedArmy: 18,
+    severed: 3,
+  });
+  assert.deepEqual(cutValue(b, b.grid_type, units, me, id(rows, cols, 1, 5)), {
+    severedArmy: 7,
+    severed: 1,
+  });
+  // A second rival building at the far end re-roots the corridor: the same
+  // capture now severs nothing.
+  b.grid_type[id(rows, cols, 1, 6)] = rival + 50;
+  assert.deepEqual(cutValue(b, b.grid_type, units, me, id(rows, cols, 1, 3)), {
+    severedArmy: 0,
+    severed: 0,
+  });
+});
+
+test('serial: the cut floor is the clear one in a clear room and the larger one in fog', () => {
+  const me = 1;
+  const cols = 7;
+  const rows = 3;
+  const rival = 2;
+  const b = board(rows, cols, me, [[id(rows, cols, 1, 0), rival + 50, 5]]);
+  for (let c = 1; c < cols; c++) b.grid_type[id(rows, cols, 1, c)] = rival;
+  b.grid_type[id(rows, cols, 2, 3)] = me;
+  const units = Float64Array.from(b.army_cnt);
+  units[id(rows, cols, 1, 3)] = 5;
+  units[id(rows, cols, 1, 4)] = 6;
+  units[id(rows, cols, 1, 5)] = 6;
+  units[id(rows, cols, 1, 6)] = 8;
+  units[id(rows, cols, 2, 3)] = 30;
+  const paint = () => ({
+    score: 1,
+    from: id(rows, cols, 2, 2),
+    to: id(rows, cols, 2, 3),
+    mode: 2,
+    build: null,
+  });
+  const cfg = config({}, {});
+
+  // 20 army severed: above the clear floor (8), below the fogged one (50).
+  const clear = [paint()];
+  const clearReport = applySerial(cfg, { ...ctxOf(b, me, units, 10), fog: false }, clear);
+  assert.equal(clearReport.cut, 1);
+  assert.equal(clearReport.cutArmy, 20);
+  assert.equal(clear.length, 2, 'the clear room bids the cut');
+
+  const fogged = [paint()];
+  const fogReport = applySerial(cfg, { ...ctxOf(b, me, units, 10), fog: true }, fogged);
+  assert.equal(fogReport.cut, 0);
+  assert.equal(fogged.length, 1, 'a 20-army pocket is below the fogged floor');
+});
+
+test('serial: the knob defaults match the measured matrix', () => {
+  const cfg = config({}, {});
+  assert.equal(cfg.fill, 0, 'thickness weight measured negative outside the mirror cell');
+  assert.equal(cfg.cutMin, 8, 'clear-room floor is the exact severance');
+  assert.equal(cfg.cutMinFog, 50, 'fogged pockets are over-stated by the visible picture');
+  assert.equal(cfg.fog, true);
+  assert.equal(cfg.clear, true);
+});

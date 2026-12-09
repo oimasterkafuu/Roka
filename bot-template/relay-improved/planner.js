@@ -1547,8 +1547,18 @@ function chooseOrders(b, turn, leaderboard, multi) {
   // halving half the empire. The layer only re-scores candidates the planner
   // built; it never invents an order the planner would consider illegal.
   const serialCfg = serialConfig();
-  const serialOn = serialCfg.enabled && !multi && fogRoom && size <= serialCfg.maxBoard && !maze;
-  if (serialOn) applySerial(serialCfg, { b, turn, tile, units, mine: me, homes }, candidates);
+  const serialOn =
+    serialCfg.enabled &&
+    !multi &&
+    size <= serialCfg.maxBoard &&
+    !maze &&
+    (fogRoom ? serialCfg.fog : serialCfg.clear);
+  if (serialOn)
+    applySerial(
+      serialCfg,
+      { b, turn, tile, units, mine: me, homes, fog: fogRoom },
+      candidates,
+    );
   candidates.sort((a, c) => c.score - a.score);
   // Two-tick exact search (see ./m2ply). `msim` replays tick + 1 for a bounded
   // set of order shapes the planner cannot supply itself (lateral frontier
