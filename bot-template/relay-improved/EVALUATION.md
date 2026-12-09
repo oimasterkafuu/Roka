@@ -120,3 +120,21 @@ pnpm run eval:relay-improved:compare data/scratch/relay-improved-results.jsonl
 ### 调参时的一个陷阱
 
 评测在同一个 Node 进程里挂两个座位，`BOT3_*` 环境变量对**双方**同时生效（对手 `relay-bot` 读同名开关）。因此「只改我方」的 A/B 必须改本模板的默认值（或走本模板独有的开关，如 `BOT3_SERIAL_*`、`BOT3_FOG_ECON_*`），用通用 `BOT3_*` 环境变量扫参会把对照席位一起改掉，结论只对「双方同改」成立。
+
+## 第二阶段验收（round 2）
+
+同一矩阵，目标从「过线」变成「把 1000 Tick 超时局变成胜局」。round 1 的 33 个超时里 22 个在迷雾格，逐 Tick 追踪显示它们不是收入竞速，而是**第 200 Tick 之后整个帝国再也不占领、不出手**（迷雾单线没有前线规划器，走自家格子的 `march` 项 230–250 永远压过敌格的通用评分 60–150）。新增的迷雾出手层（`./fog` `strikeScore`，`BOT3_FOG_STRIKE` 默认 **1600**、`_TURN` 默认 200）把「可见且推得下的敌格」抬到 1600 档。机制、扫描、负结果见 [ENDGAME.md](ENDGAME.md)「第 2 轮」。
+
+| 对手 | 视野 | 局数 | 胜 | 负 | 超时 | 胜率 | round 1 | 差 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| relay | 关 | 64 | 42 | 19 | 3 | 65.6% | 42/19/3 | — |
+| relay | 开 | 64 | 48 | 15 | 1 | 75.0% | 45/19/0 | +3 胜 |
+| anti | 关 | 64 | 43 | 13 | 8 | 67.2% | 43/13/8 | — |
+| anti | 开 | 64 | 48 | 4 | 12 | 75.0% | 43/8/13 | +5 胜 |
+| apex | 关 | 64 | 55 | 9 | 0 | 85.9% | 55/9/0 | — |
+| apex | 开 | 64 | 60 | 0 | 4 | 93.8% | 54/1/9 | +6 胜 |
+| 合计 | | 384 | 296 | 60 | 28 | 77.1% | 282/69/33 | +14 胜 |
+
+四格（relay/关 42、relay/开 48、anti/关 43、anti/开 48）全部 ≥39（≥60.9%），apex 两格 55 ≥ 54、60 ≥ 53 未退化；超时 33 → 28、负局 69 → 60。留出集（种子 33–64，`round2-timeout-holdout-results.jsonl`）278/66/40（round 1：270/76/38）：`anti/开` 37 → **46** 胜、`apex/开` 53 → 56 胜，`relay/开` 44 → 40 胜（本层在镜像房的已知代价，验收集 +3 / 留出集 −4）。
+
+原始数据：[round2-timeout-results.jsonl](round2-timeout-results.jsonl)（验收集）与 [round2-timeout-holdout-results.jsonl](round2-timeout-holdout-results.jsonl)（留出集），各配同名 `-summary.json`。
