@@ -1911,6 +1911,24 @@ test('arm the land-first layer only on a structurally swamp-heavy clear serial r
   assert.equal(landContext(b, room, crowns).develop, true);
   assert.equal(landContext(b, { ...room, single: false }, crowns).site, 0);
   assert.equal(landContext(b, room, landConfig({}, { BOT3_LANDFIRST: '0' })).site, 0);
+  // Round 3 (ECON.md): the post-burst land race and the rear army bank are wired
+  // on every clear serial board (not just a swamp-heavy one) and inert at 0.
+  assert.equal(landConfig({}, {}).race, 0);
+  assert.equal(landConfig({}, {}).bank, 0);
+  assert.equal(landConfig({}, {}).raceFrom, 51);
+  const race = landConfig({}, { BOT3_LAND_RACE: '200' });
+  // Only after the burst, only with the front planner open, only while trailing.
+  assert.equal(landContext(open, room, race).capture, 200);
+  assert.equal(landContext(open, { ...room, land: 20 }, race).capture, 0);
+  assert.equal(landContext(open, { ...room, turn: 50 }, race).capture, 0);
+  assert.equal(landContext(open, { ...room, single: false }, race).capture, 0);
+  assert.equal(landContext(open, { ...room, clearSerial: false }, race).capture, 0);
+  // A swamp-heavy board keeps taking the larger of the two boosts.
+  assert.equal(landContext(b, room, landConfig({}, { BOT3_LAND_RACE: '200', BOT3_LAND_CAPTURE: '130' })).capture, 200);
+  const bank = landConfig({}, { BOT3_LAND_BANK: '700' });
+  assert.equal(landContext(open, room, bank).bank, 700);
+  assert.equal(landContext(open, { ...room, single: false }, bank).bank, 0);
+  assert.equal(landContext(open, { ...room, clearSerial: false }, bank).bank, 0);
 });
 
 // Round 13: the punish recapture is gated on the structural swamp share, so a

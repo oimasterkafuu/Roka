@@ -207,3 +207,7 @@ round 2 的雾中出手把后半局从「不出手」变成「在整条边界上
 原始数据：[round3-results.jsonl](round3-results.jsonl) / [round3-summary.json](round3-summary.json)（合并后验收集）与 [round3-holdout-results.jsonl](round3-holdout-results.jsonl) / [round3-holdout-summary.json](round3-holdout-summary.json)（合并后留出集）；两个方向的独立数据分别是 `round3-clear-*`（明牌）与 `round3-fog-*`（迷雾）。诊断与负结果见 [CLEAR.md](CLEAR.md)、[ENDGAME.md](ENDGAME.md)「第 3 轮」、[ECON.md](ECON.md)。
 
 回退：`BOT3_ADVANCE=0 BOT3_FOG_STRIKE_LEAD=0` 逐局回到 round 2（44/48/43/48/55/60）。
+
+### 中局曲线：12 组扫描全部回退（`ECON.md`）
+
+在 round 2 的树上另测了「中局主城 / 增兵曲线」方向（每组 192 局明牌）：涂地换算力、后方 100 兵换主城、建造门槛双向、前线纪律形状、镜像松绑再调、截断全推兜底 / 出价、口袋锚点建城、加厚权重——没有任何一组能在 `relay/关` 与 `anti/关` 上同时抬高一胜，全部回退。两条关键读数：（1）主城上限 `limit` 在明牌房间从不绑定（`productiveTarget` 是对手主城数的函数，实测 9–27，我方整局只建 5–10 座）；（2）胜负局的中局物资几乎重合（`relay/关` t100 主城 4.75 对 4.41、兵力 497 对 498），所以中局主城数不是可加的一档，收益在收尾与出手层。数据 `round3-econ-results.jsonl` / `round3-econ-summary.json`，详细负结果表见 [ECON.md](ECON.md)。
