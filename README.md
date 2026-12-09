@@ -201,10 +201,11 @@ pnpm run test:mega-random
 
 ### Apex 与 Relay 策略 Bot
 
-管理员可在「策略 Bot」选择 `apex-bot` 或 `relay-bot`，按房间需要允许迷雾和多线。升级后，旧的托管配置会自动恢复到对应的现行模板，已保存的房间和权限保持不变。
+管理员可在「策略 Bot」选择 `apex-bot`、`relay-bot` 或 `relay-improved`，按房间需要允许迷雾和多线。升级后，旧的托管配置会自动恢复到对应的现行模板，已保存的房间和权限保持不变。
 
 - [Apex](bot-template/apex-bot/README.md)：基于原 Bot 2.0 的战役策略，结合战术斩杀、经济竞赛和大图突击，保留 Apex 的多线队列支持。运行 `BOT_ROOM=房间号 BOT_TOKEN=令牌 pnpm run bot:apex`；回归 `pnpm run test:apex`；真实引擎评测 `pnpm run eval:apex --help`。
 - [Relay](bot-template/relay-bot/README.md)：基于原 Bot 3.0 的小图策略，加入迷宫走廊、迷雾侦察和多线搜索，保留裁剪棋盘的开局搜索与增援定价。运行 `BOT_ROOM=房间号 BOT_TOKEN=令牌 pnpm run bot:relay`；回归 `pnpm run test:relay`；构建后通过 `pnpm run eval:relay` 跑真实引擎换边矩阵。`BOT_ONCE=1` 让 Relay 等整局结算后退出，即使中途被淘汰也会等到结算。
+- [Relay-Improved](bot-template/relay-improved/README.md)：从 `main` 的 Relay 复制出的独立模板，用于随机地图、标准地图大小、单线模式的 1v1 攻坚；固定 384 局基线（relay/anti/apex × 迷雾开/关 × 32 种子换边，每局上限 1000 Tick）与逐格胜负超时见 [EVALUATION.md](bot-template/relay-improved/EVALUATION.md)。运行 `BOT_ROOM=房间号 BOT_TOKEN=令牌 pnpm run bot:relay-improved`；回归 `pnpm run test:relay-improved`；构建后通过 `pnpm run eval:relay-improved` 跑基线矩阵，`pnpm run eval:relay-improved:compare <候选.jsonl>` 与基线配对比较。
 
 两者均默认连接 `http://127.0.0.1:23333`，可用 `BOT_SERVER` 覆盖。Relay 的[原始 2048 局数据和复现条件](bot-template/relay-bot/BASELINE.md)是历史基线，并非整合后重新测得的成绩。
 

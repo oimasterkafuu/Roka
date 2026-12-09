@@ -83,7 +83,7 @@ src/game-engine.ts ── 对局核心（Tick 循环、战斗、连通、投降�
 │   ├── vendor/katex/       # 本地化 KaTeX（公式渲染）
 │   └── *.png / *.mp3 / 字体 # 地块贴图、音效、Quicksand/HYMaQiDuo 字体
 ├── scripts/                # 维护脚本（数据迁移、bot 冒烟测试、对局观测分析）
-├── bot-template/           # random-patch-bot（CLI 协议参考）、simple-strategy-bot、anti-human-bot、apex-bot、relay-bot（其余可服务端托管）
+├── bot-template/           # random-patch-bot（CLI 协议参考）、simple-strategy-bot、anti-human-bot、apex-bot、relay-bot、relay-improved（均可服务端托管）
 ├── data/                   # 运行时数据（gitignored）：users.bin / feeds.bin /
 │                           #   announcement.json / server-bots.json / github-stargazers.json / replays/*.rpl(+缓存)
 ├── dist/                   # tsc 构建产物（勿手改）
@@ -478,6 +478,7 @@ _一句话：Notification 权限引导 + 后台去重弹通知。_
 - **scripts/analyze-game.mjs** — 对局病理分析：基于 observe 目录帧 + 回放 ops 流，汇总逐 turn 双方 land/army、bot 大兵堆位置与距敌距离、进攻时间线。
 - **scripts/show-board.mjs** — 复盘打印：输出 observe 目录指定 turn 的 ASCII 棋盘与每格兵力。
 - **bot-template/relay-bot/** — 小图策略模板：`index.js` 支持 `BOT_ONCE=1`；`strategy.js` 提供托管入口；`opening.js` 裁剪棋盘并缓存至 Tick 24 的开局；`planner.js` 组合迷宫、迷雾、单线收尾和多线搜索。`baseline/` 为冻结原版 Relay，也是影子与队列预测的模型；`training/` 运行真实引擎、分片验收、配对比较和调参；`baseline-results.jsonl` 与 `baseline-summary.json` 是 PR 原始记录。`pnpm run test:relay` 运行 `relay.test.cjs` 与 `strategy.test.cjs`。
+- **bot-template/relay-improved/** — 从 `relay-bot` 复制出的独立模板，专注随机地图 + 标准大小 + 单线的 1v1 提升：策略模块与托管入口同 relay-bot，`training/evaluate.cjs` 的 `relay` 对手改为当前工作树的 `bot-template/relay-bot/strategy.js`（非 `baseline/` 历史快照），`training/evaluate-matrix.cjs` 默认值即 384 局基线（32 种子换边 × relay/anti/apex × 迷雾开/关，1000 Tick 上限），`matrix.cjs` 以内容哈希记录自身与 relay 对手源码（相同代码哈希相同）。基线数据 `baseline-results.jsonl` / `baseline-summary.json`，说明见 `EVALUATION.md`；未写入基线后再改策略的旧数字以 `EVALUATION.md` 为准。`pnpm run test:relay-improved` / `eval:relay-improved` / `eval:relay-improved:compare`。
 - **bot-template/random-patch-bot/** — socket 协议最小参考实现（独立 pnpm 包，仅依赖 socket.io-client）：进房、自动准备、周期发送 `room_heartbeat`、维护 diff 地图、每回合随机走子；协议细节另见 `static/develop-bot.html`。
 - **bot-template/apex-bot/** — 战役策略模板：`bot/` 包含图搜索、连通和规则预演、斩杀、最后一段重落座、皇冠经济及迷宫钩子；`bot/multiline.cjs` 和 `strategy.js` 保留并行指令与按序号确认队列。`test/` 纳入 `pnpm test`；`training/` 提供真实引擎评测与配对 bootstrap，历史对手由 `historical.cjs` 从固定 Git 提交加载。
 

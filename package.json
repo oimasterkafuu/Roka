@@ -1,6 +1,6 @@
 {
   "name": "roka",
-  "version": "3.17.2",
+  "version": "3.18.0",
   "description": "Roka - 实时方格领土战争",
   "main": "dist/server.js",
   "scripts": {
@@ -19,6 +19,11 @@
     "eval:relay:merge": "node bot-template/relay-bot/training/summarize.cjs",
     "eval:relay:compare": "node bot-template/relay-bot/training/compare.cjs",
     "test:relay": "node --test bot-template/relay-bot/*.test.cjs",
+    "bot:relay-improved": "node bot-template/relay-improved/index.js",
+    "eval:relay-improved": "node bot-template/relay-improved/training/evaluate-matrix.cjs",
+    "eval:relay-improved:merge": "node bot-template/relay-improved/training/summarize.cjs",
+    "eval:relay-improved:compare": "node bot-template/relay-improved/training/compare.cjs",
+    "test:relay-improved": "node --test bot-template/relay-improved/*.test.cjs",
     "test:server-bot": "node scripts/test-server-bot.mjs",
     "test:server-bot-config": "node scripts/test-server-bot-config.mjs",
     "test:lobby-guards": "node scripts/test-lobby-guards.mjs",
