@@ -10,6 +10,7 @@ const {
 const { openingOrder, END_TICK } = require('./opening');
 const { isMazeBoard, laneBlocked, recordLane, LANE, SINGLE_FROM } = require('./maze');
 const { closingUpdate, closingConfig } = require('./closing');
+const { advanceConfig } = require('./advance');
 const {
   fogConfig,
   fogUpdate,
@@ -830,6 +831,7 @@ function chooseOrders(b, turn, leaderboard, multi) {
   // Land-first rooms hand the frame back to the land race: the funnel crosses
   // swamp instead of converting it, so the layer is asked for its verdict but
   // stays out of the frame (the state stays readable for diagnostics).
+  const advance = advanceConfig();
   const closing = single
     ? closingUpdate(
         b,
@@ -1096,6 +1098,7 @@ function chooseOrders(b, turn, leaderboard, multi) {
       invest,
       backup,
       closing: closeIn,
+      advance,
       push: closing.push ?? 1,
       lead: closingLead,
       leadDist: closingLeadDist,
@@ -1622,6 +1625,37 @@ function chooseOrders(b, turn, leaderboard, multi) {
       candidates,
     );
   candidates.sort((a, c) => c.score - a.score);
+  // Candidate dump for endgame diagnosis (see CLEAR.md): `BOT3_TRACE_CAND=<tick>`
+  // (any non-numeric value = every tick) prints the phase state and the
+  // candidate band per category, which is how the "own merges outrank every
+  // capture" deadlock was found. Off unless the variable is set.
+  if (process.env.BOT3_TRACE_CAND) {
+    const at = Number(process.env.BOT3_TRACE_CAND);
+    if (!Number.isFinite(at) || turn === at) {
+      const label = (op) => {
+        if (op.build) return `build:${op.build}`;
+        const own = front?.teams[op.to] === front?.myTeam;
+        const hostile = front?.teams[op.to] && !own;
+        return (
+          `${own ? 'own' : hostile ? 'enemy' : 'neutral'}:goal=${goal[op.to]}/${goal[op.from]}` +
+          ` send=${op.send} req=${required[op.to]} u=${units[op.to]} imm=${immediate[op.to]}`
+        );
+      };
+      console.error(
+        `[cand] t${turn} single=${single} closeIn=${closeIn} invest=${invest} ` +
+          `limit=${limit} site=${site} lead=${closingLead} push=${closing.push} ` +
+          `crowns=${homes.length}/${rival ? rival.crowns.length : 0} ` +
+          `army=${self.army}/${enemyArmy}`,
+      );
+      for (const op of candidates.slice(0, 8))
+        console.error(`[cand]   ${op.score.toFixed(1)} ${op.from}->${op.to} ${label(op)}`);
+      for (const kind of ['neutral', 'enemy', 'own', 'build']) {
+        const best = candidates.filter((op) => label(op).startsWith(kind)).slice(0, 2);
+        for (const op of best)
+          console.error(`[best:${kind}] ${op.score.toFixed(1)} ${op.from}->${op.to} ${label(op)}`);
+      }
+    }
+  }
   // Two-tick exact search (see ./m2ply). `msim` replays tick + 1 for a bounded
   // set of order shapes the planner cannot supply itself (lateral frontier
   // merges, multi-feed into one cell, a halved second front) and tick + 2 for a

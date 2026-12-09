@@ -168,5 +168,24 @@ pnpm run eval:relay-improved:compare data/scratch/relay-improved-results.jsonl
 | `fog.js` | `homes` / `invest` | 8 / 开 | 迷雾单线的主城上限与 100 兵后方建城 |
 | `fog.js` | `econTurn` / `econLand` | 0 / 1.3 | 主城经济只在「我方地盘 ≥1.3 倍对手」时开（区分铺主城型与节奏型） |
 | `fog.js` | `strike` / `strikeTurn` | 1600 / 200 | 迷雾后半局把打得动的敌格抬到合并之上 |
+| `advance.js` | `delta` / `minSend` | 90 / 16 | 明牌房间把「沿主城距离场向前、引擎会结算」的夺取抬到内在合并带之上（本轮，见 [CLEAR.md](CLEAR.md)） |
 
-回退到 round 1：`BOT3_FOG_STRIKE=0 BOT3_SERIAL_MIRRORBUILD=0`（逐局回到 42/45/43/43/55/54，已知）。回退到原始基线：`BOT3_SERIAL=0 BOT3_CLOSING_CROWNS=6 BOT3_FOG_HOMES=0 BOT3_FOG_INVEST=0`。
+回退到 round 1：`BOT3_FOG_STRIKE=0 BOT3_SERIAL_MIRRORBUILD=0`（逐局回到 42/45/43/43/55/54，已知）。回退到原始基线：`BOT3_SERIAL=0 BOT3_CLOSING_CROWNS=6 BOT3_FOG_HOMES=0 BOT3_FOG_INVEST=0`。回退本轮（明牌推进层）：`BOT3_ADVANCE=0`。
+
+## 第二阶段（round 3，明牌两格）
+
+目标是把最低的明牌两格（`relay/明牌` 68.8%、`anti/明牌` 67.2%）提到 ≥48/64。诊断结论与 round 2 的迷雾格同源：明牌单线房间的候选循环一旦进入 `evaluateFrontMove` 就不再走通用分支，而「自家格合并带」（430–520）是「夺取带」（63–100）的 5 倍，于是整局 90–100% 的 Tick 花在自己格子上合并、前线一格都不推进（`relay/19/seat 1` 末 200 Tick：200 次自家合并、0 次攻击，而物资全面领先）。新增的明牌推进层 `advance.js`（`single-front.js` 判分里的一处分带）把「引擎会结算、落地不会被反推、推出量 ≥16、沿主城距离场向前」的夺取抬到 `495 - 7*goal + 90`，即内在合并带本身 +90。
+
+| 对手 | 视野 | 胜/负/超时 | 胜率 | round 2 | 差 |
+| --- | --- | --- | ---: | ---: | ---: |
+| relay | 关 | 53/10/1 | 82.8% | 68.8% | +14.0pp |
+| relay | 开 | 48/15/1 | 75.0% | 75.0% | 0 |
+| anti | 关 | 50/2/12 | 78.1% | 67.2% | +10.9pp |
+| anti | 开 | 48/4/12 | 75.0% | 75.0% | 0 |
+| apex | 关 | 56/8/0 | 87.5% | 85.9% | +1.6pp |
+| apex | 开 | 60/0/4 | 93.8% | 93.8% | 0 |
+| 合计 | | 315/39/30 | 82.0% | 77.6% | +4.4pp |
+
+留出集（种子 33–64，384 局）：relay 52/40、anti 53/46、apex 59/56 胜，合计 306/40/38（79.7%）对 round 2 的 279/64/41（72.7%）。迷雾三格（`relay/开`、`anti/开`、`apex/开`）在两个集合上都是**逐局一致**（`result` 与结束 `tick` 全部相同，192 局 × 2 集合），即 `single` 闸门在迷雾房间恒为假。
+
+原始数据：[round3-clear-results.jsonl](round3-clear-results.jsonl) / [round3-clear-summary.json](round3-clear-summary.json)（验收集）与 [round3-clear-holdout-results.jsonl](round3-clear-holdout-results.jsonl) / [round3-clear-holdout-summary.json](round3-clear-holdout-summary.json)（留出集）。逐局归因、形态选择（绝对分 vs 同带偏好）、`delta`/`minSend` 扫描与负结果见 [CLEAR.md](CLEAR.md)。
