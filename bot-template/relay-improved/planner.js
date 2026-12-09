@@ -22,7 +22,7 @@ const {
   funnelScore,
   expandScore,
   guardScore,
-  INVEST_SCORE,
+  strikeScore,
 } = require('./fog');
 const {
   fogMazeConfig,
@@ -803,6 +803,7 @@ function chooseOrders(b, turn, leaderboard, multi) {
       ? fogUpdate(b, { turn, multi, size, army: self.army, enemyArmy, danger: danger.length })
       : { active: false };
   const fogColumn = fog.active === true && (mazeFogOpen ? fogMazeCfg.column : fogCfg.column);
+  const fogStrike = fogOpen && fogCfg.strike > 0 && turn >= fogCfg.strikeTurn ? fogCfg : null;
   const fogGuess = mazeFogOpen ? fogMazeCfg.guess : fogCfg.guess;
   const fogReserve =
     fogColumn && (fogGuess || oracle)
@@ -1015,11 +1016,26 @@ function chooseOrders(b, turn, leaderboard, multi) {
   // the duel is decided before a crown pays back. The room tells us which one it
   // is: `econCrowns` requires that many remembered rival crowns, which a tempo
   // bot never builds and a sprawler always does. `econTurn` delays it further.
+  //
+  // Round 2 (ENDGAME.md): the per-tick land ratio closes again exactly when the
+  // economy is most needed -- a sprawler trades its land for crowns and its land
+  // count recovers (traced `anti/fog/seed 4/seat 0`: our lead 70:36 at tick 200,
+  // 61:65 at tick 700), so the gate shut the crown economy off for the whole
+  // second half. `econPeak` turns the gate into a room classification instead.
+  let fogLandLead = 0;
+  if (fogOpen && enemyLand > 0) {
+    const ratio = self.land / enemyLand;
+    if (fogCfg.econPeak) {
+      const state = (b.fogLand ??= { peak: 0 });
+      if (ratio > state.peak) state.peak = ratio;
+      fogLandLead = state.peak;
+    } else fogLandLead = ratio;
+  }
   const fogEconomy =
     fogOpen &&
     turn >= fogCfg.econTurn &&
     targets.length >= fogCfg.econCrowns &&
-    (fogCfg.econLand <= 0 || (enemyLand > 0 && self.land >= enemyLand * fogCfg.econLand));
+    (fogCfg.econLand <= 0 || (enemyLand > 0 && fogLandLead >= fogCfg.econLand));
   if (fogEconomy && fogCfg.homes) limit = Math.max(limit, fogCfg.homes);
   // Island crowns (see ./land): a crown on a rear island is safe income on a
   // swamp-heavy archipelago room, and the stock ceiling is priced by mobile
@@ -1141,7 +1157,7 @@ function chooseOrders(b, turn, leaderboard, multi) {
             : archCrown
               ? arch.crownScore
               : fogBuild
-                ? INVEST_SCORE
+                ? fogCfg.investScore
                 : i === site
                   ? invest
                     ? 675
@@ -1351,6 +1367,27 @@ function chooseOrders(b, turn, leaderboard, multi) {
         );
       if (hostile && danger.length && homeDist[j] <= 4 && units[j] >= 8 && intercept)
         score = Math.max(score, 680 + Math.min(100, units[j]));
+      // Fog strike (see ./fog `DEFAULT_STRIKE`). A fogged serial room has no
+      // front planner (`single` is clear-serial only), so a visible rival cell is
+      // priced by the inherited generic rule (~60-150) while an internal merge is
+      // priced at 200-250 by the march term. A stalled fog endgame therefore
+      // spends every tick merging into its own territory (traced
+      // `anti/fog/seed 4/seat 1`: 196 of 200 ticks from t200 on) with land, army
+      // and the rival's crown count all frozen. A cell the stack provably takes
+      // (`send > garrison`; otherwise the engine only trades army) is worth more
+      // than any merge. Crowns keep their own +2000 above.
+      if (
+        fogStrike &&
+        hostile &&
+        !own &&
+        !strike &&
+        mode === 2 &&
+        !b.isolated[i] &&
+        send > units[j]
+      ) {
+        const take = strikeScore(fogStrike, send, units[j]);
+        if (take > 0) score = Math.max(score, take + (anchor(tile[j]) ? 100 : 0));
+      }
       // Fog column: the heaviest stack advances and attacks instead of merging
       // between its own cells, and rear garrisons funnel into it. `fogReserve`
       // prices the steps the fog hides, so the column stages instead of walking
