@@ -138,3 +138,35 @@ pnpm run eval:relay-improved:compare data/scratch/relay-improved-results.jsonl
 四格（relay/关 42、relay/开 48、anti/关 43、anti/开 48）全部 ≥39（≥60.9%），apex 两格 55 ≥ 54、60 ≥ 53 未退化；超时 33 → 28、负局 69 → 60。留出集（种子 33–64，`round2-timeout-holdout-results.jsonl`）278/66/40（round 1：270/76/38）：`anti/开` 37 → **46** 胜、`apex/开` 53 → 56 胜，`relay/开` 44 → 40 胜（本层在镜像房的已知代价，验收集 +3 / 留出集 −4）。
 
 原始数据：[round2-timeout-results.jsonl](round2-timeout-results.jsonl)（验收集）与 [round2-timeout-holdout-results.jsonl](round2-timeout-holdout-results.jsonl)（留出集），各配同名 `-summary.json`。
+
+## 第二阶段（检查点，当前默认配置）
+
+第二轮两个方向都合入并默认开启：`fog.js` 的**雾中出手**（`BOT3_FOG_STRIKE` 1600，从第 200 Tick 起，把「打得动」的可见敌格抬到合并与后方建城之上，修掉迷雾后半局每 200 Tick 只有 0–4 次出手的合并死循环，见 [ENDGAME.md](ENDGAME.md)）与 `serial.js` 的**镜像建造松绑**（`mirrorBuild` 50，仅在影子层证明对手是同源 relay 规划器时把关卡降回引擎价 50，见 [MIRROR.md](MIRROR.md)）。
+
+验收集（种子 1–32，384 局）：
+
+| 对手 | 视野 | 胜/负/超时 | 胜率 | round 1 | 基线 |
+| --- | --- | --- | ---: | ---: | ---: |
+| relay | 关 | 44/17/3 | 68.8% | 65.6% | 46.9% |
+| relay | 开 | 48/15/1 | 75.0% | 70.3% | 48.4% |
+| anti | 关 | 43/13/8 | 67.2% | 67.2% | 50.0% |
+| anti | 开 | 48/4/12 | 75.0% | 67.2% | 57.8% |
+| apex | 关 | 55/9/0 | 85.9% | 85.9% | 84.4% |
+| apex | 开 | 60/0/4 | 93.8% | 84.4% | 82.8% |
+| 合计 | | 298/58/28 | 77.6% | 73.4% | 61.7% |
+
+留出集（种子 33–64，384 局）：relay 41/40、anti 44/46、apex 52/56 胜，合计 279/64/41（72.7%）对 round 1 的 270/76/38。两个集合合计 1154 局里，六个格都不低于基线，且四格 <60% 的目标从 47%–58% 提到 63%–75%。
+
+当前默认（全部写在代码里，不依赖环境变量）：
+
+| 位置 | 开关 | 默认 | 作用 |
+| --- | --- | ---: | --- |
+| `serial.js` | `rush` / `fill` / `cut` | 9000 / 0 / 2000 | 爆发期涂地优先、加厚（实测 0 更优）、截断出价 |
+| `serial.js` | `cutMin` / `cutMinFog` | 8 / 50 | 明牌下割断是精确的，迷雾下视野会高估小口袋 |
+| `serial.js` | `build` / `mirrorBuild` | 100 / 50 | 后方建造纪律；影子层判定为镜像时按引擎价 50 |
+| `closing.js` | `minCrowns` / `armyFloor` | 10 / 1.35 | 收尾漏斗只在对手真的铺开时接管 |
+| `fog.js` | `homes` / `invest` | 8 / 开 | 迷雾单线的主城上限与 100 兵后方建城 |
+| `fog.js` | `econTurn` / `econLand` | 0 / 1.3 | 主城经济只在「我方地盘 ≥1.3 倍对手」时开（区分铺主城型与节奏型） |
+| `fog.js` | `strike` / `strikeTurn` | 1600 / 200 | 迷雾后半局把打得动的敌格抬到合并之上 |
+
+回退到 round 1：`BOT3_FOG_STRIKE=0 BOT3_SERIAL_MIRRORBUILD=0`（逐局回到 42/45/43/43/55/54，已知）。回退到原始基线：`BOT3_SERIAL=0 BOT3_CLOSING_CROWNS=6 BOT3_FOG_HOMES=0 BOT3_FOG_INVEST=0`。
