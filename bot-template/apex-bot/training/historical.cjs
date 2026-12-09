@@ -25,7 +25,11 @@ function loadHistorical(id, entry = 'strategy.js') {
         maxBuffer: 8 * 1024 * 1024,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
-      execFileSync('tar', ['-xf', '-', '-C', directory], { input: archive });
+      // GNU tar treats backslashes as escapes, so Windows temp paths are passed
+      // with forward slashes.
+      execFileSync('tar', ['-xf', '-', '-C', directory.split(path.sep).join('/')], {
+        input: archive,
+      });
     } catch (error) {
       cleanup();
       throw new Error(`Cannot load frozen ${id} control at ${BASELINE_COMMIT}; Git history and tar are required`, { cause: error });
