@@ -1605,7 +1605,20 @@ function chooseOrders(b, turn, leaderboard, multi) {
   if (serialOn)
     applySerial(
       serialCfg,
-      { b, turn, tile, units, mine: me, homes, fog: fogRoom },
+      {
+        b,
+        turn,
+        tile,
+        units,
+        mine: me,
+        homes,
+        fog: fogRoom,
+        // Strict-shadow arming is the only proof available to the planner that
+        // the rival is *this* planner (see ./shadow): anti shares relay's
+        // opening but never reaches the 28-frame streak, so a mirror-only rule
+        // stays inert in every non-mirror room. See MIRROR.md.
+        mirror: b.shadow?.armed === true,
+      },
       candidates,
     );
   candidates.sort((a, c) => c.score - a.score);

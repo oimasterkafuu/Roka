@@ -73,11 +73,35 @@ const DEFAULTS = {
   rush: 9000,
   rushFrom: 2,
   rushUntil: 50,
+  // Ceiling of the burst paint score. Off at 0: the paint score also *orders*
+  // the paints among themselves, so a flat ceiling ties them and hands the tick
+  // to whatever the candidate list happens to put first (measured: 26/64, worse
+  // than no burst rule at all). Kept as a diagnostic switch only.
+  rushCap: 0,
+  // Killing blow. `evaluateFrontMove` scores any attack on a rival crown cell
+  // 2500 without asking whether the push actually lands, so an *unpayable*
+  // strike already outranks the merge band; the burst paint boost (9600) is what
+  // keeps the tick away from it. Lifting a *payable* crown capture over the
+  // paints is measured negative (`relay/clear` 42 -> 41, one win became a
+  // timeout): a crown taken with a marginal push is retaken next tick, and the
+  // burst tick was worth more than the crown. Off; kept as a diagnostic.
+  kill: 0,
   open: 0,
   // Thickening weight. Measured at 0: the exact clear-room cut already prices
   // the pocket geometry, and the extra thickness weight only costs burst tempo
   // (see SERIAL.md for the ablation).
   fill: 0,
+  // Thickening weight in a *mirror* duel (`BOT3_SERIAL_MIRRORFILL`). Off: the
+  // ungated weight is worth +3 wins on `relay/clear` (45/64) but the mirror gate
+  // only opens after the strict shadow streak completes (~tick 30), and a shape
+  // weight that starts mid-burst measured 33/64 -- the first 28 burst ticks
+  // build the corridor the weight then refuses to extend. See MIRROR.md.
+  mirrorFill: 0,
+  // Build floor in a mirror duel. The rival is this planner minus this layer, so
+  // it never sprawls crowns to ten; the 100-army discipline that keeps a crown
+  // sprawler honest only delays our own crown by ~50 ticks of income here. 50
+  // disables the rule (a `b` already needs 50 army on the cell).
+  mirrorBuild: 50,
   // Build discipline.
   build: 100,
   buildFront: 2,
@@ -95,6 +119,15 @@ const DEFAULTS = {
   // cost more than they deny, so the fogged threshold is the larger one.
   cutMin: 8,
   cutMinFog: 50,
+  // Price per severed army. The severance is a one-off halving plus a freeze, so
+  // the bid has to beat the tick it takes; four is the measured balance.
+  cutWeight: 4,
+  // Full-commit cut. `cut` only fires when a mode-0 push beats the target
+  // garrison, and mode 0 holds back the total hostile mass on the other three
+  // sides, so on a two-sided frontier the cut is priced out of existence even
+  // when the all-in push would land. `cutFull` allows the mode-2 fallback: the
+  // source cell keeps one army and the neck is taken with everything at hand.
+  cutFull: false,
   // Only cut on a tick the planner would otherwise spend merging or painting.
   // An attack already in the batch is a real blow; the cut is a tempo move.
   cutIdle: false,
@@ -118,16 +151,22 @@ function config(overrides = {}, env = process.env) {
     rush: pick('rush', DEFAULTS.rush, 0, 1e6),
     rushFrom: pick('rushFrom', DEFAULTS.rushFrom, 0, 1000),
     rushUntil: pick('rushUntil', DEFAULTS.rushUntil, 0, 1000),
+    rushCap: pick('rushCap', DEFAULTS.rushCap, 0, 1e6),
+    kill: pick('kill', DEFAULTS.kill, 0, 1e6),
     open: pick('open', DEFAULTS.open, 0, 1000),
     fill: pick('fill', DEFAULTS.fill, 0, 1000),
     build: pick('build', DEFAULTS.build, 0, 1000),
     buildFront: pick('buildFront', DEFAULTS.buildFront, 0, 50),
     buildPenalty: pick('buildPenalty', DEFAULTS.buildPenalty, 0, 1e6),
+    mirrorFill: pick('mirrorFill', DEFAULTS.mirrorFill, 0, 1000),
+    mirrorBuild: pick('mirrorBuild', DEFAULTS.mirrorBuild, 0, 1000),
     anchor: pick('anchor', DEFAULTS.anchor, 0, 1e6),
     anchorMin: pick('anchorMin', DEFAULTS.anchorMin, 0, 10000),
     cut: pick('cut', DEFAULTS.cut, 0, 1e6),
     cutMin: pick('cutMin', DEFAULTS.cutMin, 0, 10000),
     cutMinFog: pick('cutMinFog', DEFAULTS.cutMinFog, 0, 10000),
+    cutWeight: pick('cutWeight', DEFAULTS.cutWeight, 0, 1000),
+    cutFull: pickFlag('cutFull', DEFAULTS.cutFull),
     cutIdle: pickFlag('cutIdle', DEFAULTS.cutIdle),
     trace: pickFlag('trace', DEFAULTS.trace),
   };
@@ -319,7 +358,7 @@ function homeThreatened(b, tile, units, mine, homes) {
 function applySerial(cfg, ctx, candidates) {
   if (!cfg.enabled || !candidates.length) return null;
   const { b, turn, tile, units, mine, homes } = ctx;
-  const report = { rush: 0, build: 0, cut: 0, cutArmy: 0, anchor: 0, anchorArmy: 0 };
+  const report = { rush: 0, build: 0, cut: 0, cutArmy: 0, anchor: 0, anchorArmy: 0, kill: 0 };
   if (homeThreatened(b, tile, units, mine, homes)) return report;
 
   // 1. Build discipline runs first: it is the one rule allowed to move a build
@@ -328,10 +367,11 @@ function applySerial(cfg, ctx, candidates) {
   // a cell that produces nothing until the rest arrives. Only pay the first 50
   // once the cell already holds the full 100, unless the city is a cut anchor
   // standing inside the rival's reach.
-  if (cfg.build > 0) {
+  const buildFloor = ctx.mirror && cfg.mirrorBuild > 0 ? cfg.mirrorBuild : cfg.build;
+  if (buildFloor > 0) {
     let enemyDist = null;
     for (const op of candidates) {
-      if (op.build !== 'b' || units[op.from] >= cfg.build) continue;
+      if (op.build !== 'b' || units[op.from] >= buildFloor) continue;
       enemyDist ??= enemyDistance(b, tile, mine);
       if (enemyDist[op.from] !== -1 && enemyDist[op.from] <= cfg.buildFront) continue;
       op.score -= cfg.buildPenalty;
@@ -376,17 +416,38 @@ function applySerial(cfg, ctx, candidates) {
   if (top.build) return report;
 
   // 3. Burst paint priority: land taken now is army before the burst ends.
+  //
+  // A capture of a rival crown that the engine would actually resolve is a
+  // killing blow, not a paint: it removes the crown (a crown is the only tile
+  // that pays +1 army per tick) and on the last one it ends the game. Those
+  // candidates are lifted over the paints and excluded from the boost.
+  const kill = new Set();
+  if (cfg.kill > 0) {
+    for (const op of candidates) {
+      if (op.build) continue;
+      const code = tile[op.to];
+      const owner = ownerOf(code);
+      if (owner === 0 || owner === mine) continue;
+      if (!(code >= 100 && code < 150)) continue;
+      if (pushOf(b, units, tile, mine, op.from, op.to) <= units[op.to]) continue;
+      kill.add(op);
+      op.score = Math.max(op.score, cfg.rush + cfg.kill);
+      report.kill += 1;
+    }
+  }
+  const fill = ctx.mirror ? cfg.mirrorFill : cfg.fill;
   const inRush = turn >= cfg.rushFrom && turn <= cfg.rushUntil;
   if (inRush && cfg.rush > 0) {
     for (const op of candidates) {
-      if (op.build || tile[op.to] !== PLAIN) continue;
+      if (op.build || kill.has(op) || tile[op.to] !== PLAIN) continue;
       let open = 0,
         own = 0;
       for (const j of b.neighbors[op.to]) {
         if (tile[j] === PLAIN) open += 1;
         if (ownerOf(tile[j]) === mine) own += 1;
       }
-      op.score += cfg.rush + open * cfg.open + own * cfg.fill;
+      const boosted = op.score + cfg.rush + open * cfg.open + own * fill;
+      op.score = cfg.rushCap > 0 ? Math.max(op.score, Math.min(boosted, cfg.rushCap)) : boosted;
       report.rush += 1;
     }
   }
@@ -406,12 +467,20 @@ function applySerial(cfg, ctx, candidates) {
         const owner = ownerOf(code);
         if (owner === 0 || owner === mine || b.fog[to] || b.isolated[to]) continue;
         const push = pushOf(b, units, tile, mine, i, to);
-        if (push <= units[to]) continue;
+        let mode = 0,
+          send = push;
+        if (push <= units[to]) {
+          if (!cfg.cutFull) continue;
+          const cap = units[i] - 1;
+          if (cap <= units[to]) continue;
+          mode = 2;
+          send = cap;
+        }
         const cut = cutValue(b, tile, units, mine, to);
         if (cut.severedArmy < cutFloor) continue;
-        const score = cfg.cut + cut.severedArmy * 4 - units[to];
+        const score = cfg.cut + cut.severedArmy * cfg.cutWeight - units[to];
         if (!best || score > best.score)
-          best = { score, from: i, to, mode: 0, build: null, send: push, severed: cut.severedArmy };
+          best = { score, from: i, to, mode, build: null, send, severed: cut.severedArmy };
       }
     }
     if (best) {
@@ -422,7 +491,7 @@ function applySerial(cfg, ctx, candidates) {
           score: best.score,
           from: best.from,
           to: best.to,
-          mode: 0,
+          mode: best.mode,
           build: null,
           send: best.send,
         });
@@ -434,6 +503,7 @@ function applySerial(cfg, ctx, candidates) {
   if (cfg.trace)
     console.error(
       `[serial] t${turn} paint=${report.rush} hold=${report.build} cut=${report.cut}` +
+        (report.kill ? ` kill=${report.kill}` : '') +
         (report.anchor ? ` anchor=${report.anchorArmy}` : '') +
         (report.cut ? ` sever=${report.cutArmy}` : ''),
     );
