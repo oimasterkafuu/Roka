@@ -55,6 +55,8 @@
 - **迷雾开反而略好**（63.0% 对 60.4%），且超时更少；单线明牌没有带来额外优势，说明当前短板在推进与收尾，而不是信息。
 - **领土曲线在开局后段被追平并反超**：第 25 Tick 平均领土 18.68 对 17.68，第 50 Tick 37.38 对 37.95，第 100 Tick 48.08 对 51.96。开局阶段略有领先，第 50 Tick 之后转入劣势，这是后续调参最值得下手的区间。
 
+anti 两格的终局诊断与两个默认改动（迷雾主城经济、收尾漏斗的兵力门槛）见 [ENDGAME.md](ENDGAME.md)，对应 384 局结果 `exp-endgame-results.jsonl` / `exp-endgame-summary.json`。
+
 原始逐局数据见 [baseline-results.jsonl](baseline-results.jsonl)（含每局 `checkpoints`、`executed`、`investments`），汇总见 [baseline-summary.json](baseline-summary.json)。
 
 > 上表是**模板刚复制完**的基线。此后模板新增了单线仲裁层 `serial.js`，在同一个 384 局矩阵上把合计胜率从 61.7% 提到 71.4%（`relay` 62.5%/71.9%、`anti` 60.9%/60.9%、`apex` 87.5%/84.4%），迷雾开的 `relay` 格复现了同族先前工作的 76.6% 量级。逐格数字、留出集（种子 33–64）、逐规则消融与负结果见 [SERIAL.md](SERIAL.md)；用 `BOT3_SERIAL_ENABLED=0` 可逐局回到本表。

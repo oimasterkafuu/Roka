@@ -839,6 +839,7 @@ function chooseOrders(b, turn, leaderboard, multi) {
           army: self.army,
           enemyArmy: rival ? rival.player.army : 0,
           enemyCrowns: rival ? rival.crowns.length : 0,
+          ourCrowns: homes.length,
           danger: danger.length,
         },
         land?.closeSkip ? closingConfig({ enabled: false }) : undefined,
@@ -1005,10 +1006,16 @@ function chooseOrders(b, turn, leaderboard, multi) {
       ? Math.max(productiveTarget, homes.length + 1)
       : Math.max(2, 1 + Math.floor(mobileArmy / 140))
     : Math.max(2, Math.min(longFront ? 12 : 32, 1 + Math.floor(mobileArmy / 185)));
-  // Fog mirrors are attrition: each extra crown is one more target the raider
-  // must spend a stack on, plus one army per tick. Only the ceiling moves; the
-  // site choice (and its `spread` rule) stays on the normal path.
-  if (fogOpen && fogCfg.homes) limit = Math.max(limit, fogCfg.homes);
+  // Fog crown economy (see ./fog `homes`/`invest` and ENDGAME.md). A fogged
+  // serial room has no `single` front planner, so the stock ceiling falls back
+  // to one crown per ~185 mobile army and the rival's crown sprawl out-earns us
+  // by an order of magnitude. The raised ceiling and the 100-army rear crown
+  // are worth +20 wins on `anti/fog`. A mirror room is the exception: both
+  // sides spend the same 100 army on tempo and the cell loses seven wins, so
+  // the early duel. `econTurn` delays the bundle for a room where tempo decides
+  // before the crown pays back; the measured matrix is in ENDGAME.md.
+  const fogEconomy = fogOpen && turn >= fogCfg.econTurn;
+  if (fogEconomy && fogCfg.homes) limit = Math.max(limit, fogCfg.homes);
   // Island crowns (see ./land): a crown on a rear island is safe income on a
   // swamp-heavy archipelago room, and the stock ceiling is priced by mobile
   // army, not by what the map can support. Inert at 0.
@@ -1112,7 +1119,7 @@ function chooseOrders(b, turn, leaderboard, multi) {
       // every build and leave the empire on two crowns for 1000 ticks. A fog
       // crown only needs to be out of the current line of contact.
       const fogBuild =
-        fogOpen &&
+        fogEconomy &&
         fogCfg.invest &&
         units[i] >= 100 &&
         immediate[i] < units[i] &&
