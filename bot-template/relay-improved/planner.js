@@ -1386,7 +1386,15 @@ function chooseOrders(b, turn, leaderboard, multi) {
         send > units[j]
       ) {
         const take = strikeScore(fogStrike, send, units[j]);
-        if (take > 0) score = Math.max(score, take + (anchor(tile[j]) ? 100 : 0));
+        // Lead bonus (see ./fog `DEFAULT_STRIKE_LEAD`): the strike lifts every
+        // beatable rival cell to the same score, so a fogged empire trades on its
+        // whole border and the captured cell is retaken from the one-unit source
+        // the push left behind. The heaviest stack gets its own price on top so
+        // the empire keeps feeding one axis instead of churning every frontier
+        // cell; the rival's anchors are the only cells that end the game.
+        const lead = i === closingLead && turn >= fogStrike.strikeLeadTurn ? fogStrike.strikeLead : 0;
+        if (take > 0 && take + lead > 0)
+          score = Math.max(score, take + lead + (anchor(tile[j]) ? 100 : 0));
       }
       // Fog column: the heaviest stack advances and attacks instead of merging
       // between its own cells, and rear garrisons funnel into it. `fogReserve`

@@ -29,6 +29,8 @@ const {
   DEFAULT_PAINT3,
   DEFAULT_PAINT3_SWAMP,
   DEFAULT_PAINT3_UNTIL,
+  DEFAULT_STRIKE_LEAD,
+  DEFAULT_STRIKE_LEAD_TURN,
   RAID_SCORE,
 } = require('./fog');
 const { fogMazeConfig, fogMazeProgress, fogMazeEconomy, fogMazeEconGate } = require('./fog-maze');
@@ -726,6 +728,57 @@ test('default the fog belief, spread, crown and raid experiments off', () => {
   assert.ok(d.aimLeadSwamp > d.aimLead);
   const tuned = fogConfig({}, { BOT3_FOG_SCOUT: '1', BOT3_FOG_RAID: '1', BOT3_FOG_SPREAD: '4' });
   assert.deepEqual([tuned.scout, tuned.raid, tuned.spread], [true, true, 4]);
+});
+
+test('price the heaviest stack strike above the rest once the lead turn opens', () => {
+  // ENDGAME.md round 3: the strike lifts every beatable rival cell to the same
+  // score, so a fogged empire trades on its whole border and never assembles a
+  // stack that can take a crown. The heaviest stack gets its own price on top.
+  const defaults = fogConfig({}, {});
+  assert.equal(defaults.strikeLead, DEFAULT_STRIKE_LEAD);
+  assert.equal(defaults.strikeLeadTurn, DEFAULT_STRIKE_LEAD_TURN);
+  assert.equal(fogConfig({}, { BOT3_FOG_STRIKE_LEAD: '0' }).strikeLead, 0);
+  assert.equal(fogConfig({}, { BOT3_FOG_STRIKE_LEAD_TURN: '0' }).strikeLeadTurn, 0);
+  assert.equal(fogConfig({ strikeLead: 900 }, {}).strikeLead, 900);
+  const army = [
+    { id: 1, team: 1, army: 300, land: 9, dead: 0 },
+    { id: 2, team: 2, army: 90, land: 6, dead: 0 },
+  ];
+  // 3x5 board: crown at 0, the heavy stack at 6 next to a rival cell at 7, and a
+  // thin border cell at 2 next to a rival cell at 3.
+  const build = () => {
+    const b = createBoard(3, 5, 1);
+    b.grid_type.fill(200);
+    b.grid_type[0] = 101;
+    b.army_cnt[0] = 5;
+    b.grid_type[6] = 1;
+    b.army_cnt[6] = 60;
+    b.grid_type[2] = 1;
+    b.army_cnt[2] = 10;
+    b.grid_type[7] = 2;
+    b.army_cnt[7] = 3;
+    b.grid_type[3] = 2;
+    b.army_cnt[3] = 2;
+    b.fogMode = true;
+    return b;
+  };
+  process.env.BOT3_FOG = '1';
+  try {
+    const early = chooseOrders(build(), DEFAULT_STRIKE_LEAD_TURN - 50, army, false);
+    const late = chooseOrders(build(), DEFAULT_STRIKE_LEAD_TURN + 50, army, false);
+    // A serial room emits one order, so the comparison is the frame's own strike:
+    // it is the heavy stack's, and it gains exactly the lead bonus after the gate.
+    for (const orders of [early, late]) assert.deepEqual([orders[0].from, orders[0].to], [6, 7]);
+    assert.equal(late[0].score - early[0].score, DEFAULT_STRIKE_LEAD);
+    // With the bonus switched off the very same frames price identically, so the
+    // difference above is the knob and not the turn.
+    process.env.BOT3_FOG_STRIKE_LEAD = '0';
+    const flat = chooseOrders(build(), DEFAULT_STRIKE_LEAD_TURN + 50, army, false);
+    assert.equal(flat[0].score, early[0].score);
+  } finally {
+    delete process.env.BOT3_FOG;
+    delete process.env.BOT3_FOG_STRIKE_LEAD;
+  }
 });
 
 test('keep the fog layer off corridor boards unless it is asked for', () => {
