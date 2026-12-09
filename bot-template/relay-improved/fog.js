@@ -189,6 +189,22 @@ const DEFAULT_STRIKE_TURN = 200;
 // Margin term: a strike that keeps more units behind is worth slightly more.
 const DEFAULT_STRIKE_CAP = 150;
 const DEFAULT_STRIKE_GAIN = 2;
+// Bonus for the heaviest stack's strike (ENDGAME.md round 3). The strike lifts
+// every beatable visible rival cell to the same 1600, so a fogged empire trades
+// on its whole border at once: the traced `anti/fog` timeouts capture ~50 rival
+// cells per hundred ticks and hold a flat land count, because each captured
+// border cell is retaken from the one-unit source the push left behind. The
+// rival's anchors are the only cells that end the game (a player is out when its
+// last crown or city falls) and they are its two strongest stacks, so the only
+// way through is to keep feeding one stack. Pricing the lead's strike above the
+// rest converts the same border trade into one axis and measured 48 -> 50 wins
+// on `anti/fog` with `relay/fog` unchanged at 48 (the mirror needs the dispersed
+// strikes of its first 250 ticks, where both seats race to the same conclusion).
+const DEFAULT_STRIKE_LEAD = 250;
+// Earliest turn for the lead bonus. The measured cost of starting at 0 is the
+// relay mirror (48 -> 47, `relay/random/seed 30` is decided at tick 271); 250 to
+// 350 is a flat 50-win band on `anti/fog`, so the gate sits in the middle.
+const DEFAULT_STRIKE_LEAD_TURN = 300;
 
 function number(raw, fallback, min, max) {
   const value = Number(raw);
@@ -290,6 +306,13 @@ function fogConfig(overrides = {}, env = process.env) {
       overrides.strikeTurn ?? number(env.BOT3_FOG_STRIKE_TURN, DEFAULT_STRIKE_TURN, 0, 100000),
     strikeCap: overrides.strikeCap ?? number(env.BOT3_FOG_STRIKE_CAP, DEFAULT_STRIKE_CAP, 0, 5000),
     strikeGain: overrides.strikeGain ?? number(env.BOT3_FOG_STRIKE_GAIN, DEFAULT_STRIKE_GAIN, 0, 100),
+    // Bonus for the heaviest stack's strike and its earliest turn (see
+    // `DEFAULT_STRIKE_LEAD`). Ships on: the measured band is 200-400 by 250-350,
+    // and the turn gate is what keeps the relay mirror at its 48 wins.
+    strikeLead: overrides.strikeLead ?? number(env.BOT3_FOG_STRIKE_LEAD, DEFAULT_STRIKE_LEAD, 0, 2000),
+    strikeLeadTurn:
+      overrides.strikeLeadTurn ??
+      number(env.BOT3_FOG_STRIKE_LEAD_TURN, DEFAULT_STRIKE_LEAD_TURN, 0, 100000),
     // Priority of the 100-army rear crown (`INVEST_SCORE`). Raising it above the
     // column and the strike makes the economy compete with the front for the
     // serial tick instead of filling its idle ticks; measured negative (see
@@ -550,4 +573,6 @@ module.exports = {
   DEFAULT_STRIKE_TURN,
   DEFAULT_STRIKE_CAP,
   DEFAULT_STRIKE_GAIN,
+  DEFAULT_STRIKE_LEAD,
+  DEFAULT_STRIKE_LEAD_TURN,
 };
