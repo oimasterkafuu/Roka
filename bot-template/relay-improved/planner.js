@@ -56,6 +56,7 @@ const { cutConfig, cutUpdate, cutApply } = require('./cut');
 const { supplyDefense } = require('./supply-defense');
 const { fogMultiConfig, fogMultiUpdate } = require('./fog-multi');
 const { foggrassConfig, foggrassUpdate, applyFoggrass, foggrassOrders } = require('./foggrass');
+const { config: serialConfig, applySerial } = require('./serial');
 const {
   predict: shadowPredict,
   contest: shadowContest,
@@ -1539,6 +1540,25 @@ function chooseOrders(b, turn, leaderboard, multi) {
     if (kept.length && kept.length !== candidates.length)
       candidates.splice(0, candidates.length, ...kept);
   }
+  // Serial arbitration (see ./serial). One order per tick means this sort
+  // decides the whole game: the stock scores prefer a marching merge over a
+  // paint, which is the wrong trade while the burst turns every plain cell into
+  // +1 army per tick, and a one-cell-wide frontier is one capture away from
+  // halving half the empire. The layer only re-scores candidates the planner
+  // built; it never invents an order the planner would consider illegal.
+  const serialCfg = serialConfig();
+  const serialOn =
+    serialCfg.enabled &&
+    !multi &&
+    size <= serialCfg.maxBoard &&
+    !maze &&
+    (fogRoom ? serialCfg.fog : serialCfg.clear);
+  if (serialOn)
+    applySerial(
+      serialCfg,
+      { b, turn, tile, units, mine: me, homes, fog: fogRoom },
+      candidates,
+    );
   candidates.sort((a, c) => c.score - a.score);
   // Two-tick exact search (see ./m2ply). `msim` replays tick + 1 for a bounded
   // set of order shapes the planner cannot supply itself (lateral frontier
