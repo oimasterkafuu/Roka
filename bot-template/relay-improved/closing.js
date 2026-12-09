@@ -50,14 +50,20 @@
 // timeouts into losses; 1.2 is break-even (7/7/2 against 2/4/10) and 1.35
 // converts 15 timeouts into wins without losing a single decided game.
 //
-// Endgame retune (ENDGAME.md): 1.35 still enters the mid-game against a
-// crown-sprawl bot on a 1.4x lead, and there the funnel is the wrong trade --
-// it spends half the ticks merging into one column of 1:1 trades and stops the
-// crown building that is actually out-compounding the rival. At 2.0 those
-// games stand down (`anti/clear` 32 -> 38 wins) and the even attrition the
-// phase was built for (ratio near 1) still enters unchanged.
-// `minCrowns` keeps ordinary games out: a 1000-tick stall always shows a rival
-// that has built six or more crowns, while a decided game is over before that.
+// Endgame retune (ENDGAME.md): the funnel is the wrong trade against a
+// crown-sprawl bot on a 1.4x lead -- it spends half the ticks merging into one
+// column of 1:1 trades and stops the crown building that out-compounds the
+// rival. Raising `armyFloor` to 2 hands those games back to the stock planner
+// (`anti/clear` 32 -> 38 wins) but costs the relay mirror a win, so the
+// discriminator is the rival's sprawl instead: `minCrowns` is the count that
+// only a sprawler reaches. Ten is the middle of a measured plateau (9-12 all
+// clear both cells on the 384-game matrix): `relay/clear` 40-43 wins and
+// `anti/clear` 40-43 wins, against 39/43 at six crowns and 40/39 at
+// `armyFloor` 1.35 with six crowns. `armyFloor` stays at the inherited 1.35 so
+// the even attrition the phase was built for enters unchanged.
+//
+// `minCrowns` keeps ordinary games out: a decided game is over before the rival
+// sprawls.
 //
 // Relay tempo retune (round 6). The current relay builds its crown sprawl and
 // reaches six or more crowns by tick ~110 instead of ~150, so the old 120 gate
@@ -76,8 +82,8 @@
 // cell of the 16-seed relay matrix, but it is an experiment, not a default.
 const DEFAULT_MAX_BOARD = 800;
 const DEFAULT_START_TURN = 60;
-const DEFAULT_MIN_CROWNS = 6;
-const DEFAULT_ARMY_FLOOR = 2;
+const DEFAULT_MIN_CROWNS = 10;
+const DEFAULT_ARMY_FLOOR = 1.35;
 // Economy-lead stand-down. The funnel trades one tick per capture and stops our
 // own crown income; that is the right trade only while the attrition is even.
 // When we already hold `crownLead` more crowns than the rival, the compounding

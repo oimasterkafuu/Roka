@@ -1012,9 +1012,14 @@ function chooseOrders(b, turn, leaderboard, multi) {
   // by an order of magnitude. The raised ceiling and the 100-army rear crown
   // are worth +20 wins on `anti/fog`. A mirror room is the exception: both
   // sides spend the same 100 army on tempo and the cell loses seven wins, so
-  // the early duel. `econTurn` delays the bundle for a room where tempo decides
-  // before the crown pays back; the measured matrix is in ENDGAME.md.
-  const fogEconomy = fogOpen && turn >= fogCfg.econTurn;
+  // the duel is decided before a crown pays back. The room tells us which one it
+  // is: `econCrowns` requires that many remembered rival crowns, which a tempo
+  // bot never builds and a sprawler always does. `econTurn` delays it further.
+  const fogEconomy =
+    fogOpen &&
+    turn >= fogCfg.econTurn &&
+    targets.length >= fogCfg.econCrowns &&
+    (fogCfg.econLand <= 0 || (enemyLand > 0 && self.land >= enemyLand * fogCfg.econLand));
   if (fogEconomy && fogCfg.homes) limit = Math.max(limit, fogCfg.homes);
   // Island crowns (see ./land): a crown on a rear island is safe income on a
   // swamp-heavy archipelago room, and the stock ceiling is priced by mobile

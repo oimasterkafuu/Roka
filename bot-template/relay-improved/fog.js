@@ -73,6 +73,21 @@ const DEFAULT_HOMES = 8;
 // rival's sprawl runs away. Delaying to 200 protects the fast relay mirror duel
 // (relay fog 37.5% -> 51.6%) at the cost of the anti cell (89.1% -> 57.8%).
 const DEFAULT_ECON_TURN = 0;
+// Rival crowns we must have seen before the economy opens. The room decides this
+// by itself: a bot that sprawls (anti) shows a crown count in the high single
+// digits, while a tempo bot (the relay mirror) keeps two or three for the whole
+// duel, and buying crowns there spends the burst army on income we never get to
+// collect. Measured with the serial layer on the 384-game matrix.
+const DEFAULT_ECON_CROWNS = 0;
+// Land lead that marks the rival as a sprawler rather than a tempo bot. Both
+// seats can read `land` exactly from the leaderboard, so this needs no vision:
+// a sprawler converts land into crowns and keeps few cells (anti holds 36 land
+// against our 72 before its 20 crowns out-earn us), while a tempo bot matches
+// our land for the whole duel. 1.3 is the measured value (relay fog 45/64,
+// anti fog 43/64, apex fog 54/64); 1.35 already starves the anti cell (37) and
+// 1.2 costs the mirror five wins, so the knob sits in a narrow band. 0 disables
+// the gate.
+const DEFAULT_ECON_LAND = 1.3;
 // Reserve per remaining step toward the objective. A fogged cell can hide any
 // number of units; eight is the measured compromise between walking into an
 // ambush and never moving at all (see BOT3_FOG.md).
@@ -229,6 +244,9 @@ function fogConfig(overrides = {}, env = process.env) {
     homes: overrides.homes ?? number(env.BOT3_FOG_HOMES, DEFAULT_HOMES, 0, 32),
     // Only spend the army on crowns once the game is clearly a long grind.
     econTurn: overrides.econTurn ?? number(env.BOT3_FOG_ECON_TURN, DEFAULT_ECON_TURN, 0, 100000),
+    econCrowns:
+      overrides.econCrowns ?? number(env.BOT3_FOG_ECON_CROWNS, DEFAULT_ECON_CROWNS, 0, 64),
+    econLand: overrides.econLand ?? number(env.BOT3_FOG_ECON_LAND, DEFAULT_ECON_LAND, 0, 16),
     // Cap a column advance that does not take land while the border still has
     // neutral cells to paint (see `fogPaintCap`).
     paint: overrides.paint ?? number(env.BOT3_FOG_PAINT, paint3 ? DEFAULT_PAINT3 : DEFAULT_PAINT, 0, 10000),
@@ -454,6 +472,9 @@ module.exports = {
   DEFAULT_MAX_BOARD,
   DEFAULT_START_TURN,
   DEFAULT_HOMES,
+  DEFAULT_ECON_TURN,
+  DEFAULT_ECON_CROWNS,
+  DEFAULT_ECON_LAND,
   DEFAULT_GUESS,
   DEFAULT_FLOOR,
   DEFAULT_AIM_LEAD,

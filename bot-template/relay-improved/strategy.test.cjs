@@ -445,8 +445,8 @@ test('open the closing phase only on a dominated, crown-sprawling serial room', 
     enabled: true,
     maxBoard: 800,
     startTurn: 60,
-    minCrowns: 6,
-    armyFloor: 2,
+    minCrowns: 10,
+    armyFloor: 1.35,
     crownLead: 0,
     pushTurn: 0,
     pushScale: 0.75,
@@ -463,7 +463,7 @@ test('open the closing phase only on a dominated, crown-sprawling serial room', 
     size: 221,
     army: 1100,
     enemyArmy: 500,
-    enemyCrowns: 7,
+    enemyCrowns: 14,
     ourCrowns: 4,
     danger: 0,
   };
@@ -473,12 +473,15 @@ test('open the closing phase only on a dominated, crown-sprawling serial room', 
   assert.equal(closingUpdate({ closing: freshClosing() }, { ...room, multi: true }).active, false);
   assert.equal(closingUpdate({ closing: freshClosing() }, { ...room, size: 900 }).active, false);
   assert.equal(closingUpdate({ closing: freshClosing() }, { ...room, army: 600 }).active, false);
-  // ENDGAME.md: a 1.8x lead is not the dead-even attrition the funnel is for --
-  // sending it would stop the crown building that is out-compounding the rival.
-  assert.equal(closingUpdate({ closing: freshClosing() }, { ...room, army: 900 }).active, false);
+  // ENDGAME.md: the funnel is for a material edge, not a war of equals; a 1.3x
+  // lead still stands down.
+  assert.equal(closingUpdate({ closing: freshClosing() }, { ...room, army: 640 }).active, false);
+  // ... and the sprawl gate is what keeps the phase out of a mirror duel: a
+  // rival that keeps six crowns is not the crown-sprawl target it converts.
+  assert.equal(closingUpdate({ closing: freshClosing() }, { ...room, enemyCrowns: 6 }).active, false);
   // Optional economy stand-down: a crown lead still stands the funnel down.
   const leadCfg = closingConfig({}, { BOT3_CLOSING_LEAD: '2' });
-  assert.equal(closingUpdate({ closing: freshClosing() }, { ...room, ourCrowns: 12 }, leadCfg).active, false);
+  assert.equal(closingUpdate({ closing: freshClosing() }, { ...room, ourCrowns: 18 }, leadCfg).active, false);
   assert.equal(closingUpdate({ closing: freshClosing() }, { ...room, ourCrowns: 5 }, leadCfg).active, true);
   assert.equal(closingUpdate({ closing: freshClosing() }, { ...room, enemyCrowns: 3 }).active, false);
   assert.equal(closingUpdate({ closing: freshClosing() }, { ...room, turn: 40 }).active, false);
@@ -559,6 +562,10 @@ test('funnel the empire into its heaviest stack and hold it until it can pay', (
 });
 
 test('hand the plan to the closing column only while the layer is on', () => {
+  // The wiring, not the sprawl gate: six crowns are enough once the gate is
+  // asked for explicitly, which keeps the fixture small (the measured default
+  // and its plateau are asserted in the case above).
+  process.env.BOT3_CLOSING_CROWNS = '6';
   const army = [
     { id: 1, team: 1, army: 300, land: 9, dead: 0 },
     { id: 2, team: 2, army: 90, land: 6, dead: 0 },
@@ -592,6 +599,7 @@ test('hand the plan to the closing column only while the layer is on', () => {
     assert.ok(baseline[0].score < closed[0].score);
   } finally {
     delete process.env.BOT3_CLOSING;
+    delete process.env.BOT3_CLOSING_CROWNS;
   }
 });
 
@@ -1951,7 +1959,7 @@ test('stand the closing column down on a swamp-heavy clear room while land trail
   ];
   const swamp = 204;
   const build = (terrain) => {
-    const b = createBoard(4, 6, 1);
+    const b = createBoard(4, 8, 1);
     b.grid_type.fill(terrain);
     b.grid_type[0] = 101;
     b.army_cnt[0] = 20;
@@ -1961,7 +1969,7 @@ test('stand the closing column down on a swamp-heavy clear room while land trail
     b.army_cnt[2] = 4;
     b.grid_type[6] = 1;
     b.army_cnt[6] = 60;
-    for (let i = 12; i < 18; i++) {
+    for (let i = 12; i < 22; i++) {
       b.grid_type[i] = 102;
       b.army_cnt[i] = 3;
     }
