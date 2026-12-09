@@ -170,3 +170,9 @@ pnpm run eval:relay-improved:compare data/scratch/relay-improved-results.jsonl
 | `fog.js` | `strike` / `strikeTurn` | 1600 / 200 | 迷雾后半局把打得动的敌格抬到合并之上 |
 
 回退到 round 1：`BOT3_FOG_STRIKE=0 BOT3_SERIAL_MIRRORBUILD=0`（逐局回到 42/45/43/43/55/54，已知）。回退到原始基线：`BOT3_SERIAL=0 BOT3_CLOSING_CROWNS=6 BOT3_FOG_HOMES=0 BOT3_FOG_INVEST=0`。
+
+## 第 3 轮：中局军力 / 主城曲线（无默认值改动）
+
+上一张表的六个格就是当前默认配置。第 3 轮针对「中局主城/增兵曲线」做了 12 组扫描（每组 192 局明牌），**没有任何一组在目标格（`relay/关` 44、`anti/关` 43）上抬高一胜而不让另一格退化**，因此没有默认值改动：默认复测 384 局逐格与本表逐格相同（298 胜 58 负 28 超时，`round3-econ-results.jsonl` / `round3-econ-summary.json`）。
+
+两条关键读数：（1）主城上限 `limit` 在明牌房间从不绑定（`productiveTarget` 是对手主城数的函数，实测 9–27，我方整局只建到 5–10 座）；（2）胜负局的中局物资曲线几乎重合（`relay/关` t100 主城 4.75 对 4.41、兵力 497 对 498），所以中局主城数不是可加的一档，收益在收尾与出手层。逐 Tick 曲线、机制地图与全部负结果见 [ECON.md](ECON.md)。

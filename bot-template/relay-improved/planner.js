@@ -1167,9 +1167,9 @@ function chooseOrders(b, turn, leaderboard, multi) {
                   : outpost
                     ? 420
                     : city
-                      ? 195
+                      ? Math.max(195, land?.bank ?? 0)
                       : units[i] >= 100
-                        ? 150
+                        ? Math.max(150, land?.bank ?? 0)
                         : 105;
         propose(
           backup && i === site
