@@ -53,6 +53,12 @@ test('serial: config keeps the measured defaults and takes overrides', () => {
   assert.equal(over.cut, 0);
   const fromEnv = config({}, { BOT3_SERIAL_FILL: '70' });
   assert.equal(fromEnv.fill, 70);
+  // Mirror switches (MIRROR.md): the build floor is relaxed only in a duel that
+  // the strict shadow streak proved, and the thickening weight stays off.
+  assert.equal(base.mirrorBuild, 50);
+  assert.equal(base.mirrorFill, 0);
+  assert.equal(base.kill, 0, 'a payable crown strike must not outbid the burst paint');
+  assert.equal(base.cutWeight, 4);
 });
 
 test('serial: the burst lifts a neutral paint above a marching merge', () => {
@@ -121,6 +127,26 @@ test('serial: build discipline drops a lone rear city and keeps a front anchor',
   units[id(6, cols, 0, 0)] = 100;
   applySerial(config({}, {}), ctxOf(b, me, units, 10), [rich]);
   assert.equal(rich.score, 700);
+});
+
+test('serial: the mirror flag relaxes the build floor', () => {
+  const me = 1;
+  const cols = 6;
+  const rear = id(6, cols, 0, 0);
+  const b = board(6, cols, me, [
+    [rear, me, 60],
+    [id(6, cols, 5, 5), 2, 10],
+  ]);
+  const units = Float64Array.from(b.army_cnt);
+  const make = () => ({ score: 700, from: rear, to: rear, mode: 0, build: 'b', send: 0 });
+  const ordinary = make();
+  applySerial(config({}, {}), ctxOf(b, me, units, 120), [ordinary]);
+  assert.ok(ordinary.score < 0, 'a tempo room keeps the 100-army discipline');
+  const duel = make();
+  const ctx = ctxOf(b, me, units, 120);
+  ctx.mirror = true;
+  applySerial(config({}, {}), ctx, [duel]);
+  assert.equal(duel.score, 700, 'a mirror duel buys the city at the engine price');
 });
 
 test('serial: a threatened home hands the tick back untouched', () => {
