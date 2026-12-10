@@ -722,7 +722,7 @@ test('default the fog belief, spread, crown and raid experiments off', () => {
   // ENDGAME.md: the crown ceiling and the 100-army rear crown are on by default.
   assert.equal(d.homes, 8);
   assert.equal(d.invest, true);
-  assert.equal(d.maze, false);
+  assert.equal(d.maze, true);
   assert.equal(d.aimLead, DEFAULT_AIM_LEAD);
   assert.equal(d.aimLeadSwamp, DEFAULT_SWAMP_LEAD);
   assert.ok(d.aimLeadSwamp > d.aimLead);
@@ -781,7 +781,7 @@ test('price the heaviest stack strike above the rest once the lead turn opens', 
   }
 });
 
-test('keep the fog layer off corridor boards unless it is asked for', () => {
+test('price corridor boards with the fog layer unless it is asked off', () => {
   const army = [
     { id: 1, team: 1, army: 300, land: 9, dead: 0 },
     { id: 2, team: 2, army: 90, land: 6, dead: 0 },
@@ -800,13 +800,13 @@ test('keep the fog layer off corridor boards unless it is asked for', () => {
   };
   process.env.BOT3_FOG = '1';
   try {
-    const off = build();
-    chooseOrders(off, 80, army, false);
-    assert.equal(off.fogLayer, undefined);
     const on = build();
-    process.env.BOT3_FOG_MAZE = '1';
     chooseOrders(on, 80, army, false);
     assert.notEqual(on.fogLayer, undefined);
+    const off = build();
+    process.env.BOT3_FOG_MAZE = '0';
+    chooseOrders(off, 80, army, false);
+    assert.equal(off.fogLayer, undefined);
   } finally {
     delete process.env.BOT3_FOG;
     delete process.env.BOT3_FOG_MAZE;
@@ -1613,6 +1613,72 @@ test('stand the corridor layer down when the rival economy outgrows ours', () =>
   assert.equal(fogMazeEconGate({ bound: 3, ours: 2 }, 300, config), false);
   // The gate is switched off with the knob at 0.
   assert.equal(fogMazeEconGate(rival, 80, fogMazeConfig({}, { BOT3_FOG_MAZE_ECON: '0' })), false);
+});
+
+test('price a fog corridor with the corridor reserve, paint score and harass bonus', () => {
+  // The corridor layer is the only owner of a fogged maze, so its reserve,
+  // capture score and harass bonus are the shipped defaults (BOT3_MAZE.md).
+  const on = fogMazeConfig({}, {});
+  assert.equal(on.guess, 26);
+  assert.equal(on.capture, 350);
+  assert.equal(on.harass, 200);
+  const tuned = fogMazeConfig(
+    {},
+    { BOT3_FOG_MAZE_GUESS: '12', BOT3_FOG_MAZE_CAPTURE: '120', BOT3_FOG_MAZE_HARASS: '0' },
+  );
+  assert.deepEqual([tuned.guess, tuned.capture, tuned.harass], [12, 120, 0]);
+});
+
+// A fog corridor with four crowns and one 120-unit rear city. The stock crown
+// ceiling is priced off the mobile army (400 - 20 land = 380 -> limit 3), so the
+// stock path refuses a fifth crown; only the corridor economy raises it.
+function corridorEconomyFixture() {
+  const b = createBoard(5, 7, 1);
+  b.grid_type.fill(201);
+  for (let i = 14; i <= 20; i++) b.grid_type[i] = 200;
+  for (const [cell, code, army] of [
+    [14, 101, 10],
+    [15, 101, 10],
+    [16, 51, 120],
+    [17, 101, 10],
+    [18, 101, 10],
+  ]) {
+    b.grid_type[cell] = code;
+    b.army_cnt[cell] = army;
+  }
+  b.fogMode = true;
+  return b;
+}
+
+const CORRIDOR_DUEL = [
+  { id: 1, team: 1, army: 400, land: 20, dead: 0 },
+  { id: 2, team: 2, army: 400, land: 20, dead: 0 },
+];
+
+test('buy a corridor crown only inside the crown-economy gate', () => {
+  // Equal land, no remembered rival crown, turn 300: the room is a duel and the
+  // corridor economy raises the ceiling so the rear stack becomes income.
+  const crowns = (board, army = CORRIDOR_DUEL) =>
+    chooseOrders(board, 300, army, false)
+      .filter((op) => op.build === 'c')
+      .map((op) => op.from);
+  assert.deepEqual(crowns(corridorEconomyFixture()), [16]);
+  // Off the gate the stock ceiling refuses the crown (4 crowns >= limit 3).
+  process.env.BOT3_FOG_MAZE_CROWN_HOMES = '0';
+  try {
+    assert.deepEqual(crowns(corridorEconomyFixture()), []);
+  } finally {
+    delete process.env.BOT3_FOG_MAZE_CROWN_HOMES;
+  }
+  // A land race that is not even is not this gate's room (and the open-map fog
+  // economy is priced off a land *lead*, so being behind opens neither).
+  assert.deepEqual(
+    crowns(corridorEconomyFixture(), [
+      { id: 1, team: 1, army: 400, land: 20, dead: 0 },
+      { id: 2, team: 2, army: 400, land: 40, dead: 0 },
+    ]),
+    [],
+  );
 });
 
 test('default the maze fog bundle on with the crown-economy gate armed', () => {

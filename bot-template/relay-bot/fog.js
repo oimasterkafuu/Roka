@@ -241,10 +241,14 @@ function fogConfig(overrides = {}, env = process.env) {
     // separated islands make an unguarded front chase expensive.
     aimLeadSwamp: overrides.aimLeadSwamp ?? number(env.BOT3_FOG_SWAMP_LEAD, DEFAULT_SWAMP_LEAD, 0, 200),
     swampShare: overrides.swampShare ?? number(env.BOT3_FOG_SWAMP_SHARE, 0.55, 0, 1),
-    // Keep the whole layer off corridor maps by default: the maze planner
-    // already owns that shape and the fog column only adds one-game noise
-    // there (the measured matrix in BOT3_FOG.md shows a -1 flip).
-    maze: overrides.maze ?? flag(env.BOT3_FOG_MAZE, false),
+    // Corridor rooms. On by default: a fogged maze has no front planner
+    // (`single` is clear-serial only), the maze layer stands down once the
+    // rival crown is remembered and the fog vision radius is one, so without
+    // this layer the stock expansion path runs with an infinite objective
+    // field and a corridor tick goes to own-merges. Measured on the relay fog
+    // cell together with the corridor reserve and the objective field (see
+    // BOT3_MAZE.md); the open fog rooms keep their own path byte for byte.
+    maze: overrides.maze ?? flag(env.BOT3_FOG_MAZE, true),
     expand: overrides.expand ?? flag(env.BOT3_FOG_EXPAND, false),
     // Fog crown economy (ENDGAME.md). A fog single-line room has no `single`
     // front planner, so the crown ceiling falls back to one crown per ~185

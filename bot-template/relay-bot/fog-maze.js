@@ -103,8 +103,12 @@ const DEFAULT_DEEP = true;
 // goal-advance gather term (~285) or the empire keeps merging in front of the
 // rival column instead of taking the cell. On the round-4 relay the optimum was
 // 240 (21/32 against 19/32 at 0); the round-5 relay keeps the same 21/32 with
-// the bonus off and loses a game with it, so it is opt-in.
-const DEFAULT_HARASS = 0;
+// the bonus off and loses a game with it, so it stayed opt-in while the layer
+// was measured alone. With the objective field live (`mazeFogRoom`) the mirror
+// duel needs it: the visible rival frontier is the only place a corridor can
+// convert land, and a plain attack there otherwise loses the tick to the gather
+// term.
+const DEFAULT_HARASS = 200;
 // Corridor lane discipline (the maze layer's bookkeeping, off by default there).
 const DEFAULT_LANE = true;
 // Stand-down guards. `known` (no rival crown remembered) is the measured one:
@@ -195,12 +199,46 @@ const DEFAULT_ECON_TURN = 52;
 const DEFAULT_ECON_UNTIL = 0;
 // Length of the trailing window the median is taken over (non-growth ticks).
 const DEFAULT_ECON_WINDOW = 16;
+// Corridor crown economy (`crownTurn`, `crownLand`). The layer's own objective
+// field is the only objective a fogged corridor keeps, so the crown ceiling is
+// what a corridor duel stalls on: the stock ceiling is one crown per ~185 mobile
+// army, i.e. three or four for a whole game, and both seats of a fog mirror sit
+// on three crowns and spend the tick merging into each other. The open-map fog
+// economy is gated on a land *lead* (`DEFAULT_ECON_LAND`), which a corridor
+// mirror never has (the land race is even), so it never opens there. This gate
+// classifies the room instead: no remembered crown, an even land race and a
+// corridor board is a duel, and a duel is decided by income. `crownLand` is the
+// allowed land imbalance in percent of the rival's land (25 = within a quarter).
+const DEFAULT_CROWN_TURN = 250;
+const DEFAULT_CROWN_LAND = 25;
+// Crown ceiling the corridor economy raises the stock limit to. The fog layer's
+// ceiling (`./fog` `homes`) is shared with the open fog rooms; the corridor keeps
+// its own so the two can be measured apart.
+const DEFAULT_CROWN_HOMES = 8;
+// Keep the corridor economy when a rival crown is remembered. Off is the
+// measured default: `known` already stands the layer down at that point and the
+// economy is a pre-contact classification.
+const DEFAULT_CROWN_KNOWN = false;
+// Units a rear stack has to hold before the corridor economy spends it on a
+// crown. The open fog economy uses 100 (one crown per 100 army); a corridor
+// duel runs on a few hundred army in total, so a lower bar is what actually
+// converts the lead into income. See BOT3_MAZE.md for the measured ladder.
+const DEFAULT_CROWN_MASS = 100;
 // Reserve per remaining step toward the objective: a fogged cell can hide any
-// number of units and a corridor has no detour.
-const DEFAULT_GUESS = 6;
+// number of units and a corridor has no detour. This is the *only* corridor
+// reserve in the planner (`fogGuess`), so it prices the column whether this
+// layer or `./fog` owns the frame. Re-measured on the relay fog cell with the
+// fog layer live: 6 (the pre-fog-layer value) is far too eager and walks the
+// lead stack into hidden garrisons, and the plateau is 20-28 (see the ladder in
+// BOT3_MAZE.md). 26 is the middle of it.
+const DEFAULT_GUESS = 26;
 // A forward neutral capture has to beat the own-merge march term (which caps
-// near 230), because that term is what the traced frames spend the tick on.
-const DEFAULT_CAPTURE = 150;
+// near 230), because that term is what the traced frames spend the tick on. A
+// corridor mirror is a paint race, so the bonus has to outrank the fog
+// column's own merge cap as well: on the 64-game relay fog cell 300/350/375/400
+// measure 44/48/45/42 wins (BOT3_MAZE.md), i.e. 350 is the top and a wider
+// bonus overshoots into over-extension.
+const DEFAULT_CAPTURE = 350;
 // Multi-line: how many distinct corridor branches the sixteen orders may spread
 // over, and the reward for a move that walks one of them.
 const DEFAULT_BRANCHES = 0;
@@ -300,6 +338,12 @@ function fogMazeConfig(overrides = {}, env = process.env) {
     econTurn: overrides.econTurn ?? number(env.BOT3_FOG_MAZE_ECON_TURN, DEFAULT_ECON_TURN, 0, 100000),
     econUntil: overrides.econUntil ?? number(env.BOT3_FOG_MAZE_ECON_UNTIL, DEFAULT_ECON_UNTIL, 0, 100000),
     econWindow: overrides.econWindow ?? number(env.BOT3_FOG_MAZE_ECON_WINDOW, DEFAULT_ECON_WINDOW, 1, 512),
+    // Corridor crown economy (see `DEFAULT_CROWN_TURN`).
+    crownTurn: overrides.crownTurn ?? number(env.BOT3_FOG_MAZE_CROWN_TURN, DEFAULT_CROWN_TURN, 0, 100000),
+    crownLand: overrides.crownLand ?? number(env.BOT3_FOG_MAZE_CROWN_LAND, DEFAULT_CROWN_LAND, 0, 1000),
+    crownHomes: overrides.crownHomes ?? number(env.BOT3_FOG_MAZE_CROWN_HOMES, DEFAULT_CROWN_HOMES, 0, 32),
+    crownKnown: overrides.crownKnown ?? flag(env.BOT3_FOG_MAZE_CROWN_KNOWN, DEFAULT_CROWN_KNOWN),
+    crownMass: overrides.crownMass ?? number(env.BOT3_FOG_MAZE_CROWN_MASS, DEFAULT_CROWN_MASS, 30, 100000),
     // Land-drop guard (see `fogMazeProgress`, 0 = off).
     drop: overrides.drop ?? number(env.BOT3_FOG_MAZE_DROP, bundle ? DEFAULT_MAZEFOG3_DROP : 0, 0, 1000),
     // Paint cap (see `fogMazePaintCap`, 0 = off). Score ceiling for a column
@@ -526,6 +570,11 @@ module.exports = {
   DEFAULT_ECON_TURN,
   DEFAULT_ECON_UNTIL,
   DEFAULT_ECON_WINDOW,
+  DEFAULT_CROWN_TURN,
+  DEFAULT_CROWN_LAND,
+  DEFAULT_CROWN_HOMES,
+  DEFAULT_CROWN_KNOWN,
+  DEFAULT_CROWN_MASS,
   DEFAULT_MAZEFOG3_DROP,
   DEFAULT_BRANCHES,
   DEFAULT_BRANCH,

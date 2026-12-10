@@ -345,3 +345,79 @@ NO_GATE=1 node bot-template/relay-bot/training/compare.cjs /tmp/mzfix-full.jsonl
 - 走廊「反乒乓」（禁止把上一 Tick 刚收到的兵原路送回）：触发 123 次/局、改动 24/192 局的走法，但**一局胜负都没翻**，已移除，不留开关。
 - 留出集（种子 33-48，真实未见地图）上的净收益远小于 1-32 种子：清晰三格 350 对 250 是 77 胜对 73 胜；`CROWN=0` 对 `CROWN=4`（relay+apex、两种模式）是 78 胜对 83 胜。也就是说 32 种子矩阵上的大幅提升有一部分是确定性镜像被放大的结果，方向为正但幅度要按留出集理解。
 - 随机图防退化屏幕（种子 1-8，`random/relay`）逐格与 `results/regression-baseline-results.jsonl` 完全一致（清晰 6/6/4、迷雾 7/7/2），因为三处改动都在 `isMazeBoard` 之后。
+## 第 21 轮：走廊迷雾经济（relay 迷宫迷雾单线 25 → 46）
+
+### 归因
+
+整层迷雾在走廊上是死的：`fog.js` 的 `DEFAULT_MAZE = false` 让 `planner.js` 的 `fogOpen` 在迷宫里恒为假，而 `mazeFogBase` 又要求
+`!(known && targets.length)` —— 迷雾局里只要记起一个对手王冠（镜像局在 60-100 Tick 就会记起），迷宫层也立刻退场。于是中局只剩
+「没有目标场的普通扩张」：`single` 是 clear-serial 专用，`goal` 全 INF，单线 Tick 花在自己人之间的合并上，双方 3 个王冠谁也吃不下谁
+（14 个 1000 Tick 超时）。三处必须一起改，单独开一层反而更差（实测：只开层 44/10/10、只抬储备 38/16/10、一起 53/2/9）。
+
+### 实现（全部锁在 `isMazeBoard` + 迷雾 + 单线/走廊上）
+
+| 位置                                  | 改动                                                                                                                            |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `fog.js` `maze` 默认值                | `false` → `true`：迷雾局走廊也开始跑 `./fog` 的列/打击/经济（开放图逐字节不变）                                                  |
+| `planner.js` `mazeFogTargets` 门控    | `mazeFogOpen` → `mazeFogRoom && !clearSerial`：层退场（`known`/`endTurn`）后目标场仍然存在，终局不再回落成自我合并                |
+| `planner.js` `fogGuess`               | 走廊只有一个储备值：`fogMaze ? fogMazeCfg.guess : fogCfg.guess`（原先迷宫层当家时用 6，一退场就跳到 16，两个值互相打架）        |
+| `fog-maze.js` `DEFAULT_GUESS`         | `6` → `26`：走廊无绕路，6 的储备等于把主列走进雾里的驻军；20-28 是平台（见下）                                                   |
+| `fog-maze.js` `DEFAULT_CAPTURE`       | `150` → `350`：走廊镜像是一场涂色比赛，涂色分要压过迷雾列的合并封顶                                                              |
+| `fog-maze.js` `DEFAULT_HARASS`        | `0` → `200`：目标场常开之后，可见对手前沿是走廊唯一能把兵力换成地的地方                                                          |
+| `planner.js` `mazeEcon` + `fogBuild`  | 走廊王冠经济：`crownTurn` 之后、没有记住王冠、双方陆地持平时提高王冠上限并在 100 兵后方升级王冠（镜像双方各 3 个王冠的僵局）    |
+
+`mazeEcon` 的陆地判据是「持平」而不是开放图的「领先」（`DEFAULT_ECON_LAND = 1.3`）：走廊镜像的陆地比恒为 1.0，开放图那条门永远不开。
+
+### 实测（种子 1-32，`relay,anti,apex` × `000,010`，384 局，默认值）
+
+| 格子                | 候选 W/L/T | 基线 W/L/T |  Δwin | 结论          |
+| ------------------- | ---------- | ---------- | ----: | ------------- |
+| relay/maze/fog      | **46/17/1**| 25/25/14   | +32.8pp | 71.9%，达标  |
+| relay/maze/clear    | 31/31/2    | 31/31/2    |   0pp | 逐字节不变    |
+| anti/maze/fog       | 49/5/10    | 42/19/3    | +10.9pp | 无退化       |
+| anti/maze/clear     | 60/1/3     | 60/1/3     |   0pp | 逐字节不变    |
+| apex/maze/fog       | 61/0/3     | 59/3/2     |  +3.1pp | 无退化       |
+| apex/maze/clear     | 44/18/2    | 44/18/2    |   0pp | 逐字节不变    |
+
+随机图回归格（`MAPS=random OPPONENTS=relay MODES=000,010`，种子 1-8，32 局）：13/13/6，与 `results/regression-baseline-results.jsonl`
+配对逐局一致（0 个翻转，Δ 0.0pp）—— 新规则全部锁在 `isMazeBoard` 上。
+
+### 未参与调参的种子（默认配置，relay/maze/fog）
+
+| 种子   | 候选 W/L/T | 对手基线 W/L/T |  Δwin |
+| ------ | ---------- | -------------- | ----: |
+| 1-32   | 46/17/1    | 25/25/14       | +32.8pp |
+| 33-64  | 35/27/2    | 25/25/14       | +15.6pp |
+| 65-96  | 43/17/4    | 25/25/14       | +28.1pp |
+
+三个种子段合计 124/192（64.6%）对基线 75/192（39.1%）。1-32 段是调参段，数字偏高；33-64 段最保守（54.7%），三段的共同结论是
+「真实变强约 +15~+28pp」，而不是某一段的峰值。
+
+### 储备 / 涂色分扫描（种子 1-32，relay/maze/fog，64 局）
+
+`guess`：6 → 38 胜、12 → 40、16 → 41、20/24 | 26/28 → 46 | 48、30 → 38；`capture`（`guess=24`）：300/350/375/400 → 44/48/45/42。
+`startTurn` 抬到 500 以上同样能到 42（走廊层中局完全退场），说明真正起作用的是「目标场 + 迷雾列 + 单一储备」，而不是本层的中局涂色；
+但 46 需要本层的涂色分与储备一起工作，故保留中局。
+
+### 新开关（与 `frozen/` 副本无重名，A/B 只影响候选侧）
+
+| 变量                              | 默认 | 含义                                                     |
+| --------------------------------- | ---- | -------------------------------------------------------- |
+| `BOT3_FOG_MAZE`                   | **开** | 迷雾局走廊是否跑 `./fog`（`=0` 回到旧路径）             |
+| `BOT3_FOG_MAZE_GUESS`             | `26` | 走廊储备（唯一来源，`=0` 退化为原样前进）                |
+| `BOT3_FOG_MAZE_CAPTURE`           | `350`| 前进涂色分（`=0` 关闭）                                  |
+| `BOT3_FOG_MAZE_HARASS`            | `200`| 打可见对手前沿的固定加成（`=0` 关闭）                    |
+| `BOT3_FOG_MAZE_CROWN_TURN`        | `250`| 走廊王冠经济最早生效 Tick（`0` = 开局即可）              |
+| `BOT3_FOG_MAZE_CROWN_LAND`        | `25` | 允许的陆地失衡百分比（`0` = 必须完全持平）               |
+| `BOT3_FOG_MAZE_CROWN_HOMES`       | `8`  | 走廊王冠上限（`0` 关闭经济）                             |
+| `BOT3_FOG_MAZE_CROWN_MASS`        | `100`| 后方升级王冠所需兵力                                     |
+| `BOT3_FOG_MAZE_CROWN_KNOWN`       | 关   | 记住对手王冠后是否仍保留经济                             |
+
+复现：
+
+```sh
+WORKERS=8 MAPS=maze OPPONENTS=relay MODES=010 SEED_FROM=1 SEED_TO=32 \
+  OUT=data/scratch/a32.jsonl node bot-template/relay-bot/training/evaluate-matrix.cjs
+NO_GATE=1 node bot-template/relay-bot/training/compare.cjs data/scratch/a32.jsonl \
+  bot-template/relay-bot/results/maze-baseline-results.jsonl
+```

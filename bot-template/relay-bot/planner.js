@@ -760,9 +760,12 @@ function chooseOrders(b, turn, leaderboard, multi) {
   // Objective on a fogged corridor board: remembered crowns first (they are the
   // win condition), then the visible rival frontier plus the far anchors of the
   // passable tree (see ./fog-maze). Without it `goal` stays infinite and every
-  // advance rule is dead.
+  // advance rule is dead. The layer itself stands down late (`endTurn`) and once
+  // a rival crown is remembered, but the field has to stay: on a corridor there
+  // is no `single` front planner to take over, so dropping it hands the endgame
+  // back to own-merges.
   const mazeFogTargets =
-    mazeFogOpen && !targets.length
+    mazeFogRoom && !clearSerial && !targets.length
       ? fogMazeObjective(b, { homes, enemies }, fogMazeCfg).targets
       : null;
   // Multi-line corridor rooms: the sixteen orders have to walk *different*
@@ -812,7 +815,9 @@ function chooseOrders(b, turn, leaderboard, multi) {
       : { active: false };
   const fogColumn = fog.active === true && (mazeFogOpen ? fogMazeCfg.column : fogCfg.column);
   const fogStrike = fogOpen && fogCfg.strike > 0 && turn >= fogCfg.strikeTurn ? fogCfg : null;
-  const fogGuess = mazeFogOpen ? fogMazeCfg.guess : fogCfg.guess;
+  // One corridor reserve, whichever layer owns the frame: on a maze the
+  // reserve is the only thing pricing the steps the fog hides (./fog-maze).
+  const fogGuess = fogMaze ? fogMazeCfg.guess : fogCfg.guess;
   const fogReserve =
     fogColumn && (fogGuess || oracle)
       ? fogRequired(required, goal, fogOracleReserve(fogGuess, oracle, oracleCfg))
@@ -1050,7 +1055,24 @@ function chooseOrders(b, turn, leaderboard, multi) {
     turn >= fogCfg.econTurn &&
     targets.length >= fogCfg.econCrowns &&
     (fogCfg.econLand <= 0 || (enemyLand > 0 && fogLandLead >= fogCfg.econLand));
+  // Corridor crown economy (see ./fog-maze). The maze layer stands down at
+  // `endTurn` and its objective field is the only thing a fogged corridor keeps
+  // after that, so the stock crown ceiling (one per ~185 mobile army, i.e. three
+  // or four for a whole game) is what a corridor mirror stalls on: both seats sit
+  // on three crowns and spend the tick merging. The open-map economy gate above
+  // is priced off the land ratio, which a corridor mirror keeps at 1.0, so it
+  // never opens there. This one is a room classification instead: an even land
+  // race with no known crown on a corridor board is a duel, and a duel is where
+  // income decides.
+  const mazeEcon =
+    mazeFogRoom &&
+    !clearSerial &&
+    turn >= fogMazeCfg.crownTurn &&
+    !(!fogMazeCfg.crownKnown && targets.length) &&
+    enemyLand > 0 &&
+    Math.abs(self.land - enemyLand) * 100 <= enemyLand * fogMazeCfg.crownLand;
   if (fogEconomy && fogCfg.homes) limit = Math.max(limit, fogCfg.homes);
+  if (mazeEcon && fogMazeCfg.crownHomes) limit = Math.max(limit, fogMazeCfg.crownHomes);
   // Island crowns (see ./land): a crown on a rear island is safe income on a
   // swamp-heavy archipelago room, and the stock ceiling is priced by mobile
   // army, not by what the map can support. Inert at 0.
@@ -1155,9 +1177,9 @@ function chooseOrders(b, turn, leaderboard, multi) {
       // every build and leave the empire on two crowns for 1000 ticks. A fog
       // crown only needs to be out of the current line of contact.
       const fogBuild =
-        fogEconomy &&
+        (fogEconomy || mazeEcon) &&
         fogCfg.invest &&
-        units[i] >= 100 &&
+        units[i] >= (mazeEcon ? fogMazeCfg.crownMass : 100) &&
         immediate[i] < units[i] &&
         homes.length < limit;
       if (
