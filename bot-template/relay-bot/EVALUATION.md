@@ -1,6 +1,11 @@
 # Relay 1v1 单线验收矩阵
 
-本模板的 1v1 单线实力用一组固定矩阵验收：**随机地图 + 标准地图大小 + 单线 + 迷雾关/开 + 32 种子换边 + 3 个对手 = 384 局**，每局上限 1000 Tick。对手里的 `relay` 是冻结在 `main` 最后一个版本的自己（[frozen/](frozen/README.md)），`anti` 是 Anti-Human，`apex` 是固定提交 `33fdac9` 的 Apex。
+本模板的 1v1 单线实力用两组固定矩阵验收，都是 **标准地图大小 + 单线 + 迷雾关/开 + 32 种子换边 + 3 个对手 = 384 局**，每局上限 1000 Tick：
+
+- `random` 地图（主验收矩阵，`pnpm run eval:relay`）；
+- `maze` 迷宫地图（迷宫基线矩阵，`pnpm run eval:relay:maze`）。
+
+对手里的 `relay` 是冻结在 `main` 最后一个版本的自己（[frozen/](frozen/README.md)，`feat/relay-maze` 起点已重新冻结到 `71608f9`，v3.18.0），`anti` 是 Anti-Human，`apex` 是固定提交 `33fdac9` 的 Apex。
 
 固定条件：
 
@@ -56,20 +61,59 @@
 | `baseline-*` | 合并前基线（上表，237/103/44） |
 | `round1-*` / `round2-*` / `round3-*` | 三个阶段各自的验收集（`round2-*` 是阶段 2 合并后的检查点） |
 | `round2-holdout-*` / `round3-holdout-*` | 留出集（种子 33–64） |
-| `maze-*` | 迷宫回归矩阵（32 局） |
+| `maze-*` | 旧迷宫回归矩阵（32 局，`advance` 闸门证据） |
+| `maze-baseline-*` | 迷宫基线矩阵（`feat/relay-maze` 起点，384 局） |
+| `regression-baseline-*` | 防退化屏幕（`feat/relay-maze` 起点，64 局） |
 | `post-merge-*` / `post-merge-holdout-*` | 全量并入 `relay-bot` 之后用冻结对照重跑的同一矩阵：**384/384 与 384/384 逐局一致**（结果与结束 Tick 全同），迷宫 32/32 一致 |
 
 （这些 JSON 是当时的运行记录，`settings.bot` 字段里保留着历史上的模板路径；注意与仓库根目录 `relay-bot/baseline-results.jsonl` 区分——后者是本模板更早一支 2048 局历史基线，见 [BASELINE.md](BASELINE.md)。）
 
-## 迷宫回归矩阵
+## 迷宫基线矩阵
 
-验收矩阵只跑 `random` 地图，所以单独留一个「relay × 迷宫 × 标准尺寸 × 明牌 × 单线 × 16 种子」（32 局）回归入口：
+`random` 地图的验收矩阵不覆盖走廊地形，所以迷宫单独跑同一套矩阵（对手 `relay`/`anti`/`apex` × 标准尺寸 × 单线 × 迷雾关/开 × 种子 1–32 换边 = 384 局）：
 
 ```sh
-pnpm run eval:relay:maze     # WORKERS / SEED_TO 可覆盖
+WORKERS=12 pnpm run eval:relay:maze     # 默认即 384 局；SEED_TO / WORKERS / OUT / SUMMARY 可覆盖
 ```
 
-它守的是 `RISK.md` 里唯一「未测量即生效」的路径（`advance.js` 依附前线规划器，而 `serial`/`closing`/`fog` 都以 800 格收口）。开/关两种默认值都测过：规则在迷宫里确实生效（32 局里 13 局结果或结束 Tick 变了），但净值零（各种子换边后都是 16/14/2），因此按「不把没量过的规则留在未测房间」加闸门：`advanceLayer()` 在走廊图上默认关闭，加闸门后 32 局逐局与关闭时一致。数据 `results/maze-*`。
+`feat/relay-maze` 分支起点的基线（候选与对照同源，`sourceSha256` 两边同为 `d6abf03…`，即 `main` `71608f9` 的逐字节冻结），数据 `results/maze-baseline-*`：
+
+| 对手 | 视野 | 胜/负/超时 | 胜率 |
+| --- | --- | --- | ---: |
+| relay | 关 | 31/31/2 | 48.4% |
+| relay | 开 | 25/25/14 | 39.1% |
+| anti | 关 | 60/1/3 | 93.8% |
+| anti | 开 | 42/19/3 | 65.6% |
+| apex | 关 | 44/18/2 | 68.8% |
+| apex | 开 | 59/3/2 | 92.2% |
+| 合计 | | 261/97/26 | **68.0%** |
+
+按对手汇总：`anti` 102/20/6（79.7%）、`apex` 103/21/4（80.5%）、`relay` 56/56/16（43.8%）。
+
+镜像标定：`relay` 两格的**决胜局**正好各 31/31 与 25/25，说明先后手与引擎执行顺序对称；胜率低于 50% 的部分全部是超时（迷雾单线镜像在迷宫里会互相卡住 14 局）。所以在这组矩阵上要证明提升，`relay` 两格必须明显超过上表的 48.4% / 39.1%，而不只是过 50%。
+
+`RISK.md` 里 `advance.js` 的迷宫闸门（`advanceLayer()` 在走廊图上默认关闭）由 `advance.test.cjs` 与 `strategy.test.cjs` 断言；闸门开关的逐局一致性来自旧的 32 局屏幕（`results/maze-*`），这组 384 局矩阵是它之上的更大样本。
+
+## 防退化屏幕
+
+改动过程中先用一个便宜的子集截住退化：`relay` 冻结对照 × `random` × 标准尺寸 × 单线 × 迷雾关/开 × 种子 1–16 换边 = **64 局**（种子是验收矩阵的前半）。它与验收矩阵同前缀、同模式位，所以每一局都能在完整矩阵里找到配对项。
+
+```sh
+WORKERS=12 pnpm run eval:relay:regress  # 默认即 64 局
+node bot-template/relay-bot/training/compare.cjs \
+  data/scratch/relay-regress.jsonl \
+  bot-template/relay-bot/results/regression-baseline-results.jsonl
+```
+
+`feat/relay-maze` 起点的参考成绩（同样是对照同源，镜像标定），数据 `results/regression-baseline-*`：
+
+| 对手 | 地图 | 视野 | 胜/负/超时 | 胜率 |
+| --- | --- | --- | --- | ---: |
+| relay | random | 关 | 14/14/4 | 43.8% |
+| relay | random | 开 | 14/14/4 | 43.8% |
+| 合计 | | | 28/28/8 | **43.8%** |
+
+两个视野格的决胜局都是 14/14，8 个超时是单线镜像的互锁。用 `compare.cjs` 对这份参考做配对比较：只要翻转出现「胜 → 负/超时」就是退化，屏幕通过后才值得跑完整 384 局。
 
 ## 当前默认值
 
@@ -91,8 +135,9 @@ pnpm run eval:relay:maze     # WORKERS / SEED_TO 可覆盖
 ```sh
 pnpm install --frozen-lockfile
 pnpm run build
-WORKERS=10 pnpm run eval:relay        # 384 局验收矩阵
-pnpm run eval:relay:maze              # 迷宫回归矩阵
+WORKERS=10 pnpm run eval:relay        # 384 局随机图验收矩阵
+WORKERS=12 pnpm run eval:relay:maze   # 384 局迷宫基线矩阵
+WORKERS=12 pnpm run eval:relay:regress # 64 局防退化屏幕（relay × random × 种子 1–16）
 pnpm run eval:relay:compare <候选.jsonl>  # 与基线配对比较（按 对手/地图/视野/队列/种子/出生位 对齐）
 ```
 

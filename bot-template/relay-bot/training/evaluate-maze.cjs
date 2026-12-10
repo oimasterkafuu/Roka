@@ -1,22 +1,24 @@
 'use strict';
 
-// Dedicated regression matrix: `relay` opponent x maze map x standard size x
-// clear (no fog) x single line x 16 seeds, i.e. 32 games capped at 1000 ticks.
+// Maze 1v1 baseline matrix: the acceptance matrix, but on corridor boards.
+// 3 opponents (relay control / anti / apex) x maze map x standard size x single
+// line x fog off/on x 32 seeds with swapped seats = 384 games at 1000 ticks.
 //
-// The acceptance matrix only covers `random` maps, so this is the guard for the
-// one layer that used to reach corridor boards unmeasured (`./advance`, see
-// RISK.md). It is a thin preset over `./evaluate-matrix`: everything can still
-// be overridden from the environment (SEED_TO=32, WORKERS=8, ...).
+//   pnpm run eval:relay:maze
+//
+// Thin preset over `./evaluate-matrix`: everything can still be overridden from
+// the environment (SEED_TO=16, WORKERS=10, OUT=..., SUMMARY=...). The recorded
+// baseline lives in `../results/maze-baseline-*` (see ../EVALUATION.md).
 const fs = require('node:fs');
 const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '../../..');
 const preset = {
   MAPS: 'maze',
-  OPPONENTS: 'relay',
-  MODES: '000',
+  OPPONENTS: 'relay,anti,apex',
+  MODES: '000,010',
   SEED_FROM: '1',
-  SEED_TO: '16',
+  SEED_TO: '32',
   OUT: 'data/scratch/relay-maze.jsonl',
   SUMMARY: 'data/scratch/relay-maze.json',
 };
