@@ -4,7 +4,7 @@
 // bot-template/relay-bot/training/evaluate-matrix.cjs runs, then emit the final combined data
 // and summary. Duplicate games are rejected so a part cannot be counted twice.
 //
-//   node bot-template/relay-bot/training/summarize.cjs /tmp/bot3-part-*.jsonl
+//   node bot-template/relay-bot/training/summarize.cjs /tmp/relay-bot-part-*.jsonl
 //
 // Without arguments, PARTS (comma separated) is used.
 const fs = require('node:fs');
@@ -66,14 +66,17 @@ function main() {
   validate(rows, options);
 
   const out = path.resolve(ROOT, process.env.OUT || 'data/scratch/relay-results.jsonl');
-  const summaryPath = path.resolve(ROOT, process.env.SUMMARY || 'data/scratch/relay-summary.json');
+  const summaryPath = path.resolve(
+    ROOT,
+    process.env.SUMMARY || 'data/scratch/relay-summary.json',
+  );
   fs.mkdirSync(path.dirname(out), { recursive: true });
   fs.writeFileSync(out, rows.map((row) => JSON.stringify(row)).join('\n') + '\n');
   const summary = summarize(rows, options);
   fs.mkdirSync(path.dirname(summaryPath), { recursive: true });
   fs.writeFileSync(summaryPath, JSON.stringify(summary, null, 2) + '\n');
   printTable(summary);
-  console.error(`[relay] merged ${files.length} parts into ${path.relative(ROOT, out)}`);
+  console.error(`[relay-bot] merged ${files.length} parts into ${path.relative(ROOT, out)}`);
 }
 
 try {

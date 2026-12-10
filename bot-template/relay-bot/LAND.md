@@ -211,3 +211,7 @@ NO_GATE=1 node bot-template/relay-bot/training/compare.cjs /tmp/g.jsonl
 # 逐 tick 探针（土地/兵力/王冠 + 漏斗谓词）
 SEED=bot3-baseline-3 MAP=mediterranean SEAT=0 node /tmp/med-probe.cjs
 ```
+
+### 6. 第 3 轮追加的两个默认关开关
+
+`BOT3_LAND_RACE` 与 `BOT3_LAND_BANK` 是同一族「明牌单线把兵换成地/主城」的开关，但**不要求沼泽比例**（因此它们会作用于 `random` 图，而上面所有 `heavy` 分支不会）。两者默认 0，逐局与基线一致；实测都是负结果，机制、扫描值与曲线证据见 [ECON.md](ECON.md)。

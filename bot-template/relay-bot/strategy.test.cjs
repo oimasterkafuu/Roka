@@ -29,6 +29,8 @@ const {
   DEFAULT_PAINT3,
   DEFAULT_PAINT3_SWAMP,
   DEFAULT_PAINT3_UNTIL,
+  DEFAULT_STRIKE_LEAD,
+  DEFAULT_STRIKE_LEAD_TURN,
   RAID_SCORE,
 } = require('./fog');
 const { fogMazeConfig, fogMazeProgress, fogMazeEconomy, fogMazeEconGate } = require('./fog-maze');
@@ -445,8 +447,9 @@ test('open the closing phase only on a dominated, crown-sprawling serial room', 
     enabled: true,
     maxBoard: 800,
     startTurn: 60,
-    minCrowns: 6,
+    minCrowns: 10,
     armyFloor: 1.35,
+    crownLead: 0,
     pushTurn: 0,
     pushScale: 0.75,
   });
@@ -460,9 +463,10 @@ test('open the closing phase only on a dominated, crown-sprawling serial room', 
     turn: 140,
     multi: false,
     size: 221,
-    army: 800,
+    army: 1100,
     enemyArmy: 500,
-    enemyCrowns: 7,
+    enemyCrowns: 14,
+    ourCrowns: 4,
     danger: 0,
   };
   assert.equal(closingUpdate(board, room).active, true);
@@ -471,6 +475,16 @@ test('open the closing phase only on a dominated, crown-sprawling serial room', 
   assert.equal(closingUpdate({ closing: freshClosing() }, { ...room, multi: true }).active, false);
   assert.equal(closingUpdate({ closing: freshClosing() }, { ...room, size: 900 }).active, false);
   assert.equal(closingUpdate({ closing: freshClosing() }, { ...room, army: 600 }).active, false);
+  // ENDGAME.md: the funnel is for a material edge, not a war of equals; a 1.3x
+  // lead still stands down.
+  assert.equal(closingUpdate({ closing: freshClosing() }, { ...room, army: 640 }).active, false);
+  // ... and the sprawl gate is what keeps the phase out of a mirror duel: a
+  // rival that keeps six crowns is not the crown-sprawl target it converts.
+  assert.equal(closingUpdate({ closing: freshClosing() }, { ...room, enemyCrowns: 6 }).active, false);
+  // Optional economy stand-down: a crown lead still stands the funnel down.
+  const leadCfg = closingConfig({}, { BOT3_CLOSING_LEAD: '2' });
+  assert.equal(closingUpdate({ closing: freshClosing() }, { ...room, ourCrowns: 18 }, leadCfg).active, false);
+  assert.equal(closingUpdate({ closing: freshClosing() }, { ...room, ourCrowns: 5 }, leadCfg).active, true);
   assert.equal(closingUpdate({ closing: freshClosing() }, { ...room, enemyCrowns: 3 }).active, false);
   assert.equal(closingUpdate({ closing: freshClosing() }, { ...room, turn: 40 }).active, false);
   // A threat pauses the plan instead of latching it away for the rest of the
@@ -550,6 +564,10 @@ test('funnel the empire into its heaviest stack and hold it until it can pay', (
 });
 
 test('hand the plan to the closing column only while the layer is on', () => {
+  // The wiring, not the sprawl gate: six crowns are enough once the gate is
+  // asked for explicitly, which keeps the fixture small (the measured default
+  // and its plateau are asserted in the case above).
+  process.env.BOT3_CLOSING_CROWNS = '6';
   const army = [
     { id: 1, team: 1, army: 300, land: 9, dead: 0 },
     { id: 2, team: 2, army: 90, land: 6, dead: 0 },
@@ -583,6 +601,7 @@ test('hand the plan to the closing column only while the layer is on', () => {
     assert.ok(baseline[0].score < closed[0].score);
   } finally {
     delete process.env.BOT3_CLOSING;
+    delete process.env.BOT3_CLOSING_CROWNS;
   }
 });
 
@@ -700,13 +719,66 @@ test('default the fog belief, spread, crown and raid experiments off', () => {
   assert.equal(d.raid, false);
   assert.equal(d.belief, false);
   assert.equal(d.spread, 0);
-  assert.equal(d.homes, 0);
+  // ENDGAME.md: the crown ceiling and the 100-army rear crown are on by default.
+  assert.equal(d.homes, 8);
+  assert.equal(d.invest, true);
   assert.equal(d.maze, false);
   assert.equal(d.aimLead, DEFAULT_AIM_LEAD);
   assert.equal(d.aimLeadSwamp, DEFAULT_SWAMP_LEAD);
   assert.ok(d.aimLeadSwamp > d.aimLead);
   const tuned = fogConfig({}, { BOT3_FOG_SCOUT: '1', BOT3_FOG_RAID: '1', BOT3_FOG_SPREAD: '4' });
   assert.deepEqual([tuned.scout, tuned.raid, tuned.spread], [true, true, 4]);
+});
+
+test('price the heaviest stack strike above the rest once the lead turn opens', () => {
+  // ENDGAME.md round 3: the strike lifts every beatable rival cell to the same
+  // score, so a fogged empire trades on its whole border and never assembles a
+  // stack that can take a crown. The heaviest stack gets its own price on top.
+  const defaults = fogConfig({}, {});
+  assert.equal(defaults.strikeLead, DEFAULT_STRIKE_LEAD);
+  assert.equal(defaults.strikeLeadTurn, DEFAULT_STRIKE_LEAD_TURN);
+  assert.equal(fogConfig({}, { BOT3_FOG_STRIKE_LEAD: '0' }).strikeLead, 0);
+  assert.equal(fogConfig({}, { BOT3_FOG_STRIKE_LEAD_TURN: '0' }).strikeLeadTurn, 0);
+  assert.equal(fogConfig({ strikeLead: 900 }, {}).strikeLead, 900);
+  const army = [
+    { id: 1, team: 1, army: 300, land: 9, dead: 0 },
+    { id: 2, team: 2, army: 90, land: 6, dead: 0 },
+  ];
+  // 3x5 board: crown at 0, the heavy stack at 6 next to a rival cell at 7, and a
+  // thin border cell at 2 next to a rival cell at 3.
+  const build = () => {
+    const b = createBoard(3, 5, 1);
+    b.grid_type.fill(200);
+    b.grid_type[0] = 101;
+    b.army_cnt[0] = 5;
+    b.grid_type[6] = 1;
+    b.army_cnt[6] = 60;
+    b.grid_type[2] = 1;
+    b.army_cnt[2] = 10;
+    b.grid_type[7] = 2;
+    b.army_cnt[7] = 3;
+    b.grid_type[3] = 2;
+    b.army_cnt[3] = 2;
+    b.fogMode = true;
+    return b;
+  };
+  process.env.BOT3_FOG = '1';
+  try {
+    const early = chooseOrders(build(), DEFAULT_STRIKE_LEAD_TURN - 50, army, false);
+    const late = chooseOrders(build(), DEFAULT_STRIKE_LEAD_TURN + 50, army, false);
+    // A serial room emits one order, so the comparison is the frame's own strike:
+    // it is the heavy stack's, and it gains exactly the lead bonus after the gate.
+    for (const orders of [early, late]) assert.deepEqual([orders[0].from, orders[0].to], [6, 7]);
+    assert.equal(late[0].score - early[0].score, DEFAULT_STRIKE_LEAD);
+    // With the bonus switched off the very same frames price identically, so the
+    // difference above is the knob and not the turn.
+    process.env.BOT3_FOG_STRIKE_LEAD = '0';
+    const flat = chooseOrders(build(), DEFAULT_STRIKE_LEAD_TURN + 50, army, false);
+    assert.equal(flat[0].score, early[0].score);
+  } finally {
+    delete process.env.BOT3_FOG;
+    delete process.env.BOT3_FOG_STRIKE_LEAD;
+  }
 });
 
 test('keep the fog layer off corridor boards unless it is asked for', () => {
@@ -1839,6 +1911,24 @@ test('arm the land-first layer only on a structurally swamp-heavy clear serial r
   assert.equal(landContext(b, room, crowns).develop, true);
   assert.equal(landContext(b, { ...room, single: false }, crowns).site, 0);
   assert.equal(landContext(b, room, landConfig({}, { BOT3_LANDFIRST: '0' })).site, 0);
+  // Round 3 (ECON.md): the post-burst land race and the rear army bank are wired
+  // on every clear serial board (not just a swamp-heavy one) and inert at 0.
+  assert.equal(landConfig({}, {}).race, 0);
+  assert.equal(landConfig({}, {}).bank, 0);
+  assert.equal(landConfig({}, {}).raceFrom, 51);
+  const race = landConfig({}, { BOT3_LAND_RACE: '200' });
+  // Only after the burst, only with the front planner open, only while trailing.
+  assert.equal(landContext(open, room, race).capture, 200);
+  assert.equal(landContext(open, { ...room, land: 20 }, race).capture, 0);
+  assert.equal(landContext(open, { ...room, turn: 50 }, race).capture, 0);
+  assert.equal(landContext(open, { ...room, single: false }, race).capture, 0);
+  assert.equal(landContext(open, { ...room, clearSerial: false }, race).capture, 0);
+  // A swamp-heavy board keeps taking the larger of the two boosts.
+  assert.equal(landContext(b, room, landConfig({}, { BOT3_LAND_RACE: '200', BOT3_LAND_CAPTURE: '130' })).capture, 200);
+  const bank = landConfig({}, { BOT3_LAND_BANK: '700' });
+  assert.equal(landContext(open, room, bank).bank, 700);
+  assert.equal(landContext(open, { ...room, single: false }, bank).bank, 0);
+  assert.equal(landContext(open, { ...room, clearSerial: false }, bank).bank, 0);
 });
 
 // Round 13: the punish recapture is gated on the structural swamp share, so a
@@ -1940,7 +2030,7 @@ test('stand the closing column down on a swamp-heavy clear room while land trail
   ];
   const swamp = 204;
   const build = (terrain) => {
-    const b = createBoard(4, 6, 1);
+    const b = createBoard(4, 8, 1);
     b.grid_type.fill(terrain);
     b.grid_type[0] = 101;
     b.army_cnt[0] = 20;
@@ -1950,7 +2040,7 @@ test('stand the closing column down on a swamp-heavy clear room while land trail
     b.army_cnt[2] = 4;
     b.grid_type[6] = 1;
     b.army_cnt[6] = 60;
-    for (let i = 12; i < 18; i++) {
+    for (let i = 12; i < 22; i++) {
       b.grid_type[i] = 102;
       b.army_cnt[i] = 3;
     }

@@ -10,22 +10,44 @@ const { BASELINE_COMMIT } = require('../../apex-bot/training/historical.cjs');
 
 const ROOT = path.resolve(__dirname, '../../..');
 const BOT_DIR = path.resolve(__dirname, '..');
+const BOT_ID = path.relative(ROOT, BOT_DIR).split(path.sep).join('/');
+// The `relay` opponent is the frozen copy of this template from `main` (see
+// `../frozen/README.md`), hashed separately so a run records exactly which
+// control was played.
+const RELAY_OPPONENT_DIR = path.join(BOT_DIR, 'frozen');
 
-function sourceHash() {
+function treeHash(directory) {
   const hash = createHash('sha256');
-  const files = fs.readdirSync(BOT_DIR).filter((file) => file.endsWith('.js'));
-  files.push(
-    ...fs
-      .readdirSync(path.join(BOT_DIR, 'baseline'))
-      .filter((file) => file.endsWith('.js'))
-      .map((file) => `baseline/${file}`),
-  );
+  // index.js is the standalone CLI wrapper; the strategy modules are what the
+  // harness loads, so the hash covers only those.
+  const files = fs
+    .readdirSync(directory)
+    .filter((file) => file.endsWith('.js') && file !== 'index.js');
+  // `baseline/` holds an older in-tree snapshot; keep it in the hash when it is
+  // there (the frozen control directory has none).
+  if (fs.existsSync(path.join(directory, 'baseline')))
+    files.push(
+      ...fs
+        .readdirSync(path.join(directory, 'baseline'))
+        .filter((file) => file.endsWith('.js'))
+        .map((file) => `baseline/${file}`),
+    );
+  // Content addressed: the tree path is not mixed in, so a byte identical
+  // template and control hash the same.
   for (const file of files.sort()) {
-    hash.update(`bot-template/relay-bot/${file}\0`);
-    hash.update(fs.readFileSync(path.join(BOT_DIR, file)));
+    hash.update(`${file}\0`);
+    hash.update(fs.readFileSync(path.join(directory, file)));
     hash.update('\0');
   }
   return hash.digest('hex');
+}
+
+function sourceHash() {
+  return treeHash(BOT_DIR);
+}
+
+function relayOpponentSourceHash() {
+  return treeHash(RELAY_OPPONENT_DIR);
 }
 
 function gitHead() {
@@ -151,9 +173,13 @@ function summarize(rows, options) {
     evaluatedCommit: gitHead(),
     sourceSha256: sourceHash(),
     settings: {
-      bot: 'bot-template/relay-bot',
+      bot: BOT_ID,
       historicalControlsCommit: BASELINE_COMMIT,
-      mapSize: 'official-small (0.34)',
+      relayOpponent: {
+        entry: 'bot-template/relay-bot/strategy.js',
+        sourceSha256: relayOpponentSourceHash(),
+      },
+      mapSize: 'standard 1v1 (normal, ratio 0.34)',
       large: false,
       ticks: options.ticks,
       seeds: options.seedsLabel,
@@ -182,6 +208,14 @@ function printTable(summary) {
         `${(cell.winRate * 100).toFixed(1)}% |`,
     );
   console.log('');
+  console.log('| opponent | games | win | loss | timeout | winRate |');
+  console.log('| --- | ---: | ---: | ---: | ---: | ---: |');
+  for (const [opponent, counts] of Object.entries(summary.byOpponent))
+    console.log(
+      `| ${opponent} | ${counts.games} | ${counts.win} | ${counts.loss} | ${counts.timeout} | ` +
+        `${(counts.winRate * 100).toFixed(1)}% |`,
+    );
+  console.log('');
   console.log(
     `total ${summary.total.games}: ${summary.total.win}W / ${summary.total.loss}L / ` +
       `${summary.total.timeout}T (${(summary.total.winRate * 100).toFixed(1)}% win, ` +
@@ -193,7 +227,9 @@ module.exports = {
   modeOf,
   ROOT,
   BOT_DIR,
+  BOT_ID,
   sourceHash,
+  relayOpponentSourceHash,
   gitHead,
   seedIndex,
   sortRows,

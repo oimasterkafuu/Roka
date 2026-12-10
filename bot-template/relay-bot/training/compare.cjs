@@ -1,6 +1,6 @@
 'use strict';
 
-// Compare a Bot(3.0) experiment result set with the recorded baseline.
+// Compare a result set with the recorded acceptance baseline (results/baseline-results.jsonl).
 //
 //   node bot-template/relay-bot/training/compare.cjs /tmp/candidate.jsonl
 //
@@ -12,7 +12,7 @@
 //
 // Gate: every relay cell must reach 65% and every other cell must reach 50%
 // without dropping below the paired baseline. Exits 1 when the gate fails;
-// set NO_GATE=1 to report only.
+// set NO_GATE=1 to report only. Per cell it prints win/loss/timeout and win rate.
 const fs = require('node:fs');
 const path = require('node:path');
 const { ROOT, parseRows } = require('./matrix.cjs');
@@ -38,8 +38,10 @@ function rate(rows) {
 
 function main() {
   const candidateFile = process.argv[2];
-  if (!candidateFile) throw new Error('usage: pnpm run eval:relay:compare <candidate.jsonl> [baseline.jsonl]');
-  const baselineFile = process.argv[3] || path.join(ROOT, 'bot-template/relay-bot/baseline-results.jsonl');
+  if (!candidateFile)
+    throw new Error('usage: pnpm run eval:relay:compare <candidate.jsonl> [baseline.jsonl]');
+  const baselineFile =
+    process.argv[3] || path.join(ROOT, 'bot-template/relay-bot/results/baseline-results.jsonl');
   const candidateRows = parseRows(fs.readFileSync(path.resolve(candidateFile), 'utf8'), candidateFile);
   const baselineRows = parseRows(fs.readFileSync(path.resolve(baselineFile), 'utf8'), baselineFile);
   if (!candidateRows.length) throw new Error('candidate has no rows');
