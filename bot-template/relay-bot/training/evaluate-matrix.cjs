@@ -1,12 +1,16 @@
 'use strict';
 
-// Batch runner for the Bot(3.0) 1v1 acceptance matrix.
+// Batch runner for the relay-bot 1v1 baseline matrix.
 //
 // Each seed shard is a separate Node process so the real engine and the mock
 // clock stay isolated. Shards run in parallel, but this command stays in the
 // foreground: it exits only after every shard in the requested range finished.
 //
 //   SEED_FROM=1 SEED_TO=4 WORKERS=4 node bot-template/relay-bot/training/evaluate-matrix.cjs
+//
+// Defaults describe the fixed baseline: 32 seeds x 2 seats x 3 opponents
+// (relay/anti/apex) on random standard-size single-line maps with fog off and on,
+// i.e. 384 games capped at 1000 ticks each.
 //
 // Output is written under data/scratch by default. Use OUT and SUMMARY
 // to keep per-batch files instead; bot-template/relay-bot/training/summarize.cjs can then
@@ -66,7 +70,7 @@ function runShard(seed, options) {
         return reject(error);
       }
       console.error(
-        `[relay] seed ${seed}: ${rows.length} games in ${((Date.now() - started) / 1000).toFixed(1)}s`,
+        `[relay-bot] seed ${seed}: ${rows.length} games in ${((Date.now() - started) / 1000).toFixed(1)}s`,
       );
       resolve(rows);
     });
@@ -76,13 +80,13 @@ function runShard(seed, options) {
 async function main() {
   const options = {
     from: integer('SEED_FROM', 1, 1, 100000),
-    to: integer('SEED_TO', 16, 1, 100000),
-    prefix: process.env.SEED_PREFIX || 'bot3-baseline',
+    to: integer('SEED_TO', 32, 1, 100000),
+    prefix: process.env.SEED_PREFIX || 'relay-improved-baseline',
     workers: integer('WORKERS', Math.min(8, require('node:os').availableParallelism?.() || 4), 1, 32),
     ticks: integer('TICKS', 1000, 1, 100000),
-    opponents: list('OPPONENTS', 'apex,anti,v2,relay'),
-    maps: list('MAPS', 'random,maze,archipelago,mediterranean'),
-    modes: list('MODES', '000,001,010,011'),
+    opponents: list('OPPONENTS', 'relay,anti,apex'),
+    maps: list('MAPS', 'random'),
+    modes: list('MODES', '000,010'),
     out: path.resolve(ROOT, process.env.OUT || 'data/scratch/relay-results.jsonl'),
     summary: path.resolve(ROOT, process.env.SUMMARY || 'data/scratch/relay-summary.json'),
   };
@@ -101,7 +105,7 @@ async function main() {
   };
 
   console.error(
-    `[relay] batch seeds=${seeds.length} workers=${options.workers} ticks=${options.ticks} ` +
+    `[relay-bot] batch seeds=${seeds.length} workers=${options.workers} ticks=${options.ticks} ` +
       `expected=${reportOptions.expectedRows} games`,
   );
   const rows = [];
@@ -123,7 +127,7 @@ async function main() {
   fs.writeFileSync(options.summary, JSON.stringify(summary, null, 2) + '\n');
   printTable(summary);
   console.error(
-    `[relay] wrote ${path.relative(ROOT, options.out)} and ${path.relative(ROOT, options.summary)}`,
+    `[relay-bot] wrote ${path.relative(ROOT, options.out)} and ${path.relative(ROOT, options.summary)}`,
   );
 }
 

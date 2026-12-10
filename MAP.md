@@ -83,7 +83,7 @@ src/game-engine.ts ── 对局核心（Tick 循环、战斗、连通、投降�
 │   ├── vendor/katex/       # 本地化 KaTeX（公式渲染）
 │   └── *.png / *.mp3 / 字体 # 地块贴图、音效、Quicksand/HYMaQiDuo 字体
 ├── scripts/                # 维护脚本（数据迁移、bot 冒烟测试、对局观测分析）
-├── bot-template/           # random-patch-bot（CLI 协议参考）、simple-strategy-bot、anti-human-bot、apex-bot、relay-bot（其余可服务端托管）
+├── bot-template/           # random-patch-bot（CLI 协议参考）、simple-strategy-bot、anti-human-bot、apex-bot、relay-bot（均可服务端托管）
 ├── data/                   # 运行时数据（gitignored）：users.bin / feeds.bin /
 │                           #   announcement.json / server-bots.json / github-stargazers.json / replays/*.rpl(+缓存)
 ├── dist/                   # tsc 构建产物（勿手改）
@@ -477,7 +477,7 @@ _一句话：Notification 权限引导 + 后台去重弹通知。_
 - **scripts/extract-replay-frames.mjs** — 回放转帧：从 `data/replays/<id>.rpl`（RKL1）经 `buildReplayFromActions` 校验、重建并展开逐 turn 全量帧，输出 `data/observe-<id>/frames.jsonl` + `meta.json`，供 replay-bot-decisions.mjs 与分析脚本使用。
 - **scripts/analyze-game.mjs** — 对局病理分析：基于 observe 目录帧 + 回放 ops 流，汇总逐 turn 双方 land/army、bot 大兵堆位置与距敌距离、进攻时间线。
 - **scripts/show-board.mjs** — 复盘打印：输出 observe 目录指定 turn 的 ASCII 棋盘与每格兵力。
-- **bot-template/relay-bot/** — 小图策略模板：`index.js` 支持 `BOT_ONCE=1`；`strategy.js` 提供托管入口；`opening.js` 裁剪棋盘并缓存至 Tick 24 的开局；`planner.js` 组合迷宫、迷雾、单线收尾和多线搜索。`baseline/` 为冻结原版 Relay，也是影子与队列预测的模型；`training/` 运行真实引擎、分片验收、配对比较和调参；`baseline-results.jsonl` 与 `baseline-summary.json` 是 PR 原始记录。`pnpm run test:relay` 运行 `relay.test.cjs` 与 `strategy.test.cjs`。
+- **bot-template/relay-bot/** — 小图策略模板：`index.js` 支持 `BOT_ONCE=1`；`strategy.js` 提供托管入口；`opening.js` 裁剪棋盘并缓存至 Tick 24 的开局；`planner.js` 组合迷宫、迷雾、单线收尾和多线搜索。`baseline/` 为冻结原版 Relay，也是影子与队列预测的模型；`training/` 运行真实引擎、分片验收、配对比较和调参；`baseline-results.jsonl` 与 `baseline-summary.json` 是 PR 原始记录。`pnpm run test:relay` 运行 `relay.test.cjs` 与 `strategy.test.cjs`。（1v1 单线的验收矩阵与机制见 `EVALUATION.md`：`serial.js` 单线仲裁、`advance.js` 明牌推进、`fog.js` 迷雾出手/主城经济、`closing.js` 收尾门控、`MIRROR.md` 镜像建城松绑、`RISK.md` 非验收模式静态审计；对照为 `frozen/` 里 `main` 最后版本的逐字节副本；`pnpm run eval:relay` 384 局、`pnpm run eval:relay:maze` 迷宫回归，数据在 `results/`）
 - **bot-template/random-patch-bot/** — socket 协议最小参考实现（独立 pnpm 包，仅依赖 socket.io-client）：进房、自动准备、周期发送 `room_heartbeat`、维护 diff 地图、每回合随机走子；协议细节另见 `static/develop-bot.html`。
 - **bot-template/apex-bot/** — 战役策略模板：`bot/` 包含图搜索、连通和规则预演、斩杀、最后一段重落座、皇冠经济及迷宫钩子；`bot/multiline.cjs` 和 `strategy.js` 保留并行指令与按序号确认队列。`test/` 纳入 `pnpm test`；`training/` 提供真实引擎评测与配对 bootstrap，历史对手由 `historical.cjs` 从固定 Git 提交加载。
 

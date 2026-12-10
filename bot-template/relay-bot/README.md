@@ -1,5 +1,23 @@
 # Relay
 
+现行 Relay 集成了原 Bot 3.0 的小图 1v1 策略研究，保留原版 Relay 的开局与协议行为。
+
+## 1v1 单线（随机图 / 标准尺寸）的验收矩阵
+
+本模板的 1v1 单线实力用固定矩阵验收：对手为冻结在 `main` 最后一个版本的 Relay（`frozen/`，见 [frozen/README.md](frozen/README.md)）、`anti-human-bot` 与 `apex-bot`；随机地图、标准尺寸、单线、迷雾开/关，32 种子换边，每局 1000 Tick，共 384 局。逐格胜/负/超时与机制默认值见 [EVALUATION.md](EVALUATION.md)，原始数据在 [results/](results)（`baseline-*` 是改动前，`round3-*` 是当前默认，`maze-*` 是迷宫回归）。
+
+```sh
+pnpm run build
+WORKERS=10 pnpm run eval:relay          # 384 局验收矩阵
+pnpm run eval:relay:maze                # 迷宫回归矩阵（relay × 迷宫 × 明牌 × 单线 × 16 种子）
+pnpm run eval:relay:compare <候选.jsonl> # 与基线配对比较
+pnpm run test:relay
+```
+
+本轮（三个阶段的 1v1 提升）新增模块：`serial.js`（单线仲裁：爆发期涂地、截断、建造纪律，[SERIAL.md](SERIAL.md)）、`advance.js`（明牌房间的推进行军，[CLEAR.md](CLEAR.md)）、`closing.js` 的收尾门控（[ENDGAME.md](ENDGAME.md)）、`fog.js` 的迷雾出手与主城经济（[ENDGAME.md](ENDGAME.md)、`MIRROR.md`）、`shadow` 影子闸门下的镜像建城松绑（[MIRROR.md](MIRROR.md)）、中局经济负结果（[ECON.md](ECON.md)）、非验收模式的静态退化面（[RISK.md](RISK.md)）。
+
+下文是 Relay 世代的调参记录（多线、迷雾、迷宫、超随机等），路径与数字都描述本模板自身的历史；1v1 单线的验收结论以上面这一节与 [EVALUATION.md](EVALUATION.md) 为准。
+
 现行 Relay 集成了原 Bot 3.0 的小图 1v1 策略研究，保留原版 Relay 的开局与协议行为。本节给出运输线防守的配对实测。后文 2048 局基线与各轮总结使用历史评测数据。
 
 ### 明牌多线的运输线和主城防守
@@ -73,7 +91,7 @@ node bot-template/relay-bot/training/replay-duel.cjs data/replays/p6ueRsAdQi3i.r
 - `bankgate.js`：几何门控后方主城层（第 19 轮，**默认开启，仅明牌房间**，`BOT3_BANKGATE=0` 关闭）：第 18 轮的后方金库机制 + 实测几何门控（前线无中立地可拿、后方盆地存得住兵、地盘不领先），把 hop≥3 的搁浅兵力汇成主城；随机图实测为「管道」因此被排除，迷雾房间交给 `mcrown2.js` 的迷雾版（分工比任一层全房间实测 +4 胜）。
 - `mcrown2.js`：沼泽迷雾后方主城层（第 19 轮，**默认开启**，`BOT3_FOGBANK=0` 关闭）：只在迷雾房间且全图沼泽占比 ≥30%（迷雾下仍可见）时启动，把 hop≥3 的搁浅兵力沿 BFS 场一格一格汇入后方金库，50 兵建指挥所、再 50 兵升主城（+1 兵/Tick）；实测迷雾多线 65 → 82 胜（med 迷雾 30/32），其余 62 格 0.0pp（`BOT3_MCROWN2=1` 是第 18 轮不分迷雾的全图版本，实测 3 格退化）。第 20 轮（默认关闭，`BOT3_MCROWN2_SHALLOW`）：在沼泽占比 ≥55% 的岛上把汇兵带从 hop≥3 缩短到 hop≥2——群岛的金库被第一次 50 兵建城抽干，能补满主城的那部分兵力恰好浅一跳；`relay/archipelago/fog/multi` 19 → **24/32**（独立半区 18 → 21），其余 15 个 Relay 格逐局一致、Relay 半区 +5 胜，见 [ROUND20-ARCHFOG.md](ROUND20-ARCHFOG.md)。
 - `mtune.js`：多线评分自博弈调参层（第 17 轮，默认关闭，`BOT3_MTUNE=1` + `BOT3_MTUNE_JSON`）：一个 JSON 球持有 14 个加性评分权重与 7 个层旋钮，配合 `bot-template/relay-bot/training/tune.cjs`（128 局 16 秒、内容哈希可续跑）；最佳冻结集在样本内 +4 但样本外 +1、全量净 0，因此保留为工具而不是默认路径（见 [ROUND17-ROUNDUP.md](ROUND17-ROUNDUP.md)）。
-- `fog.js`：迷雾单线前线瞄准/柱状推进层（默认开启，`BOT3_FOG=0` 关闭）。柱状推进的「先涂地」封顶默认开启（`BOT3_FOG_PAINT3=0` 回到 round-4 基线，见 [BOT3_FOG.md](BOT3_FOG.md)）。
+- `fog.js`：迷雾单线前线瞄准/柱状推进层（默认开启，`BOT3_FOG=0` 关闭）。柱状推进的「先涂地」封顶默认开启（`BOT3_FOG_PAINT3=0` 回到 round-4 基线，见 [BOT3_FOG.md](BOT3_FOG.md)）。迷雾出手层 `strikeScore` 默认开启（`BOT3_FOG_STRIKE` 默认 `1600`、`BOT3_FOG_STRIKE_TURN` 默认 `200`）：把「可见且推得下的敌格」抬到 1600 档，修掉第 200 Tick 之后每 200 Tick 只有 0–4 次出手、其余全是自家合并的死循环（见 [ENDGAME.md](ENDGAME.md)「第 2 轮」）。`BOT3_FOG_INVEST_SCORE`（默认等于 `INVEST_SCORE` 700）与 `BOT3_FOG_ECON_PEAK`（默认关）是实测为负的诊断开关。
 - `fog-multi.js`：迷雾多线 burst 土地竞赛门控（多线 burst 移除后默认关闭，`BOT3_FOG_MULTI=1` 开启，见 [BOT3_FOG.md](BOT3_FOG.md)）。
 - `fog-maze.js`：迷雾迷宫层：走廊目标场、中立格涂色加分、柱状推进、换线纪律与王冠经济门控（第 11 轮起默认开启，`BOT3_MAZEFOG3=0` 关闭，见 [BOT3_MAZE.md](BOT3_MAZE.md)）。
 - `fog-oracle.js`：迷雾情报层：用未迷雾的排行榜反推对手内部驻军密度、剩余中立格与王冠数（默认关闭，`BOT3_FOGORACLE=1` 开启，见 [BOT3_FOG_ORACLE.md](BOT3_FOG_ORACLE.md)）。

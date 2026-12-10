@@ -12,7 +12,7 @@ const { loadHistorical } = require('../../apex-bot/training/historical.cjs');
 const { attachStrategy } = require(
   process.env.RELAY_ENTRY ? path.resolve(process.env.RELAY_ENTRY) : '../strategy',
 );
-const SELF = process.env.SELF_ID || 'relay-current';
+const SELF = process.env.SELF_ID || 'relay-bot';
 // Leaderboard checkpoints the report records. The default list is the frozen
 // acceptance format; the round-17 tuning harness adds t150 so it can tie-break
 // equal win counts by midgame material (`CHECKPOINTS=100,150,250`).
@@ -21,11 +21,15 @@ const CHECKPOINTS = String(process.env.CHECKPOINTS || '24,25,50,100,250')
   .map((part) => Number(part.trim()))
   .filter((tick) => Number.isInteger(tick) && tick > 0);
 
+// `relay` is this template as it was on `main` before the round-1..3 work, kept
+// byte for byte in `../frozen` (see `../frozen/README.md`). The live tree is now
+// the candidate, so the control has to be frozen: comparing against a moving
+// checkout would silently re-baseline every run.
 const entries = {
   simple: () => require('../../simple-strategy-bot/strategy'),
   anti: () => require('../../anti-human-bot/server-bot'),
   apex: () => loadHistorical('apex'),
-  relay: () => require('../baseline/strategy'),
+  relay: () => require('../frozen/strategy'),
   v2: () => loadHistorical('v2'),
 };
 

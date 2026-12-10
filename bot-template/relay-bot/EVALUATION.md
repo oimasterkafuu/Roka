@@ -1,31 +1,111 @@
-# Relay 对局评测
+# Relay 1v1 单线验收矩阵
 
-两个调参结束后启用的固定种子，每个种子在随机、迷宫、群岛和地中海四种地形上交换出生位。四个对手均通过托管入口 `attachStrategy` 参赛。使用正式引擎的 1v1 尺寸、增长、调度和战斗规则，每个策略只收自己座位的开局与更新帧。测试时钟每 Tick 推进 500 毫秒。所有胜负均取自实际终局，达到 1000 Tick 仍有两名存活者记为超时。
+本模板的 1v1 单线实力用一组固定矩阵验收：**随机地图 + 标准地图大小 + 单线 + 迷雾关/开 + 32 种子换边 + 3 个对手 = 384 局**，每局上限 1000 Tick。对手里的 `relay` 是冻结在 `main` 最后一个版本的自己（[frozen/](frozen/README.md)），`anti` 是 Anti-Human，`apex` 是固定提交 `33fdac9` 的 Apex。
 
-| 地图 | 视野 | 队列 | 胜 | 负 | 超时 |
+固定条件：
+
+- 地图：`MAPS=random`，标准大小（`large=false`，1v1 比例 0.34，`map_size=normal`）。
+- 队列：单线（`multi=false`）；视野：迷雾关（`fog_mode=visible`）与迷雾开（`fog_mode=normal`）。`explored` 不在验收范围内（见 [RISK.md](RISK.md)）。
+- 种子：`relay-improved-baseline-1..32`，每个种子交换出生位打两局。**种子前缀沿用 `relay-improved-baseline`**：地图由种子名（`map_token`）生成，换前缀就是换棋盘，历史数据便无法逐局对照；它是棋盘标识，不是模板名。
+- 规模：32 × 2 × 3 × 2 = **384 局**，每格（对手 × 视野）64 局；超时计入胜率分母。
+
+两个策略都通过托管入口 `attachStrategy` 参赛，只收自己座位的开局与更新帧；引擎、增长、调度与战斗规则与正式对局一致，测试时钟每 Tick 推进 500 毫秒。
+
+## 基线（合并前）
+
+下表是本模板还是 `main` 上那个 `relay-bot` 时的成绩（当时的对照是同一份代码，所以 `relay` 两格是镜像标定）：
+
+| 对手 | 视野 | 胜/负/超时 | 胜率 |
+| --- | --- | --- | ---: |
+| relay | 关 | 30/30/4 | 46.9% |
+| relay | 开 | 31/31/2 | 48.4% |
+| anti | 关 | 32/13/19 | 50.0% |
+| anti | 开 | 37/17/10 | 57.8% |
+| apex | 关 | 54/10/0 | 84.4% |
+| apex | 开 | 53/2/9 | 82.8% |
+| 合计 | | 237/103/44 | 61.7% |
+
+镜像标定说明：两个座位跑同一份代码时 47.7% 只说明先后手与引擎执行顺序基本对称（61 胜 61 负，扣掉 6 局超时为 50.0%）。要证明提升，`relay` 一格必须明显高于 50%。
+
+## 三个阶段与本轮结果
+
+三个方向都按「先定点诊断、再改默认值、最后在 384 局上验收」推进，机制与负结果各有专文：
+
+| 阶段 | 目标格 | 改了什么 | 文档 | 数据 |
+| --- | --- | --- | --- | --- |
+| 1 | relay 两格、anti 两格 | 单线仲裁层 `serial.js`（爆发期涂地、截断、建造纪律，明牌/迷雾两套闸门）+ 迷雾主城经济与收尾漏斗门控 | [SERIAL.md](SERIAL.md)、[ENDGAME.md](ENDGAME.md) | `results/round1-*` |
+| 2 | anti 迷雾、apex 迷雾 | 迷雾出手层 `strikeScore`（修「第 200 Tick 后只剩自家合并」）+ 影子闸门下的镜像建城松绑 `mirrorBuild` | [ENDGAME.md](ENDGAME.md)、[MIRROR.md](MIRROR.md) | `results/round2-*` |
+| 3 | relay 明牌、anti 明牌 | 明牌推进行军 `advance.js`（`single` 房间把夺取抬回合并带）+ 迷雾「最重一股」集中出价 `strikeLead` | [CLEAR.md](CLEAR.md)、[ENDGAME.md](ENDGAME.md) | `results/round3-*` |
+
+当前默认在验收集（种子 1–32）上的成绩：
+
+| 对手 | 视野 | 胜/负/超时 | 胜率 | 基线 | 差 |
 | --- | --- | --- | ---: | ---: | ---: |
-| 标准 | 全图 | 单线 | 39 | 23 | 2 |
-| 标准 | 全图 | 多线 | 63 | 1 | 0 |
-| 标准 | 迷雾 | 单线 | 35 | 14 | 15 |
-| 标准 | 迷雾 | 多线 | 63 | 1 | 0 |
-| 大图 | 全图 | 单线 | 22 | 24 | 18 |
-| 大图 | 全图 | 多线 | 64 | 0 | 0 |
-| 大图 | 迷雾 | 单线 | 12 | 0 | 52 |
-| 大图 | 迷雾 | 多线 | 64 | 0 | 0 |
-| 合计 | | | 362 | 63 | 87 |
+| relay | 关 | 53/10/1 | **82.8%** | 46.9% | +35.9pp |
+| relay | 开 | 48/15/1 | 75.0% | 48.4% | +26.6pp |
+| anti | 关 | 50/2/12 | 78.1% | 50.0% | +28.1pp |
+| anti | 开 | 50/7/7 | 78.1% | 57.8% | +20.3pp |
+| apex | 关 | 56/8/0 | 87.5% | 84.4% | +3.1pp |
+| apex | 开 | 61/0/3 | 95.3% | 82.8% | +12.5pp |
+| 合计 | | 318/42/24 | **82.8%** | 61.7% | +21.1pp |
 
-每个对手各 128 局。按胜 / 负 / 超时统计，Simple 为 107 / 3 / 18，Anti-Human 为 75 / 23 / 30，Apex 为 92 / 19 / 17，Bot 2.0 为 88 / 18 / 22。
+留出集（种子 33–64，同一矩阵 384 局，用来检查不是对这 32 个种子过拟合）：relay 52/40、anti 53/46、apex 59/58 胜，合计 **308/41/35（80.2%）**；六个格都不低于基线。原始数据在 [results/](results)：
 
-在打到第 50 Tick 的 510 局中，第 25 Tick Relay 平均占地 19.1 格，对手为 17.1 格。第 50 Tick 的平均兵力分别为 1006 和 644。多线中这些开局优势往往能转化为胜局。大图迷雾单线的收尾仍弱，64 局中有 52 局到达上限。另以首个验证种子在随机大图、迷雾单线下复跑 8 局，将上限延长到 2400 Tick。与 Simple、Anti-Human 交手的 4 局仍然超时，与 Apex、Bot 2.0 交手的 4 局均在 915 Tick 内获胜。延长局独立于上表。
+| 文件 | 内容 |
+| --- | --- |
+| `baseline-*` | 合并前基线（上表，237/103/44） |
+| `round1-*` / `round2-*` / `round3-*` | 三个阶段各自的验收集（`round2-*` 是阶段 2 合并后的检查点） |
+| `round2-holdout-*` / `round3-holdout-*` | 留出集（种子 33–64） |
+| `maze-*` | 迷宫回归矩阵（32 局） |
+| `post-merge-*` / `post-merge-holdout-*` | 全量并入 `relay-bot` 之后用冻结对照重跑的同一矩阵：**384/384 与 384/384 逐局一致**（结果与结束 Tick 全同），迷宫 32/32 一致 |
+
+（这些 JSON 是当时的运行记录，`settings.bot` 字段里保留着历史上的模板路径；注意与仓库根目录 `relay-bot/baseline-results.jsonl` 区分——后者是本模板更早一支 2048 局历史基线，见 [BASELINE.md](BASELINE.md)。）
+
+## 迷宫回归矩阵
+
+验收矩阵只跑 `random` 地图，所以单独留一个「relay × 迷宫 × 标准尺寸 × 明牌 × 单线 × 16 种子」（32 局）回归入口：
+
+```sh
+pnpm run eval:relay:maze     # WORKERS / SEED_TO 可覆盖
+```
+
+它守的是 `RISK.md` 里唯一「未测量即生效」的路径（`advance.js` 依附前线规划器，而 `serial`/`closing`/`fog` 都以 800 格收口）。开/关两种默认值都测过：规则在迷宫里确实生效（32 局里 13 局结果或结束 Tick 变了），但净值零（各种子换边后都是 16/14/2），因此按「不把没量过的规则留在未测房间」加闸门：`advanceLayer()` 在走廊图上默认关闭，加闸门后 32 局逐局与关闭时一致。数据 `results/maze-*`。
+
+## 当前默认值
+
+| 位置 | 开关 | 默认 | 作用 |
+| --- | --- | ---: | --- |
+| `serial.js` | `rush` / `fill` / `cut` | 9000 / 0 / 2000 | 爆发期涂地优先、加厚（实测 0 更优）、截断出价 |
+| `serial.js` | `cutMin` / `cutMinFog` | 8 / 50 | 明牌下割断精确；迷雾视野会高估小口袋 |
+| `serial.js` | `build` / `mirrorBuild` | 100 / 50 | 后方建造纪律；影子层判定为镜像时按引擎价 50 |
+| `closing.js` | `minCrowns` / `armyFloor` | 10 / 1.35 | 收尾漏斗只在对手真的铺开时接管 |
+| `fog.js` | `homes` / `invest` | 8 / 开 | 迷雾单线的主城上限与 100 兵后方建城 |
+| `fog.js` | `econTurn` / `econLand` | 0 / 1.3 | 主城经济只在「我方地盘 ≥1.3 倍对手」时开 |
+| `fog.js` | `strike` / `strikeTurn` / `strikeLead` | 1600 / 200 / 250（t300 起） | 迷雾后半局把打得动的敌格抬到合并之上，并集中喂一条轴线 |
+| `advance.js` | `delta` / `minSend` | 90 / 16 | 明牌房间把「沿主城距离场向前、引擎会结算」的夺取抬到内在合并带之上 |
+
+逐层回退：`BOT3_SERIAL=0`、`BOT3_CLOSING=0`、`BOT3_FOG=0`、`BOT3_ADVANCE=0`、`BOT3_FINISH=0`（对应文档里有每一层的单独数据）；回到合并前：以上全部置 0。
 
 ## 复现
-
-在仓库根目录使用 Node.js 22 或更高版本和项目指定的 pnpm。评测采用 Node 的模拟时钟；地图可由种子复现，对手的决策耗时和运行时随机性可能影响逐局结果。
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm run build
-SEEDS=relay-validation-1,relay-validation-2 TICKS=1000 node bot-template/relay-bot/training/evaluate.cjs > /tmp/relay-validation.jsonl
+WORKERS=10 pnpm run eval:relay        # 384 局验收矩阵
+pnpm run eval:relay:maze              # 迷宫回归矩阵
+pnpm run eval:relay:compare <候选.jsonl>  # 与基线配对比较（按 对手/地图/视野/队列/种子/出生位 对齐）
 ```
 
-`OPPONENTS` 可选 `simple,anti,apex,v2`，`MAPS` 指定地形，`MODES` 以三位数字依次表示大图、迷雾、多线。例如 `MODES=110 MAPS=random` 表示随机大图、迷雾、单线。评测通过标准输出返回 JSONL，`seat` 为 Relay 的零基座位号，`executed` 按座位列出引擎成功执行的指令数，`checkpoints` 按座位记录各时点的 `[领土, 兵力]`。本轮完整原始数据见 [results.jsonl](results.jsonl)。
+`eval:relay` 的默认值就是上表矩阵（`SEED_FROM=1 SEED_TO=32 OPPONENTS=relay,anti,apex MAPS=random MODES=000,010 TICKS=1000`），逐种子分片并行，结果默认写到 `data/scratch/relay-results.jsonl` 与 `data/scratch/relay-summary.json`（`OUT` / `SUMMARY` 可改）。`MODES` 三位依次是大图、迷雾、多线：`000` 是标准图明牌单线，`010` 是标准图迷雾单线。单格快跑可用 `SEED_FROM=1 SEED_TO=1 WORKERS=1`。
+
+评测使用 Node 模拟时钟，地图由种子复现；同机同参数下 384 局可逐局复现，不同机器负载可能改变策略的 CPU 预算分支，从而影响个别对局。
+
+## 调参时的一个陷阱
+
+评测在同一个 Node 进程里挂两个座位，通用 `BOT3_*` 环境变量对**双方**同时生效（冻结对照也读同名开关）。因此「只改我方」的 A/B 必须改本模板的代码默认值，或走本模板独有的变量名（`BOT3_SERIAL_*`、`BOT3_FOG_ECON_*`、`BOT3_ADVANCE*`）；用通用变量扫参会把对照席位一起改掉，结论只对「双方同改」成立。
+
+## 诊断工具
+
+- `training/trace-endgame.cjs`：单局逐 Tick 导出真实棋盘、双方发出的指令与引擎实际执行的指令（`CELLS=0` 只留汇总行）。
+- `training/endgame-table.cjs`：多个结果 JSONL 的逐格胜/负/超时与相对基线的差值。
+- `training/compare.cjs`：按单元格（对手/地图/视野/队列/种子/出生位）配对比较候选与基线。

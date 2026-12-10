@@ -1,6 +1,6 @@
 {
   "name": "relay-bot",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "private": true,
   "description": "Roka small-map strategy bot with parallel orders and fog planning",
   "scripts": {
