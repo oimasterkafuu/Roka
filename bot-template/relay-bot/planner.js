@@ -1071,7 +1071,16 @@ function chooseOrders(b, turn, leaderboard, multi) {
     !(!fogMazeCfg.crownKnown && targets.length) &&
     enemyLand > 0 &&
     Math.abs(self.land - enemyLand) * 100 <= enemyLand * fogMazeCfg.crownLand;
-  if (fogEconomy && fogCfg.homes) limit = Math.max(limit, fogCfg.homes);
+  // Corridor fog-economy ceiling (see ./fog-maze `DEFAULT_FOG_HOMES`): the open
+  // fog economy is the gate a corridor opens while it is winning the land race,
+  // and its 8-crown ceiling is what a crown sprawler out-compounds from a
+  // smaller base. Multi-line corridors and every open room keep the open-room
+  // ceiling, so only the fogged single-line corridor cell moves.
+  if (fogEconomy && fogCfg.homes)
+    limit = Math.max(
+      limit,
+      mazeFogRoom && !clearSerial && !multi ? fogMazeCfg.fogHomes || fogCfg.homes : fogCfg.homes,
+    );
   if (mazeEcon && fogMazeCfg.crownHomes) limit = Math.max(limit, fogMazeCfg.crownHomes);
   // Island crowns (see ./land): a crown on a rear island is safe income on a
   // swamp-heavy archipelago room, and the stock ceiling is priced by mobile

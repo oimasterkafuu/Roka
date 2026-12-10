@@ -1629,6 +1629,16 @@ test('price a fog corridor with the corridor reserve, paint score and harass bon
   assert.deepEqual([tuned.guess, tuned.capture, tuned.harass], [12, 120, 0]);
 });
 
+test('raise the corridor fog-economy ceiling above the open fog rooms', () => {
+  // Round 23 (BOT3_MAZE.md): the corridor keeps its own ceiling for the *open*
+  // fog economy, because that is the only income gate a winning corridor land
+  // race opens and its 8-crown ceiling is what a crown sprawler out-compounds.
+  // 0 falls back to the open-room ceiling (`./fog` `homes`, 8).
+  assert.equal(fogMazeConfig({}, {}).fogHomes, 14);
+  assert.equal(fogMazeConfig({}, { BOT3_FOG_MAZE_HOMES: '0' }).fogHomes, 0);
+  assert.equal(fogMazeConfig({}, { BOT3_FOG_MAZE_HOMES: '20' }).fogHomes, 20);
+});
+
 // A fog corridor with four crowns and one 120-unit rear city. The stock crown
 // ceiling is priced off the mobile army (400 - 20 land = 380 -> limit 3), so the
 // stock path refuses a fifth crown; only the corridor economy raises it.

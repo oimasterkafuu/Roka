@@ -199,6 +199,19 @@ const DEFAULT_ECON_TURN = 52;
 const DEFAULT_ECON_UNTIL = 0;
 // Length of the trailing window the median is taken over (non-growth ticks).
 const DEFAULT_ECON_WINDOW = 16;
+// Corridor fog-economy ceiling (`BOT3_FOG_MAZE_HOMES`). The open fog economy
+// (`./fog` `homes`) is the only income gate that opens on a fogged corridor
+// while the land race is being *won*, which is exactly the phase the sprawler
+// cells are lost in: the corridor economy below needs a near-even land race and
+// a *forgotten* rival crown, so it is dead in those games. Its ceiling is
+// therefore what caps the one income that compounds. Measured on
+// `anti/maze/fog` (32 seeds, 64 games) the ceiling ladder is 8 -> 42 wins,
+// 10 -> 49, 12 -> 48, 14 -> 51, 16 -> 50, 18 -> 50, 20 -> 49, 24 -> 47: a
+// plateau at 10-20, and 14 is its middle. Hold-out seeds 33-48 confirm the
+// direction (24 -> 28 wins at 16, see BOT3_MAZE.md). `relay/maze/fog` keeps its
+// 49 wins at every value in 8..16 (the trajectories differ, the cell does not),
+// and `apex/maze/fog` moves 63 -> 64.
+const DEFAULT_FOG_HOMES = 14;
 // Corridor crown economy (`crownTurn`, `crownLand`). The layer's own objective
 // field is the only objective a fogged corridor keeps, so the crown ceiling is
 // what a corridor duel stalls on: the stock ceiling is one crown per ~185 mobile
@@ -344,6 +357,9 @@ function fogMazeConfig(overrides = {}, env = process.env) {
     crownHomes: overrides.crownHomes ?? number(env.BOT3_FOG_MAZE_CROWN_HOMES, DEFAULT_CROWN_HOMES, 0, 32),
     crownKnown: overrides.crownKnown ?? flag(env.BOT3_FOG_MAZE_CROWN_KNOWN, DEFAULT_CROWN_KNOWN),
     crownMass: overrides.crownMass ?? number(env.BOT3_FOG_MAZE_CROWN_MASS, DEFAULT_CROWN_MASS, 30, 100000),
+    // Ceiling the open fog economy is allowed to set on a fogged corridor (see
+    // `DEFAULT_FOG_HOMES`). `0` keeps the open-room ceiling.
+    fogHomes: overrides.fogHomes ?? number(env.BOT3_FOG_MAZE_HOMES, DEFAULT_FOG_HOMES, 0, 32),
     // Land-drop guard (see `fogMazeProgress`, 0 = off).
     drop: overrides.drop ?? number(env.BOT3_FOG_MAZE_DROP, bundle ? DEFAULT_MAZEFOG3_DROP : 0, 0, 1000),
     // Paint cap (see `fogMazePaintCap`, 0 = off). Score ceiling for a column
@@ -575,6 +591,7 @@ module.exports = {
   DEFAULT_CROWN_HOMES,
   DEFAULT_CROWN_KNOWN,
   DEFAULT_CROWN_MASS,
+  DEFAULT_FOG_HOMES,
   DEFAULT_MAZEFOG3_DROP,
   DEFAULT_BRANCHES,
   DEFAULT_BRANCH,
