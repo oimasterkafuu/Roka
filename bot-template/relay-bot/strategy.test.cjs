@@ -1657,28 +1657,36 @@ const CORRIDOR_DUEL = [
 
 test('buy a corridor crown only inside the crown-economy gate', () => {
   // Equal land, no remembered rival crown, turn 300: the room is a duel and the
-  // corridor economy raises the ceiling so the rear stack becomes income.
+  // corridor economy raises the ceiling so the rear stack becomes income. The
+  // corridor crown ceiling (`./maze` `mazeCrown`, 5 in fog) is a separate layer
+  // that also lifts this four-crown board, so it is pinned off for the whole
+  // test to isolate the fog economy gate.
   const crowns = (board, army = CORRIDOR_DUEL) =>
     chooseOrders(board, 300, army, false)
       .filter((op) => op.build === 'c')
       .map((op) => op.from);
-  assert.deepEqual(crowns(corridorEconomyFixture()), [16]);
-  // Off the gate the stock ceiling refuses the crown (4 crowns >= limit 3).
-  process.env.BOT3_FOG_MAZE_CROWN_HOMES = '0';
+  process.env.BOT3_MAZE_CROWN_FOG = '0';
   try {
-    assert.deepEqual(crowns(corridorEconomyFixture()), []);
+    assert.deepEqual(crowns(corridorEconomyFixture()), [16]);
+    // Off the gate the stock ceiling refuses the crown (4 crowns >= limit 3).
+    process.env.BOT3_FOG_MAZE_CROWN_HOMES = '0';
+    try {
+      assert.deepEqual(crowns(corridorEconomyFixture()), []);
+    } finally {
+      delete process.env.BOT3_FOG_MAZE_CROWN_HOMES;
+    }
+    // A land race that is not even is not this gate's room (and the open-map fog
+    // economy is priced off a land *lead*, so being behind opens neither).
+    assert.deepEqual(
+      crowns(corridorEconomyFixture(), [
+        { id: 1, team: 1, army: 400, land: 20, dead: 0 },
+        { id: 2, team: 2, army: 400, land: 40, dead: 0 },
+      ]),
+      [],
+    );
   } finally {
-    delete process.env.BOT3_FOG_MAZE_CROWN_HOMES;
+    delete process.env.BOT3_MAZE_CROWN_FOG;
   }
-  // A land race that is not even is not this gate's room (and the open-map fog
-  // economy is priced off a land *lead*, so being behind opens neither).
-  assert.deepEqual(
-    crowns(corridorEconomyFixture(), [
-      { id: 1, team: 1, army: 400, land: 20, dead: 0 },
-      { id: 2, team: 2, army: 400, land: 40, dead: 0 },
-    ]),
-    [],
-  );
 });
 
 test('default the maze fog bundle on with the crown-economy gate armed', () => {
