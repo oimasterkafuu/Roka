@@ -654,3 +654,5 @@ NO_GATE=1 node bot-template/relay-bot/training/compare.cjs data/scratch/a32.json
 | 合计 | 315/48/21 | **329/42/13** | 85.7% |
 
 两支改动正交：明牌三格在 `BOT3_FOG_MAZE_HOMES` 下逐局相同，迷雾三格在 `BOT3_MAZE_STRIKE` 下 64/64 逐局相同（`clearSerial` 与 `isMazeBoard` 是两个方向的闸门）。合并后 384 局两次独立运行逐格逐局相同，`random` 防退化屏幕 64 局 0 次翻转。
+
+留出段（种子 33-48，192 局，`results/maze-round3-holdout-*`）：relay 明牌 25/32、anti 明牌 32/32、apex 明牌 25/32、anti 迷雾 27/32、apex 迷雾 30/32、**relay 迷雾 17/32**。迷雾镜像这一格在留出段只有 53.1%，是下一轮的首要目标。
