@@ -1,6 +1,6 @@
 # 明牌两格：前线不再推进（`advance.js`）
 
-本文件记录 relay-bot 在**明牌（迷雾关）单线**两格上的诊断与一个默认改动。这两格是六格里最低的：`relay/明牌` 44/17/3（68.8%）、`anti/明牌` 43/13/8（67.2%）。评测范围与 [EVALUATION.md](EVALUATION.md) 完全一致（随机图、标准尺寸、单线、`MODES=000`、每种子换边、1000 Tick 上限、超时计入分母）；对照是本轮起点提交 `7c60cc5` 的 384 局（验收集 `round2-timeout-results.jsonl`，留出集 `round2-holdout-results.jsonl`）。
+本文件记录 relay-bot 在**明牌（迷雾关）单线**两格上的诊断与一个默认改动。这两格是六格里最低的：`relay/明牌` 44/17/3（68.8%）、`anti/明牌` 43/13/8（67.2%）。评测范围与 [EVALUATION.md](EVALUATION.md) 完全一致（随机图、标准尺寸、单线、`MODES=000`、每种子换边、1000 Tick 上限、超时计入分母）；对照是本轮起点提交 `7c60cc5` 的 384 局（验收集 `results/round2-results.jsonl`，留出集 `results/round2-holdout-results.jsonl`）。
 
 ## 诊断：不是收尾，是「整局不再推进」
 
@@ -106,7 +106,7 @@
 
 ### 384 局（默认 `delta=90`、`minSend=16`）
 
-验收集（种子 1–32，`round3-clear-results.jsonl` / `round3-clear-summary.json`）：
+验收集（种子 1–32，本轮分支提交历史中的 `round3-clear-*`；合并后的同一矩阵在 `results/round3-*`）：
 
 | 对手 | 视野 | 胜/负/超时 | 胜率 | 起点 | 差 |
 | --- | --- | --- | ---: | --- | ---: |
@@ -118,7 +118,7 @@
 | apex | 开 | 60/0/4 | 93.8% | 60/0/4 | 0 |
 | 合计 | | 315/39/30 | 82.0% | 298/58/28 | +17 |
 
-留出集（种子 33–64，`round3-clear-holdout-results.jsonl` / `round3-clear-holdout-summary.json`）：
+留出集（种子 33–64，同上；合并后在 `results/round3-holdout-*`）：
 
 | 对手 | 视野 | 胜/负/超时 | 胜率 | 起点 | 差 |
 | --- | --- | --- | ---: | --- | ---: |

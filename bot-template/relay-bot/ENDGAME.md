@@ -46,7 +46,7 @@
 
 实现：`closing.js`（`DEFAULT_ARMY_FLOOR`、`DEFAULT_CROWN_LEAD`、`crownLead`/`ourCrowns` 判定）、`fog.js`（`DEFAULT_HOMES`、`DEFAULT_ECON_TURN`、`invest` 默认值）、`planner.js` 两处（`ourCrowns: homes.length` 传入 `closingUpdate`；`fogEconomy` 一处判定同时管上限与 100 兵投资）。没有新增机制分支，两个默认值都可以用同名环境变量逐局回退。
 
-## 实测（384 局，`exp-endgame-summary.json`）
+## 实测（384 局）
 
 | 对手 | 视野 | 基线 胜/负/超时 | 现在 胜/负/超时 | 胜率变化 |
 | --- | --- | --- | --- | ---: |
@@ -85,7 +85,7 @@ SEED=relay-improved-baseline-4 SEAT=1 OPPONENT=anti FOG=1 CELLS=0 \
 # 一对结果的逐格对比
 node bot-template/relay-bot/training/endgame-table.cjs \
   bot-template/relay-bot/results/baseline-results.jsonl \
-  bot-template/relay-bot/results/exp-endgame-results.jsonl
+  bot-template/relay-bot/results/round3-results.jsonl
 ```
 
 ## 合并后重定标（当前默认）
@@ -171,7 +171,7 @@ node bot-template/relay-bot/training/endgame-table.cjs \
 
 1500–1700 是一片平台，取中点 **1600**。2400 崩掉的原因是它高过了主城突袭的 +2000 与柱状推进，帝国改成「见格子就吃」；`strikeTurn` 120 → 101 胜、300 → 105 胜（200 最好）；更激进的边际项（`cap 400 / gain 6` = 107 胜、`cap 300 / gain 10` = 105 胜）也不如默认的 `cap 150 / gain 2`（差值只有 1–3 局，属于噪声带）。
 
-**384 局验收集**（`round2-timeout-results.jsonl`）：
+**384 局验收集**（本轮分支提交历史中的 `round2-timeout-*`）：
 
 | 对手 | 视野 | 胜/负/超时 | 胜率 | round 1 | 差 |
 | --- | --- | --- | ---: | --- | --- |
@@ -185,7 +185,7 @@ node bot-template/relay-bot/training/endgame-table.cjs \
 
 超时 33 → **28**（apex 迷雾 9 → 4、anti 迷雾 13 → 12、relay 迷雾 0 → 1），负局 69 → **60**：这一层最大的作用是先把「迷雾后半局的负局」变成胜局，超时只减少了 5 个。
 
-**留出集（种子 33–64，`round2-timeout-holdout-results.jsonl`）**：
+**留出集（种子 33–64）**：
 
 | 对手 | 视野 | 胜/负/超时 | round 1 留出集 | 差 |
 | --- | --- | --- | --- | --- |

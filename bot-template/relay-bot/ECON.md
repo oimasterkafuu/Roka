@@ -104,7 +104,7 @@
 
 ## 五、复核与复现
 
-默认配置 384 局（`round3-econ-results.jsonl` / `round3-econ-summary.json`）：
+默认配置 384 局（本轮分支提交历史中的 `round3-econ-*`；合并后的同一矩阵在 `results/round3-*`）：
 
 | 对手 | 视野 | 胜/负/超时 | 胜率 | 第 2 轮检查点 |
 | --- | --- | --- | ---: | --- |
