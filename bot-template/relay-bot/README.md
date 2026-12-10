@@ -4,7 +4,7 @@
 
 ## 1v1 单线（随机图 / 标准尺寸）的验收矩阵
 
-本模板的 1v1 单线实力用固定矩阵验收：对手为冻结在 `main` 最后一个版本的 Relay（`frozen/`，见 [frozen/README.md](frozen/README.md)）、`anti-human-bot` 与 `apex-bot`；标准尺寸、单线、迷雾开/关，32 种子换边，每局 1000 Tick，各 384 局，`random` 与 `maze` 两套地图各跑一遍。逐格胜/负/超时与机制默认值见 [EVALUATION.md](EVALUATION.md)，原始数据在 [results/](results)（`baseline-*` 是随机图改动前，`round3-*` 是随机图当前默认，`maze-baseline-*` 是迷宫基线矩阵，`maze-round1-*` 是迷宫第一阶段合并后，`maze-round2-*`/`maze-round3-*` 是第二阶段（含留出段 `maze-round2-holdout-*`），`maze-round4-*`/`maze-round5-*` 是第三阶段（含 33-96 段留出），`regression-baseline-*` 是 64 局防退化屏幕）。
+本模板的 1v1 单线实力用固定矩阵验收：对手为冻结在 `main` 最后一个版本的 Relay（`frozen/`，见 [frozen/README.md](frozen/README.md)）、`anti-human-bot` 与 `apex-bot`；标准尺寸、单线、迷雾开/关，32 种子换边，每局 1000 Tick，各 384 局，`random` 与 `maze` 两套地图各跑一遍。逐格胜/负/超时与机制默认值见 [EVALUATION.md](EVALUATION.md)，原始数据在 [results/](results)（`baseline-*` 是随机图改动前，`round3-*` 是随机图当前默认，`maze-baseline-*` 是迷宫基线矩阵，`maze-round1-*` 是迷宫第一阶段合并后，`maze-round2-*`/`maze-round3-*` 是第二阶段（含留出段 `maze-round2-holdout-*`），`maze-round4-*`~`maze-round6-*` 是第三阶段（含 33-64、97-128 段留出），`regression-baseline-*` 是 64 局防退化屏幕）。
 
 ```sh
 pnpm run build

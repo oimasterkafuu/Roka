@@ -99,6 +99,28 @@ const DEFAULT_BELIEF = false;
 // Generic expansion is the point of the layer on a corridor: the own-merge
 // march term is what the traced frames spend the tick on.
 const DEFAULT_DEEP = true;
+// Hold the contact lane (`BOT3_FOG_MAZE_AIM`). `deep` rewards a neutral capture
+// that does not shorten the goal field, so on a corridor a column that has just
+// made contact can leave the lane it shares with the rival stack and paint a
+// dead-end branch instead -- the traced `relay/maze/fog` seed 6 seat 1 loss
+// spends t76-78 capturing two neutral cells on a side branch with a 22-unit
+// stack while the rival's 172-unit stack is one cell from our crown. While a
+// rival cell is visible the objective field is real information, so this flag
+// turns `deep` off for those ticks.
+const DEFAULT_AIM = true;
+// Provable-take price on a fogged corridor (`BOT3_FOG_MAZE_STRIKE`, 0 = off).
+// The clear corridor got exactly this rule in round 24 (`./maze mazeStrike`,
+// 47 -> 49) but the fogged one never did: `mazeStrikeScore` is gated on
+// `clearSerial`, so on a fogged corridor the only price on a rival cell is the
+// flat `harass` bonus (200) while an own merge reaches 340-660 through the
+// defense and march terms. The engine (`game-engine.ts` `attack`) only changes
+// ownership on a strictly larger push, so a target this stack provably takes is
+// a real capture, not a trade. `strikeTurn` keeps the burst and the crown
+// economy untouched.
+const DEFAULT_STRIKE = 600;
+const DEFAULT_STRIKE_TURN = 60;
+// Share of the rival's land above which the strike stands down (see ./maze).
+const STRIKE_LEAD = 1.5;
 // Score of a plain attack on the visible rival frontier. It has to beat the
 // goal-advance gather term (~285) or the empire keeps merging in front of the
 // rival column instead of taking the cell. On the round-4 relay the optimum was
@@ -328,6 +350,14 @@ function fogMazeConfig(overrides = {}, env = process.env) {
     // capture that does not reduce the goal distance, so the empire keeps
     // opening vision from whatever branch it stands on.
     deep: overrides.deep ?? flag(env.BOT3_FOG_MAZE_DEEP, DEFAULT_DEEP),
+    // Hold the contact lane: while a rival cell is visible, only a neutral
+    // capture that shortens the objective field counts as paint (see
+    // `DEFAULT_AIM`).
+    aim: overrides.aim ?? flag(env.BOT3_FOG_MAZE_AIM, DEFAULT_AIM),
+    // Provable-take price on the fogged corridor (see `DEFAULT_STRIKE`).
+    strike: overrides.strike ?? number(env.BOT3_FOG_MAZE_STRIKE, DEFAULT_STRIKE, 0, 10000),
+    strikeTurn:
+      overrides.strikeTurn ?? number(env.BOT3_FOG_MAZE_STRIKE_TURN, DEFAULT_STRIKE_TURN, 0, 100000),
     // Reward a plain attack on the visible rival frontier. On a corridor board
     // the rival column has to be met somewhere, and fog leaves no objective
     // beyond the frontier; a flat bonus converts contact into land without
@@ -575,6 +605,16 @@ function fogMazeEconGate(economy, turnover, config) {
   return economy.bound >= Number(config.econ) && economy.ours <= Number(config.econOurs);
 }
 
+// Provable-take price on a fogged corridor (see `DEFAULT_STRIKE`): `0` while the
+// layer is off or the land race is already won, which is the same stand-down the
+// clear corridor uses.
+function fogMazeStrike(land, enemyLand, config = fogMazeConfig()) {
+  const score = Number(config?.strike);
+  if (!(score > 0)) return 0;
+  if (enemyLand > 0 && land > enemyLand * STRIKE_LEAD) return 0;
+  return score;
+}
+
 // The layer is a predicate, not a latch: a threat still takes the tick.
 function fogMazeOpen(b, input, config = fogMazeConfig()) {
   if (!config.enabled) return false;
@@ -593,6 +633,9 @@ module.exports = {
   fogMazePaintCap,
   fogMazeEconomy,
   fogMazeEconGate,
+  fogMazeStrike,
+  DEFAULT_STRIKE,
+  DEFAULT_STRIKE_TURN,
   DEFAULT_MAX_BOARD,
   DEFAULT_START_TURN,
   DEFAULT_END_TURN,
@@ -602,6 +645,7 @@ module.exports = {
   DEFAULT_GUESS,
   DEFAULT_CAPTURE,
   DEFAULT_DEEP,
+  DEFAULT_AIM,
   DEFAULT_HARASS,
   DEFAULT_LANE,
   DEFAULT_BELIEF,

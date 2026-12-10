@@ -43,6 +43,7 @@ const {
   fogMazePaintCap,
   fogMazeEconomy,
   fogMazeEconGate,
+  fogMazeStrike,
 } = require('./fog-maze');
 const {
   fogOracleConfig,
@@ -740,6 +741,10 @@ function chooseOrders(b, turn, leaderboard, multi) {
     mazeFogOpen && fogMazeCfg.paint > 0
       ? fogMazePaintCap(fogMazeCfg, neutralBorder(b, me))
       : Infinity;
+  // Hold the contact lane while a rival cell is visible (see ./fog-maze
+  // `DEFAULT_AIM`): a corridor tick that paints a dead-end branch is worth less
+  // than the lane the rival stack is standing in.
+  const mazeFogAim = mazeFogOpen && fogMazeCfg.aim && enemies.length > 0;
   // Land-first layer (see ./land). Structurally swamp-heavy clear serial rooms
   // spend the serial tick on army concentration instead of land, and the exact
   // leaderboard land race says when that is the losing trade. Every field is
@@ -1402,7 +1407,7 @@ function chooseOrders(b, turn, leaderboard, multi) {
         !own &&
         !hostile &&
         !strike &&
-        (fogMazeCfg.deep || goal[j] < goal[i])
+        ((fogMazeCfg.deep && !mazeFogAim) || goal[j] < goal[i])
       )
         score = Math.max(
           score,
@@ -1712,7 +1717,14 @@ function chooseOrders(b, turn, leaderboard, multi) {
   // `send > units[j]` is an exact "the stack takes this cell", and that trade
   // is worth more than any merge: it is land for us, the rival's lost garrison
   // and one fewer cell producing for it. Measured in BOT3_MAZE.md; 0 = off.
-  const mazeStrikeScore = maze && !multi && clearSerial ? mazeStrike(self.land, enemyLand) : 0;
+  const mazeStrikeScore =
+    maze && !multi
+      ? clearSerial
+        ? mazeStrike(self.land, enemyLand)
+        : fogMazeOpen && turn >= fogMazeCfg.strikeTurn
+          ? fogMazeStrike(self.land, enemyLand, fogMazeCfg)
+          : 0
+      : 0;
   if (mazeStrikeScore > 0 && !single) {
     for (const op of candidates) {
       if (op.build) continue;
