@@ -16,6 +16,8 @@ const {
   SINGLE_FROM,
   mazeCrown,
   mazeStrike,
+  mazeSever,
+  mazeDuel,
 } = require('./maze');
 const { closingUpdate, closingConfig } = require('./closing');
 const { advanceLayer } = require('./advance');
@@ -1567,9 +1569,17 @@ function chooseOrders(b, turn, leaderboard, multi) {
   }
   if (front) searchCampaign(front, candidates);
   // Cut economics layer (see ./cut): windfall timing, articulation pricing and
-  // fortifying our own chokepoints. Off by default; one hook, no state.
+  // fortifying our own chokepoints. Off by default; one hook, no state. The one
+  // exception is the clear corridor, where `./mazeSever` turns on the
+  // articulation valuation (`cutValue`): the whole board is visible and the
+  // empire is a tree, so a takeable rival cell is a subtree that halves and then
+  // decays, while `./mazeStrike` lifts every takeable cell to the same price and
+  // cannot choose between them.
+  const severCfg = maze && !multi && clearSerial ? mazeSever() : null;
+  const cutCfg = cutConfig();
+  if (severCfg) cutCfg.value = { ...cutCfg.value, ...severCfg };
   cutApply(
-    cutUpdate({ b, size, turn, multi, teams, units, cut, myTeam }, cutConfig()),
+    cutUpdate({ b, size, turn, multi, teams, units, cut, myTeam }, cutCfg),
     {
       b,
       size,
@@ -1713,6 +1723,32 @@ function chooseOrders(b, turn, leaderboard, multi) {
       const score =
         mazeStrikeScore + Math.min(60, Math.sqrt(send) * 6) + Math.min(40, (send - units[j]) * 2);
       if (op.score < score) op.score = score;
+    }
+  }
+  // Corridor duel (see ./maze `mazeDuel`): with our column provably heavier
+  // than the rival's heaviest stack, walk it onto that stack instead of into
+  // another empty branch. Every step of the approach is priced, because the
+  // exchange only happens once the two columns meet and the engine only awards
+  // the cell to a strictly stronger push. The range gate is what keeps it a
+  // midgame trade instead of a cross-board chase.
+  const duelCfg = maze && !multi && clearSerial && !single ? mazeDuel() : null;
+  const duel = duelCfg && !(duelCfg.until > 0 && turn >= duelCfg.until) ? duelCfg : null;
+  if (duel) {
+    let foe = -1;
+    for (const i of enemies) if (foe < 0 || units[i] > units[foe]) foe = i;
+    if (foe >= 0) {
+      const foeDist = distances(b, [foe]).dist;
+      const need = units[foe] * duel.margin;
+      for (const op of candidates) {
+        if (op.build) continue;
+        if (foeDist[op.from] > duel.near) continue;
+        const send = op.send ?? units[op.from] - 1;
+        if (send < need) continue;
+        if (teams[op.to] !== 0 && teams[op.to] !== myTeam && send <= units[op.to]) continue;
+        if (!(foeDist[op.to] < foeDist[op.from])) continue;
+        const score = duel.score + Math.min(60, Math.sqrt(send) * 6);
+        if (op.score < score) op.score = score;
+      }
     }
   }
   candidates.sort((a, c) => c.score - a.score);

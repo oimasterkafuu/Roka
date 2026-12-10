@@ -4,7 +4,7 @@
 
 ## 1v1 单线（随机图 / 标准尺寸）的验收矩阵
 
-本模板的 1v1 单线实力用固定矩阵验收：对手为冻结在 `main` 最后一个版本的 Relay（`frozen/`，见 [frozen/README.md](frozen/README.md)）、`anti-human-bot` 与 `apex-bot`；标准尺寸、单线、迷雾开/关，32 种子换边，每局 1000 Tick，各 384 局，`random` 与 `maze` 两套地图各跑一遍。逐格胜/负/超时与机制默认值见 [EVALUATION.md](EVALUATION.md)，原始数据在 [results/](results)（`baseline-*` 是随机图改动前，`round3-*` 是随机图当前默认，`maze-baseline-*` 是迷宫基线矩阵，`maze-round1-*` 是迷宫第一阶段合并后，`maze-round2-*`/`maze-round3-*` 是第二阶段（含留出段 `maze-round2-holdout-*`），`regression-baseline-*` 是 64 局防退化屏幕）。
+本模板的 1v1 单线实力用固定矩阵验收：对手为冻结在 `main` 最后一个版本的 Relay（`frozen/`，见 [frozen/README.md](frozen/README.md)）、`anti-human-bot` 与 `apex-bot`；标准尺寸、单线、迷雾开/关，32 种子换边，每局 1000 Tick，各 384 局，`random` 与 `maze` 两套地图各跑一遍。逐格胜/负/超时与机制默认值见 [EVALUATION.md](EVALUATION.md)，原始数据在 [results/](results)（`baseline-*` 是随机图改动前，`round3-*` 是随机图当前默认，`maze-baseline-*` 是迷宫基线矩阵，`maze-round1-*` 是迷宫第一阶段合并后，`maze-round2-*`/`maze-round3-*` 是第二阶段（含留出段 `maze-round2-holdout-*`），`maze-round4-*`/`maze-round5-*` 是第三阶段（含 33-96 段留出），`regression-baseline-*` 是 64 局防退化屏幕）。
 
 ```sh
 pnpm run build
@@ -77,7 +77,7 @@ node bot-template/relay-bot/training/replay-duel.cjs data/replays/p6ueRsAdQi3i.r
 - `planner.js`：逐 Tick 决策；处理扩张、建造、战役、救援与迷雾记忆。
 - `opening.js`：前 24 Tick 的等待、汇兵与并行扩张规划。
 - `single-front.js`：单线对手评估、补给切断、围城与集结路线。
-- `maze.js`：迷宫（走廊）层：地图判定、集中式前线规划器的推迟启用与可选的走廊换线纪律。
+- `maze.js`：迷宫（走廊）层：地图判定、集中式前线规划器的推迟启用、走廊王冠下限、可选的走廊换线纪律，以及明牌走廊的两处中局交换——割断定价 `BOT3_MAZE_SEVER`（默认 `1`，打开 `./cut` 的 `cutValue`，只开明牌走廊）与「列对列」追击 `BOT3_MAZE_DUEL`（默认 `320`，`DUEL_MARGIN=1.2`、`DUEL_NEAR=4`、`DUEL_UNTIL=250`）；`relay/maze/clear` 49 → **52**（种子 1-32），见 [BOT3_MAZE.md](BOT3_MAZE.md)「第 25 轮」。
 - `closing.js`：小图单线终局的收尾层（见下节），默认开启。
 - `land.js`：沼泽重图抢地层：按地形结构（沼泽占比）判定地图，在明牌单线、我方地盘落后于对手时停用收尾漏斗（默认开启，`BOT3_LANDFIRST=0` 关闭；`BOT3_LAND_CAPTURE`/`_PAINT`/`BOT3_LANDBURST`/`BOT3_ISLANDCROWN` 为实测为负、默认关闭的可开关项，见 [LAND.md](LAND.md)）。
 - `kill.js`：单线斩杀层（第 13 轮起默认开启，但只在影子层 `armed`——已证明对手是被重放的 relay 规划器——时生效；`BOT3_FINISH=0` 关闭，`BOT3_FINISH_ARM=0` 去掉门控，见 [SHADOW.md](SHADOW.md)）。
