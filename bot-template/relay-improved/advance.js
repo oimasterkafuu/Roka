@@ -68,8 +68,22 @@ function advanceConfig(overrides = {}, env = process.env) {
   };
 }
 
+// Corridor boards: `evaluateFrontMove` only takes over from `SINGLE_FROM` (250)
+// there, and the band was measured on open maps, so the rule stays off. The
+// regression matrix `training/evaluate-maze.cjs` (relay x maze x clear x single,
+// 16 seeds) is the guard: with the rule live it flipped 13 of 32 games for a net
+// zero, so the gate buys the inherited behaviour for free. One function decides
+// that, so the planner and the tests cannot drift apart (see RISK.md).
+function advanceLayer(maze, overrides = {}, env = process.env) {
+  const config = advanceConfig(overrides, env);
+  // An explicit `enabled` is an A/B run forcing the layer; the room gate only
+  // decides the default.
+  return maze && overrides.enabled === undefined ? { ...config, enabled: false } : config;
+}
+
 module.exports = {
   advanceConfig,
+  advanceLayer,
   DEFAULT_SCORE,
   DEFAULT_SLOPE,
   DEFAULT_DELTA,

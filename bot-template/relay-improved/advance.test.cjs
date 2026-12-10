@@ -11,7 +11,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { advanceConfig, DEFAULT_SCORE, DEFAULT_SLOPE, DEFAULT_DELTA, DEFAULT_MIN_SEND } = require('./advance');
+const { advanceConfig, advanceLayer, DEFAULT_SCORE, DEFAULT_SLOPE, DEFAULT_DELTA, DEFAULT_MIN_SEND } = require('./advance');
 const { createBoard } = require('./planner');
 const { evaluateFrontMove } = require('./single-front');
 
@@ -160,4 +160,13 @@ test('advance: the layer only moves a resolved, affordable, forward capture', ()
     evaluateFrontMove({ ...flat, advance: off }, move({ i: 7, j: 14, own: true, remaining: 204 })),
     'a lateral own merge keeps its inherited band',
   );
+});
+
+test('advance: a corridor board disables the layer through one helper', () => {
+  // `RISK.md`: the front planner only reaches a maze board from tick 250, and
+  // the band was measured on open maps, so the planner asks `advanceLayer`.
+  assert.equal(advanceLayer(true).enabled, false, 'maze boards keep the inherited band');
+  assert.equal(advanceLayer(false).enabled, true, 'open boards keep the layer');
+  // Explicit overrides still win, so an A/B can force it on for one run.
+  assert.equal(advanceLayer(true, { enabled: true }).enabled, true);
 });

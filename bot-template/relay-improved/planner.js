@@ -10,7 +10,7 @@ const {
 const { openingOrder, END_TICK } = require('./opening');
 const { isMazeBoard, laneBlocked, recordLane, LANE, SINGLE_FROM } = require('./maze');
 const { closingUpdate, closingConfig } = require('./closing');
-const { advanceConfig } = require('./advance');
+const { advanceLayer } = require('./advance');
 const {
   fogConfig,
   fogUpdate,
@@ -831,7 +831,7 @@ function chooseOrders(b, turn, leaderboard, multi) {
   // Land-first rooms hand the frame back to the land race: the funnel crosses
   // swamp instead of converting it, so the layer is asked for its verdict but
   // stays out of the frame (the state stays readable for diagnostics).
-  const advance = advanceConfig();
+  const advance = advanceLayer(maze);
   const closing = single
     ? closingUpdate(
         b,

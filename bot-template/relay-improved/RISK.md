@@ -11,9 +11,9 @@
 | 明牌单线 ≤800（验收） | 开（`clear` 分支） | 开 | 开 | — | 开（影子武装后） | 开（影子武装后） |
 | 迷雾单线 ≤800（验收） | 开（`fog` 分支） | — | — | 开 | 开（影子武装后） | 开（影子武装后） |
 | 任意多线 | 关 | 关 | 关 | 关 | 关 | 关 |
-| 明牌单线 >800 | 关 | 关 | **开（唯一例外）** | — | 关（同 `!multi`） | 开（闸门独立） |
+| 明牌单线 >800 | 关 | 关 | **开（唯一例外，仅限非迷宫）** | — | 关（同 `!multi`） | 开（闸门独立） |
 | 迷雾单线 >800 | 关 | 关 | — | 关 | 关 | 开 |
-| 迷宫明牌单线 | 关（`!maze`） | 开（继承，t≥250） | 开（t≥250 后） | — | 开 | 关（迷宫非 relay） |
+| 迷宫明牌单线 | 关（`!maze`） | 开（继承，t≥250） | **关（`advanceLayer`）** | — | 开 | 关（迷宫非 relay） |
 | 迷宫迷雾 | 关 | 关 | — | 关（`fogCfg.maze=false`） | 关 | 关 |
 | 2v2 / 3+ 队单线 | 开 | 开 | 开 | 开 | 开 | 关（非 relay） |
 | `fog_mode: visible` | 开（按明牌） | 开 | 开 | — | 开 | 开 |
@@ -25,9 +25,9 @@
 
 **1. 多线（任意地图、任意迷雾）：新增层全部惰性。** 五层各自的闸门都含 `!multi`，`advance` 依附的 `front` 只在 `single` 里构造，`mirrorBuild` 依附的影子层在 `multi` 下直接返回 `null`。唯一的代价是每 Tick 多调用 4 个 `config()`（读 `process.env` 与 `RELAY_IMPROVED_CONFIG`），可以忽略。**退化风险：无（同样也没有收益）。**
 
-**2. 大图（>800 格）单线：`advance` 是唯一没有尺寸闸门的一层。** `serial`/`closing`/`fog` 都以 `maxBoard = 800` 收口，`advance` 只由 `front` 的存在与否决定（`planner.js:834` 读配置，`single-front.js:211` 使用），而 `front` 对尺寸不设防。于是 20×20 以上的明牌单线房间会吃到「前进带 +90」这条只在 15×15 上量过的规则。它的形态是**同带 tie-break**（`495 - 7*goal + 90`），被 `required` 分期、`closing` 带（940–1620）、主城选址（675）、防御与斩首压在下面，所以最坏情况是「多前进一步、少合并一次」。**退化风险：低-中，属于未实测即生效。**
+**2. 大图（>800 格）单线：`advance` 是唯一没有尺寸闸门的一层（迷宫已加闸门）。** `serial`/`closing`/`fog` 都以 `maxBoard = 800` 收口，`advance` 只由 `front` 的存在与否决定（`planner.js:834` 读配置，`single-front.js:211` 使用），而 `front` 对尺寸不设防。于是 20×20 以上的明牌单线房间会吃到「前进带 +90」这条只在 15×15 上量过的规则。它的形态是**同带 tie-break**（`495 - 7*goal + 90`），被 `required` 分期、`closing` 带（940–1620）、主城选址（675）、防御与斩首压在下面，所以最坏情况是「多前进一步、少合并一次」。**退化风险：低-中，属于未实测即生效。**
 
-**3. 迷宫明牌单线：`advance` 跟着继承的前线规划器在 t250 后生效**，`serial` 因 `!maze` 关闭。迷宫走廊里 `goal` 仍是沿走廊的主城距离场，`advance` 的 `movingToCrown`/`immediate[j] < send`/`remaining ≥ targetMoves+1` 三条守卫都在，但走廊下「严格降低距离场」比开阔图更容易同时成立多支，可能把列拆细。**退化风险：低-中，未实测。**
+**3. 迷宫明牌单线：已加闸门（本轮）。** 关闸前 `advance` 会跟着继承的前线规划器在 t250 后生效：在 32 局的迷宫回归矩阵（relay × 标准尺寸 × 明牌 × 单线 × 16 种子，`pnpm run eval:relay-improved:maze`）上它改动了 13 局的结果或结束 Tick，但净值零（各种子换边后各 16 胜 14 负 2 超时）。既然没有收益，就按「未测量即不生效」处理：`advanceLayer()` 在 `isMazeBoard` 上默认关闭，闸门后 32 局逐局与关闭时一致。`serial` 早已是 `!maze`，两者现在同口径。**退化风险：无（与继承行为逐局相同）。**
 
 **4. 2v2 与 3+ 队 FFA 单线：三处隐含「只有一个对手」。**
 - `serial.js` 的 `cutValue`（`:223`）把所有敌方队伍当同一连通体做 BFS（只要 `owner !== 0 && owner !== mine` 就通行），`severedArmy` 却累加**所有**敌方队伍的不可达格。多队局里这既可能低估割断（对手的敌队帮你连通），也可能高估（把敌队 B 的孤块算成战果），出价 2000 + 4×severed 会因此失真。
@@ -50,7 +50,7 @@
 
 ## 建议（未实施，需要先有对应房间的实测）
 
-1. 给 `advance` 加与 `serial`/`closing` 相同的 `maxBoard`（800）与 `!maze` 闸门，让「未测量即生效」的面归零；如果要在大图/迷宫里用，先单独量。
+1. ~~给 `advance` 加迷宫闸门~~ **已完成**（`advanceLayer`，配套回归矩阵 `pnpm run eval:relay-improved:maze`，见上）；尺寸闸门仍未加：`serial`/`closing` 用 `maxBoard = 800`，`advance` 没有，大图明牌单线仍会吃到这条带。要加需要先在大图上量一轮（当前没有任何大图数据）。
 2. 多队房间：给 `closing` 与 `serial` 的割断加 `ffa`（`teams > 2`）或「队伍数 > 2」闸门，或者把 `enemyAnchors`/`cutValue` 改成按 owner 分别求 severance。
 3. `RELAY_IMPROVED_CONFIG` 解析加一次缓存 + `try/catch`，避免畸形输入把每 Tick 都打断。
 4. 若要把本模板投到 non-random 房间，先在 `mediterranean`/`archipelago` 各跑一轮 32 种子，确认 `cutMin`/`minCrowns` 不需要按图重标。

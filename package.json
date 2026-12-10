@@ -21,6 +21,7 @@
     "test:relay": "node --test bot-template/relay-bot/*.test.cjs",
     "bot:relay-improved": "node bot-template/relay-improved/index.js",
     "eval:relay-improved": "node bot-template/relay-improved/training/evaluate-matrix.cjs",
+    "eval:relay-improved:maze": "node bot-template/relay-improved/training/evaluate-maze.cjs",
     "eval:relay-improved:merge": "node bot-template/relay-improved/training/summarize.cjs",
     "eval:relay-improved:compare": "node bot-template/relay-improved/training/compare.cjs",
     "test:relay-improved": "node --test bot-template/relay-improved/*.test.cjs",
