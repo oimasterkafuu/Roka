@@ -421,3 +421,31 @@ WORKERS=8 MAPS=maze OPPONENTS=relay MODES=010 SEED_FROM=1 SEED_TO=32 \
 NO_GATE=1 node bot-template/relay-bot/training/compare.cjs data/scratch/a32.jsonl \
   bot-template/relay-bot/results/maze-baseline-results.jsonl
 ```
+
+## 第 22 轮：三支实验的合并（`feat/relay-maze` 第一阶段）
+
+三支独立实验（迷雾整包、走廊战术、明牌封顶）在各自的 worktree 里跑满 32 种子，然后按「谁的机制同源谁先合」的顺序进入本分支：先合走廊战术（`aded2db`），再 cherry-pick 迷雾整包（`2bc98a7`），明牌封顶则被消融掉——它的「涂色期上限 3」与本轮的「走廊王冠下限 4」（`mazeCrown`）在数值上互斥（`max(min(limit,3),4)=4`），而在合并后的树上 `BOT3_MAZE_CROWN=3` 实测 34/64（53.1%），低于下限 4 的 47/64，所以只保留下限一侧。
+
+### 合并后的交互（全部来自默认值，种子 1–32，每格 64 局）
+
+| 格子 | 基线 W/L/T | 合并后 W/L/T | 胜率 | 基线 |
+| ---- | ---------- | ------------ | ---: | ---: |
+| relay 明牌 | 31/31/2 | **47/16/1** | 73.4% | 48.4% |
+| relay 迷雾 | 25/25/14 | **49/15/0** | 76.6% | 39.1% |
+| anti 明牌 | 60/1/3 | 62/0/2 | 96.9% | 93.8% |
+| anti 迷雾 | 42/19/3 | 42/5/17 | 65.6% | 65.6% |
+| apex 明牌 | 44/18/2 | 52/12/0 | 81.3% | 68.8% |
+| apex 迷雾 | 59/3/2 | 63/0/1 | 98.4% | 92.2% |
+| 合计 | 261/97/26 | **315/48/21** | 82.0% | 68.0% |
+
+两次独立运行（`data/scratch/integrated2-maze.jsonl` 与 `results/maze-round1-results.jsonl`）逐格逐局相同，确定可复现。数据入 `results/maze-round1-*`。
+
+### 迷雾王冠上限：`CROWN_FOG` 由 5 改 4
+
+单独看迷雾整包时 5 更好（45/50/62），合并后 `relay/maze/fog` 在 4/5/6 上是 49/42/41，`apex` 迷雾 4 也比 5 好（63 对 62），只有 `anti` 迷雾在 5 上更好（48 对 42）。留出种子 33–48 上两者基本持平（relay 17 对 18、anti 同为 24），所以取 4：镜像格是这条分支的主目标，4 把 `relay/maze/fog` 从 42 抬到 49。代价写在这里而不是藏起来：`anti` 迷雾的 14 个负局变成了 14 个 1000 Tick 超时（胜率与基线相同，都是 65.6%，但决胜局减少）。需要换回时 `BOT3_MAZE_CROWN_FOG=5`（新名字，`frozen/` 无命中，只影响候选）。
+
+`BOT3_FOG_MAZE_CROWN_HOMES`（8）在合并树上不改变任何一局（实测 6/8/10 三档两格完全相同），因为下限 4 已经不绑定。
+
+### 新开关的命名约束
+
+`frozen/` 是 `main` 的逐字节副本，任何名字只要在 `frozen/` 里存在，设环境变量就会同时改动对照侧，A/B 立刻失真。所以新加的开关必须是候选独占的名字：`BOT3_MAZE_CROWN`、`BOT3_MAZE_CROWN_FOG`、`BOT3_FOG_MAZE_CROWN_TURN/LAND/HOMES/MASS/KNOWN` 在 `frozen/` 里都是 0 命中；`BOT3_MAZE_SINGLE_FROM`、`BOT3_FOG_MAZE_GUESS/CAPTURE/HARASS/END_TURN` 是旧名字，本轮只改默认值字面量做 A/B。

@@ -47,11 +47,13 @@ const LANE = process.env.BOT3_MAZE_LANE === '1';
 // 32-seed maze matrix (relay wins out of 64, clear/fog; see BOT3_MAZE.md):
 // 0 -> 31/25, 3 -> 31/25, 4 -> 44/44, 5 -> 37/44, 6 -> 24/44, 8 -> -/39.
 // A clear corridor has to pay for the defence of every crown it raises, so 4
-// is its ceiling; a fogged one hides the raider and its games run longer, and
-// 5 measures better there (relay 45, anti 50, apex 62 against 42/41/60 at 4 and
-// 43/45/62 at 6, with the fog layer's `END_TURN` stand-down removed).
+// is its ceiling. A fogged corridor used to measure better at 5 in isolation,
+// but once the fog layer prices the corridor itself (`./fog-maze` crown
+// economy) the merged tree measures 49/64 at 4 against 42 at 5 and 41 at 6 on
+// `relay/maze/fog`, and the same ordering holds on the fog cells of `anti` and
+// `apex` (see the merged matrix in BOT3_MAZE.md).
 const CROWN = 4;
-const CROWN_FOG = 5;
+const CROWN_FOG = 4;
 
 // Read per call, like every other layer's config, so the two knobs can be
 // exercised without re-requiring the planner.

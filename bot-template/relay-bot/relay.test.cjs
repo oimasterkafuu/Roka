@@ -245,7 +245,7 @@ test('raise the corridor crown ceiling above the stock mobile-army ceiling', (co
   delete process.env.BOT3_MAZE_CROWN;
   delete process.env.BOT3_MAZE_CROWN_FOG;
   assert.equal(mazeCrown(false), 4);
-  assert.equal(mazeCrown(true), 5);
+  assert.equal(mazeCrown(true), 4);
 });
 
 test('hold construction funds in a maze, and build with enough reserve when the front planner is active', (context) => {

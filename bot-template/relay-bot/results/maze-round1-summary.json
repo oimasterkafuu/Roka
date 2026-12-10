@@ -1,0 +1,190 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-10T09:07:20.894Z",
+  "evaluatedCommit": "bbc5b8efc701e4856352232d56711a5c2e8ff7e6",
+  "sourceSha256": "862e7fa71845388f9ae0df7459da32424b69ac14f5a1ae93474831cea3921f50",
+  "settings": {
+    "bot": "bot-template/relay-bot",
+    "historicalControlsCommit": "33fdac943675ee840dc1d5860e7d73dadae5507c",
+    "relayOpponent": {
+      "entry": "bot-template/relay-bot/frozen/strategy.js",
+      "sourceSha256": "d6abf03771acb06a5e7e95f5fc610cd029ae4989ec420d9be5907d6e948f7206"
+    },
+    "mapSize": "standard 1v1 (normal, ratio 0.34)",
+    "large": false,
+    "ticks": 1000,
+    "seeds": "relay-improved-baseline-1..32",
+    "seatSwaps": 2,
+    "gamesPerCell": 64,
+    "opponents": [
+      "relay",
+      "anti",
+      "apex"
+    ],
+    "maps": [
+      "maze"
+    ],
+    "modes": [
+      "000",
+      "010"
+    ]
+  },
+  "total": {
+    "games": 384,
+    "win": 315,
+    "loss": 48,
+    "timeout": 21,
+    "winRate": 0.8203125
+  },
+  "byOpponent": {
+    "anti": {
+      "games": 128,
+      "win": 104,
+      "loss": 5,
+      "timeout": 19,
+      "winRate": 0.8125
+    },
+    "apex": {
+      "games": 128,
+      "win": 115,
+      "loss": 12,
+      "timeout": 1,
+      "winRate": 0.8984375
+    },
+    "relay": {
+      "games": 128,
+      "win": 96,
+      "loss": 31,
+      "timeout": 1,
+      "winRate": 0.75
+    }
+  },
+  "byMap": {
+    "maze": {
+      "games": 384,
+      "win": 315,
+      "loss": 48,
+      "timeout": 21,
+      "winRate": 0.8203125
+    }
+  },
+  "byMode": {
+    "fog=false,multi=false": {
+      "games": 192,
+      "win": 161,
+      "loss": 28,
+      "timeout": 3,
+      "winRate": 0.8385416666666666
+    },
+    "fog=true,multi=false": {
+      "games": 192,
+      "win": 154,
+      "loss": 20,
+      "timeout": 18,
+      "winRate": 0.8020833333333334
+    }
+  },
+  "byOpponentMap": {
+    "anti/maze": {
+      "games": 128,
+      "win": 104,
+      "loss": 5,
+      "timeout": 19,
+      "winRate": 0.8125
+    },
+    "apex/maze": {
+      "games": 128,
+      "win": 115,
+      "loss": 12,
+      "timeout": 1,
+      "winRate": 0.8984375
+    },
+    "relay/maze": {
+      "games": 128,
+      "win": 96,
+      "loss": 31,
+      "timeout": 1,
+      "winRate": 0.75
+    }
+  },
+  "cells": [
+    {
+      "opponent": "relay",
+      "map": "maze",
+      "fog": false,
+      "multi": false,
+      "games": 64,
+      "win": 47,
+      "loss": 16,
+      "timeout": 1,
+      "winRate": 0.734375,
+      "meanWinTick": 355.8,
+      "meanTick": 343.5
+    },
+    {
+      "opponent": "relay",
+      "map": "maze",
+      "fog": true,
+      "multi": false,
+      "games": 64,
+      "win": 49,
+      "loss": 15,
+      "timeout": 0,
+      "winRate": 0.765625,
+      "meanWinTick": 530.1,
+      "meanTick": 482.1
+    },
+    {
+      "opponent": "anti",
+      "map": "maze",
+      "fog": false,
+      "multi": false,
+      "games": 64,
+      "win": 62,
+      "loss": 0,
+      "timeout": 2,
+      "winRate": 0.96875,
+      "meanWinTick": 301.7,
+      "meanTick": 301.7
+    },
+    {
+      "opponent": "anti",
+      "map": "maze",
+      "fog": true,
+      "multi": false,
+      "games": 64,
+      "win": 42,
+      "loss": 5,
+      "timeout": 17,
+      "winRate": 0.65625,
+      "meanWinTick": 454.7,
+      "meanTick": 504.6
+    },
+    {
+      "opponent": "apex",
+      "map": "maze",
+      "fog": false,
+      "multi": false,
+      "games": 64,
+      "win": 52,
+      "loss": 12,
+      "timeout": 0,
+      "winRate": 0.8125,
+      "meanWinTick": 217.5,
+      "meanTick": 257.3
+    },
+    {
+      "opponent": "apex",
+      "map": "maze",
+      "fog": true,
+      "multi": false,
+      "games": 64,
+      "win": 63,
+      "loss": 0,
+      "timeout": 1,
+      "winRate": 0.984375,
+      "meanWinTick": 313.2,
+      "meanTick": 313.2
+    }
+  ]
+}
