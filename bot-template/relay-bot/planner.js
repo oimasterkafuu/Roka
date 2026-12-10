@@ -674,11 +674,23 @@ function chooseOrders(b, turn, leaderboard, multi) {
   // the game is already won: on the weak-opponent corridor cells the layer's
   // expansion converts fast wins into 1000-tick timeouts, and those are not
   // wins. The layer is for the even and losing corridor games.
+  // The `known` stand-down is measured information plus material: hand the frame
+  // back once a rival crown is remembered *and* we are not behind on the
+  // leaderboard army (see ./fog-maze `KNOWN_LEAD`). Stand down unconditionally
+  // while `knownLead` is 0, and in a *clear* room, where the front planner and
+  // `./serial` own the phase and this layer's corridor pricing is only a
+  // residue: the material gate is a fog-room rule and leaving it on in the clear
+  // room costs the clear mirror 14 wins.
+  const knownMaterial =
+    fogMazeCfg.knownLead <= 0 || clearSerial || enemyArmy <= 0
+      ? true
+      : self.army * 100 >= enemyArmy * fogMazeCfg.knownLead;
+  const knownStandDown = fogMazeCfg.known && targets.length > 0 && knownMaterial;
   const mazeFogBase =
     mazeFogRoom &&
     fogMazeOpen(b, { multi, size, turn }, fogMazeCfg) &&
     !(fogMazeCfg.endTurn > 0 && turn >= fogMazeCfg.endTurn) &&
-    !(fogMazeCfg.known && targets.length) &&
+    !knownStandDown &&
     !(fogMazeCfg.landCap > 0 && enemyLand > 0 && self.land * 100 > enemyLand * fogMazeCfg.landCap) &&
     !(
       fogMazeCfg.leadCap > 0 &&
@@ -810,7 +822,10 @@ function chooseOrders(b, turn, leaderboard, multi) {
   const { threat, immediate } = incomingStrength(b, enemies, units, teams, myTeam);
   const pressure = constructionPressure(b, units, teams, myTeam, enemyDist);
   const danger = homes.filter((i) => threat[i] > units[i]);
-  const exposedHome = turn >= 38 && homes.length <= 2 ? homes.find((i) => pressure(i) > units[i]) : undefined;
+  const exposedHome =
+    turn >= 38 && (homes.length <= 2 || (fogMazeCfg.defend && mazeFogRoom && !clearSerial && !multi))
+      ? homes.find((i) => pressure(i) > units[i])
+      : undefined;
   const defense = distances(b, danger, (j) => teams[j] === myTeam && !b.isolated[j]).dist;
   const fog =
     fogOpen || mazeFogOpen

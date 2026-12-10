@@ -427,11 +427,22 @@ test('defer the concentrated front planner on a corridor board', () => {
   };
   const corridor = build();
   assert.equal(isMazeBoard(corridor), true);
-  // The fog seat already plays the generic path; a corridor board must match it
-  // until the deferred turn instead of switching to the front planner at 28.
+  // A fogged corridor never switches to the front planner at 28: the fog seat
+  // plays the generic path (the layer itself stands down here, because the
+  // remembered rival crown plus an army lead is the `known` stand-down).
   const fog = build();
   fog.fogMode = true;
-  assert.deepEqual(chooseOrders(corridor, 40, players, false), chooseOrders(fog, 40, players, false));
+  // `players[1]` is the rival at 100 army; with 80 we are behind, so the
+  // material `known` gate (BOT3_MAZE.md round 25) keeps the corridor layer on
+  // the frame and the two orders differ.
+  assert.notDeepEqual(chooseOrders(corridor, 40, players, false), chooseOrders(fog, 40, players, false));
+  const leads = [players[0], { ...players[1], army: 40 }];
+  const ledFog = build();
+  ledFog.fogMode = true;
+  assert.deepEqual(
+    chooseOrders(build(), 40, leads, false),
+    chooseOrders(ledFog, 40, leads, false),
+  );
   // From the deferred turn the concentrated front planner owns the frame again,
   // which is visible in the different (front) scoring.
   const late = build();
@@ -1620,13 +1631,31 @@ test('price a fog corridor with the corridor reserve, paint score and harass bon
   // capture score and harass bonus are the shipped defaults (BOT3_MAZE.md).
   const on = fogMazeConfig({}, {});
   assert.equal(on.guess, 26);
-  assert.equal(on.capture, 350);
+  assert.equal(on.capture, 250);
   assert.equal(on.harass, 200);
   const tuned = fogMazeConfig(
     {},
     { BOT3_FOG_MAZE_GUESS: '12', BOT3_FOG_MAZE_CAPTURE: '120', BOT3_FOG_MAZE_HARASS: '0' },
   );
   assert.deepEqual([tuned.guess, tuned.capture, tuned.harass], [12, 120, 0]);
+});
+
+test('gate the corridor known stand-down on material and arm the corridor defence', () => {
+  // Round 25 (BOT3_MAZE.md): the `known` stand-down only hands the frame back
+  // while we are not behind on the leaderboard army, and the two-home defence
+  // trade is armed on a fogged corridor.
+  const on = fogMazeConfig({}, {});
+  assert.equal(on.known, true);
+  assert.equal(on.knownLead, 100);
+  assert.equal(on.defend, true);
+  // 0 restores the unconditional stand-down and the two-home defence gate.
+  const off = fogMazeConfig(
+    {},
+    { BOT3_FOG_MAZE_KNOWN_LEAD: '0', BOT3_FOG_MAZE_DEFEND: '0' },
+  );
+  assert.equal(off.knownLead, 0);
+  assert.equal(off.defend, false);
+  assert.equal(fogMazeConfig({}, { BOT3_FOG_MAZE_KNOWN_LEAD: '130' }).knownLead, 130);
 });
 
 test('raise the corridor fog-economy ceiling above the open fog rooms', () => {

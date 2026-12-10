@@ -115,7 +115,28 @@ const DEFAULT_LANE = true;
 // the layer only owns the pre-contact corridor, and the stock path finishes
 // better once a crown is known. `landCap` is a wide safety valve for the
 // weak-opponent cell where the layer's expansion costs one game.
+//
+// `knownLead` makes that stand-down conditional on material (see the round-25
+// note in BOT3_MAZE.md). The unconditional gate is measured on seeds 1-32
+// (`relay/maze/fog` 49/64) and over-fits them: on seeds 33-64 the same gate
+// costs three wins (37 -> 40 with the gate off) because the games that remember
+// a crown early there are the games being lost, and the stock planner spends
+// those ticks merging between our own cells instead of attacking the crown it
+// just found. The trace splits cleanly on the leaderboard army at the first
+// remembered crown: 1-32 wins remember it at +334 army, the 33-64 losses at
+// -35. So the gate now only hands the frame back while we are *not* behind on
+// army; 0 restores the unconditional stand-down byte for byte. A clear room
+// keeps the unconditional gate (the material clause is a fog-room rule).
 const DEFAULT_KNOWN = true;
+const DEFAULT_KNOWN_LEAD = 100;
+// Defence of a fogged corridor (`BOT3_FOG_MAZE_DEFEND`). The inherited defence
+// trade only arms while we own at most two homes (`homes.length <= 2`), and
+// `./maze mazeCrown` forces at least four on a corridor, so on a fogged corridor
+// the trade is dead on exactly the board where a single contact edge decides the
+// game. Enabling it there is measured flat-to-+1 on both mirror segments
+// (seeds 1-32 49 -> 49, 33-64 41 -> 42 next to `KNOWN_LEAD`) and never negative,
+// so it ships on; `0` restores the two-home gate.
+const DEFAULT_DEFEND = true;
 const DEFAULT_LAND_CAP = 300;
 // Progress guard (see `fogMazeProgress`). The layer owns the tick while it is
 // open and its column / advance scores outrank every capture, so an empire that
@@ -211,6 +232,12 @@ const DEFAULT_ECON_WINDOW = 16;
 // direction (24 -> 28 wins at 16, see BOT3_MAZE.md). `relay/maze/fog` keeps its
 // 49 wins at every value in 8..16 (the trajectories differ, the cell does not),
 // and `apex/maze/fog` moves 63 -> 64.
+//
+// Round 25 re-scanned the ceiling on the mirror segments (kills out of 64):
+// 6 -> 50/38, 8 -> 49/41, 10 -> 49/41, 14 -> 49/37, 20 -> 49/37 (seeds 1-32 /
+// 33-64). The mirror moves by at most two games across the whole ladder and the
+// `anti` cell is *not* inert: 8 costs it nine wins (51 -> 42 on seeds 1-32), so
+// the ceiling stays where round 23 put it.
 const DEFAULT_FOG_HOMES = 14;
 // Corridor crown economy (`crownTurn`, `crownLand`). The layer's own objective
 // field is the only objective a fogged corridor keeps, so the crown ceiling is
@@ -248,10 +275,15 @@ const DEFAULT_GUESS = 26;
 // A forward neutral capture has to beat the own-merge march term (which caps
 // near 230), because that term is what the traced frames spend the tick on. A
 // corridor mirror is a paint race, so the bonus has to outrank the fog
-// column's own merge cap as well: on the 64-game relay fog cell 300/350/375/400
-// measure 44/48/45/42 wins (BOT3_MAZE.md), i.e. 350 is the top and a wider
-// bonus overshoots into over-extension.
-const DEFAULT_CAPTURE = 350;
+// column's own merge cap as well. Round 21 measured 300/350/375/400 at
+// 44/48/45/42 wins on the tuning segment and shipped 350; re-measured across
+// three seed segments with the corridor economy and the material `known` gate
+// in place (round 25, 192 games) the ladder moved down: 250 = 50/42/47,
+// 275 = 51/41/47, 300 = 49/40/-, 350 (round-21 tree) = 49/37/46. 250 is the
+// middle of the flatter part and the only value that is positive on every
+// segment, so the paint bonus is priced one step under the merge-term ceiling
+// instead of on top of it.
+const DEFAULT_CAPTURE = 250;
 // Multi-line: how many distinct corridor branches the sixteen orders may spread
 // over, and the reward for a move that walks one of them.
 const DEFAULT_BRANCHES = 0;
@@ -320,6 +352,12 @@ function fogMazeConfig(overrides = {}, env = process.env) {
     // the weak-opponent cells are all 1000-tick timeouts in games the baseline
     // wins at 295-794 ticks).
     known: overrides.known ?? flag(env.BOT3_FOG_MAZE_KNOWN, DEFAULT_KNOWN),
+    // Material condition on the `known` stand-down (percent of the rival's
+    // leadership army, 0 = unconditional).
+    knownLead:
+      overrides.knownLead ?? number(env.BOT3_FOG_MAZE_KNOWN_LEAD, DEFAULT_KNOWN_LEAD, 0, 1000),
+    // Extend the two-home defence trade to a fogged corridor (see `DEFAULT_DEFEND`).
+    defend: overrides.defend ?? flag(env.BOT3_FOG_MAZE_DEFEND, DEFAULT_DEFEND),
     // Stand down once we own this multiple of the rival's land (percent, 0 =
     // never). Land is the map-control measure in a corridor: holding twice the
     // rival's cells means the corridor race is won and the tick is better spent
@@ -568,6 +606,8 @@ module.exports = {
   DEFAULT_LANE,
   DEFAULT_BELIEF,
   DEFAULT_KNOWN,
+  DEFAULT_KNOWN_LEAD,
+  DEFAULT_DEFEND,
   DEFAULT_LAND_CAP,
   DEFAULT_STALL,
   DEFAULT_STALL_TURN,
