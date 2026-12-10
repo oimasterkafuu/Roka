@@ -8,7 +8,14 @@ const {
   siegeValue,
 } = require('./single-front');
 const { openingOrder, END_TICK } = require('./opening');
-const { isMazeBoard, laneBlocked, recordLane, LANE, SINGLE_FROM } = require('./maze');
+const {
+  isMazeBoard,
+  laneBlocked,
+  recordLane,
+  LANE,
+  SINGLE_FROM,
+  mazeCrown,
+} = require('./maze');
 const { closingUpdate, closingConfig } = require('./closing');
 const { advanceLayer } = require('./advance');
 const {
@@ -1009,6 +1016,11 @@ function chooseOrders(b, turn, leaderboard, multi) {
       ? Math.max(productiveTarget, homes.length + 1)
       : Math.max(2, 1 + Math.floor(mobileArmy / 140))
     : Math.max(2, Math.min(longFront ? 12 : 32, 1 + Math.floor(mobileArmy / 185)));
+  // Corridor crown ceiling (see ./maze `mazeCrown`): a maze has no productive
+  // land beyond its corridor, so the mobile-army ceiling starves the only
+  // income that compounds. Multi-line corridor rooms keep their own economy
+  // (`./multi`, `./mazerush`) and are left untouched.
+  if (maze && !multi) limit = Math.max(limit, mazeCrown(!clearSerial));
   // Fog crown economy (see ./fog `homes`/`invest` and ENDGAME.md). A fogged
   // serial room has no `single` front planner, so the stock ceiling falls back
   // to one crown per ~185 mobile army and the rival's crown sprawl out-earns us
