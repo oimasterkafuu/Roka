@@ -150,11 +150,11 @@ test('hold construction funds when an enemy column can round a bend, and build w
       b.grid_type[i] = t;
       b.army_cnt[i] = n;
     }
-    // A corridor board defers the concentrated front planner to turn 250, so
+    // A corridor board defers the concentrated front planner to turn 350, so
     // the reserve behaviour is asserted once it owns the frame.
-    assert.ok(!chooseOrders(b, 262, players, false).some((op) => op.build));
+    assert.ok(!chooseOrders(b, 362, players, false).some((op) => op.build));
     b.army_cnt[1] = 170;
-    assert.equal(chooseOrders(b, 262, players, false)[0].build, terrain === 1 ? 'b' : 'c');
+    assert.equal(chooseOrders(b, 362, players, false)[0].build, terrain === 1 ? 'b' : 'c');
   }
 });
 
@@ -232,12 +232,12 @@ test('commit the first of two attacks only when a second force can finish', () =
   board.grid_type.fill(201);
   board.grid_type.set([101, 1, 1, 1, 51, 102, 51]);
   board.army_cnt.set([5, 1, 1, 1, 65, 80, 65]);
-  const [attack] = chooseOrders(board, 275, players, false);
+  const [attack] = chooseOrders(board, 375, players, false);
   assert.equal(attack.to, 5);
   assert.ok([4, 6].includes(attack.from));
   board.grid_type[12] = 2;
   board.army_cnt[12] = 90;
-  const defended = chooseOrders(board, 276, players, false);
+  const defended = chooseOrders(board, 376, players, false);
   assert.ok(!defended.some((op) => op.to === 5));
 });
 
@@ -437,7 +437,7 @@ test('defer the concentrated front planner on a corridor board', () => {
   const late = build();
   const lateFog = build();
   lateFog.fogMode = true;
-  assert.notDeepEqual(chooseOrders(late, 300, players, false), chooseOrders(lateFog, 300, players, false));
+  assert.notDeepEqual(chooseOrders(late, 360, players, false), chooseOrders(lateFog, 360, players, false));
 });
 
 // Closing layer. The phase exists to convert a material edge into a kill on a

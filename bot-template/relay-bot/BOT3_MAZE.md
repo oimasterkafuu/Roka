@@ -287,3 +287,61 @@ WORKERS=2 SEED_FROM=9 SEED_TO=16 OUT=/tmp/mzfix-b.jsonl SUMMARY=/tmp/mzfix-b.jso
 cat /tmp/mzfix-a.jsonl /tmp/mzfix-b.jsonl > /tmp/mzfix-full.jsonl
 NO_GATE=1 node bot-template/relay-bot/training/compare.cjs /tmp/mzfix-full.jsonl
 ```
+
+## 第 12 轮：走廊王冠经济与推迟收尾（`exp/maze-tempo`）
+
+第 9-11 轮的结论是「走廊镜像打不过克隆策略，靠评分微调翻不动，要么上 Bot(2.0) `mazeblitz` 量的筑垒—汇兵—压柱层」。本轮不改战术评分，只改一处**经济政策**和一处**相位边界**，两处都按 `isMazeBoard` 门控。
+
+### 归因
+
+引擎里王冠每 Tick +1 兵，普通地块每 50 Tick +1 兵（`src/game-engine/tick-growth.ts`），也就是一座王冠的产出是普通地块的 50 倍。走廊地图没有腹地可耕（`random` 图 12% 山脉、迷宫 50%），一切产出都压在王冠数上。而 `planner.js` 的既有上限 `limit = max(2, min(32, 1 + floor(移动兵力/185)))` 在走廊中段只给到 **2~3 座**：
+
+- `[cand]` 转储（`BOT3_TRACE_CAND`，`apex/maze/clear`）显示 t120-150 时 `limit=2..3 site=-1`，同一时刻 Apex 已持有 5~6 座王冠；
+- 32 种子迷宫矩阵里，`relay/maze/clear` 的 18 局负局有 15 局在 t450 前结束，都是「王冠数落后 → 兵力落后 → 王冠被逐个吃掉」。
+
+### 改动
+
+| 文件 | 位置 | 内容 |
+| ---- | ---- | ---- |
+| `maze.js` | `mazeCrown()` | 走廊王冠上限：清晰走廊 4，迷雾走廊 5；`BOT3_MAZE_CROWN` / `BOT3_MAZE_CROWN_FOG` 覆盖 |
+| `planner.js` | `limit` 计算之后 | `if (maze) limit = Math.max(limit, mazeCrown(!clearSerial))` |
+| `maze.js` | `SINGLE_FROM` | 250 → **350**：王冠经济相位需要更长的经营窗口，收尾交给集中式前线规划器更晚 |
+| `fog-maze.js` | `DEFAULT_END_TURN` | 450 → **0**：不再在 t450 把走廊迷雾帧交还普通规划器 |
+
+`mazeCrown` 每次调用读环境变量（与其他层的 config 一致），所以两个新名字都能在测试里直接改；两个名字**只存在于候选树**（`grep -r BOT3_MAZE_CROWN bot-template/relay-bot/frozen/` 无命中）。`BOT3_MAZE_SINGLE_FROM` 与 `BOT3_FOG_MAZE_END_TURN` 是 `frozen/` 同源副本里也读的旧名字，因此这两项只用**改默认值**做 A/B（从未设置这两个环境变量），对照侧的默认值保持在 `frozen/` 里。
+
+### 扫描（32 种子迷宫，`MODES=010` 或 `000`，每格 64 局）
+
+`BOT3_MAZE_CROWN`（清晰）/`BOT3_MAZE_CROWN_FOG`（迷雾）是候选独占名字，可以直接扫：
+
+| 上限 | relay 清晰 | relay 迷雾 | anti 迷雾 | apex 迷雾 |
+| ---- | ---------: | ---------: | --------: | --------: |
+| 0（基线） | 31 | 25 | 42 | 59 |
+| 3 | 31 | 25 | — | — |
+| 4 | **44** | 42 | 41 | 60 |
+| 5 | 37 | 43 | 45 | 62 |
+| 6 | 24 | 43 | 45 | 62 |
+| 8 | — | 39 | — | — |
+
+迷雾上限 5 加上 `END_TURN=0` 之后为 45/50/62。`SINGLE_FROM` 在同一套默认值下按清晰三格扫描：150 → 32/59/46，250 → 44/64/52，300 → 46/62/51，**350 → 47/62/52**，450 → 47/61/51，550 → 47/-/52。
+
+### 32 种子迷宫矩阵（默认值，无任何环境变量）
+
+| 格子 | 候选 W/L/T | 基线 W/L/T | 胜率 |
+| ---- | ---------- | ---------- | ---: |
+| relay 清晰 | 47/16/1 | 31/31/2 | 73.4% |
+| relay 迷雾 | 45/19/0 | 25/25/14 | 70.3% |
+| anti 清晰 | 62/0/2 | 60/4/0 | 96.9% |
+| anti 迷雾 | 50/5/9 | 42/20/2 | 78.1% |
+| apex 清晰 | 52/12/0 | 44/18/2 | 81.3% |
+| apex 迷雾 | 62/1/1 | 59/4/1 | 96.9% |
+
+合计 318W/53L/13T（82.8%）对基线 261/97/26（68.0%）。两个 Relay 镜像格从 48.4%/39.1% 抬到 73.4%/70.3%。
+
+### 保留的负结果与未验证部分
+
+- 迷雾 `HARASS=240`：anti 迷雾 50→52，但 relay 迷雾 45→42，净 －1，默认仍为 0。
+- 迷雾 `KNOWN=0`（记忆到对手王冠后不退场）：relay 41/anti 48/apex 63，净 －5，默认仍为 1。
+- 走廊「反乒乓」（禁止把上一 Tick 刚收到的兵原路送回）：触发 123 次/局、改动 24/192 局的走法，但**一局胜负都没翻**，已移除，不留开关。
+- 留出集（种子 33-48，真实未见地图）上的净收益远小于 1-32 种子：清晰三格 350 对 250 是 77 胜对 73 胜；`CROWN=0` 对 `CROWN=4`（relay+apex、两种模式）是 78 胜对 83 胜。也就是说 32 种子矩阵上的大幅提升有一部分是确定性镜像被放大的结果，方向为正但幅度要按留出集理解。
+- 随机图防退化屏幕（种子 1-8，`random/relay`）逐格与 `results/regression-baseline-results.jsonl` 完全一致（清晰 6/6/4、迷雾 7/7/2），因为三处改动都在 `isMazeBoard` 之后。

@@ -27,13 +27,41 @@ const WALL = 201;
 // spanning tree and ends up near 50% walls. 30% separates them safely.
 const MAZE_WALL_RATIO = 0.3;
 // Tick at which the open-map front planner may take over a corridor board.
-// 250 is the measured optimum: the first 250 ticks are the paint phase that a
-// maze rewards, and the concentrated front still finishes the endgame.
-const SINGLE_FROM = Number(process.env.BOT3_MAZE_SINGLE_FROM ?? 250);
+// 350 is the measured optimum once the corridor raises its own crown ceiling
+// (`./maze CROWN`): the paint-and-economy phase is what a maze rewards, and
+// handing the frame over at 250 cuts it short. Measured on the 32-seed maze
+// clear cells (relay/anti/apex wins out of 64): 150 -> 32/59/46, 250 ->
+// 44/64/52, 300 -> 46/62/51, 350 -> 47/62/52, 450 -> 47/61/51, 550 -> 47/-/52.
+// Hold-out seeds 33-48 (clear, relay/anti/apex): 77 wins at 350 against 73 at
+// 250.
+const SINGLE_FROM = Number(process.env.BOT3_MAZE_SINGLE_FROM ?? 350);
 // Opt-in lane discipline (port of bot-2.0 `mazeActionGuard`). Off by default:
 // blocking a lane costs relay a whole serial tick and measured -11.5pp on the
 // maze matrix, so the bookkeeping is kept for a narrower future experiment.
 const LANE = process.env.BOT3_MAZE_LANE === '1';
+// Crown ceiling on a corridor board (`BOT3_MAZE_CROWN`, 0 = the stock
+// mobile-army ceiling; `BOT3_MAZE_CROWN_FOG` overrides the fogged corridor).
+// A crown pays +1 army per tick, a plain cell +1 per 50 ticks, so the crown
+// count is the only income that compounds on a corridor and the stock ceiling
+// (one crown per 185 mobile army) is what loses the economy. Measured on the
+// 32-seed maze matrix (relay wins out of 64, clear/fog; see BOT3_MAZE.md):
+// 0 -> 31/25, 3 -> 31/25, 4 -> 44/44, 5 -> 37/44, 6 -> 24/44, 8 -> -/39.
+// A clear corridor has to pay for the defence of every crown it raises, so 4
+// is its ceiling; a fogged one hides the raider and its games run longer, and
+// 5 measures better there (relay 45, anti 50, apex 62 against 42/41/60 at 4 and
+// 43/45/62 at 6, with the fog layer's `END_TURN` stand-down removed).
+const CROWN = 4;
+const CROWN_FOG = 5;
+
+// Read per call, like every other layer's config, so the two knobs can be
+// exercised without re-requiring the planner.
+function mazeCrown(fog) {
+  const shared = Number(process.env.BOT3_MAZE_CROWN ?? NaN);
+  const own = Number((fog ? process.env.BOT3_MAZE_CROWN_FOG : undefined) ?? NaN);
+  if (Number.isFinite(own)) return own;
+  if (Number.isFinite(shared)) return shared;
+  return fog ? CROWN_FOG : CROWN;
+}
 
 function isMazeBoard(b) {
   const size = b.size;
@@ -97,6 +125,7 @@ module.exports = {
   laneState,
   laneBlocked,
   recordLane,
+  mazeCrown,
   MAZE_WALL_RATIO,
   LANE,
   SINGLE_FROM,

@@ -78,11 +78,15 @@ const DEFAULT_MAX_BOARD = 800;
 // land race on both sides of a mirror and the plain opening order already
 // handles them.
 const DEFAULT_START_TURN = 38;
-// The layer's expansion is worth less than the stock finisher in the very late
-// game: the measured weak-opponent losses are 1000-tick timeouts in games the
-// baseline wins at 295-794 ticks, and standing down at 450 turns them back into
-// wins without costing a single relay corridor win.
-const DEFAULT_END_TURN = 450;
+// The layer's expansion keeps the frame to the end: the round-4 stand-down at
+// 450 was measured against a corridor empire that only held 2-3 crowns, and it
+// was exactly the ticks after 450 where the objective field went dead and the
+// serial tick fell back to own merges (the traced `anti/maze/fog` losses spend
+// 540 of their last 750 ticks merging). With the corridor crown ceiling
+// (`./maze mazeCrown`, 5 in fog) the layer keeps painting and building instead,
+// and removing the stand-down is worth +1 relay, +2 anti and +2 apex wins on
+// the 32-seed maze fog cells (45/50/62 against 44/50/60).
+const DEFAULT_END_TURN = 0;
 // Objective while no rival crown is remembered. The *visible* rival frontier is
 // measured information; the belief anchors of `./fog` are a prior over the tree
 // ends and measured *worse* here (13-15/32 against 21/32 on the relay corridor
