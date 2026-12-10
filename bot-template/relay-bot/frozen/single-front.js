@@ -96,6 +96,7 @@ function evaluateFrontMove(s, move) {
     anchorDist,
     enemyDist,
     land,
+    advance,
   } = s;
   const { i, j, own, hostile, strike, send, remaining, support, exposure, intercept, base } = move;
   if (strike) return 2500 + Math.min(100, remaining);
@@ -195,6 +196,30 @@ function evaluateFrontMove(s, move) {
   ) {
     score = Math.max(score, 495 - targetMoves * 7 + Math.min(28, Math.sqrt(surplus) * 2) + progress);
   }
+  // Clear-room advance (see ./advance). The bands above that price an own-cell
+  // merge are whole-route bands: `495 - 7*goal` is reachable long before the
+  // front can pay `required` for the rest of the path, so a stuck empire feeds
+  // itself instead of taking the cell in front of it (traced
+  // `relay/baseline-19/seat 1`: frontier four cells from a rival crown, 374-army
+  // stack, `required` 3921, and 186-200 of every 200 ticks from t400 are own
+  // merges with zero attacks). A capture the engine resolves and that lands next
+  // to nothing lethal buys the cell, its income and one step of the field for
+  // one tick, so it is priced `delta` above that band while the layer is on. It
+  // stays under the site funding (580/675), the defence, the cut (2000), the
+  // funnel (940-1620) and a crown strike (2500).
+  if (
+    advance &&
+    advance.enabled &&
+    !own &&
+    !strike &&
+    !repulse &&
+    turn >= advance.turn &&
+    send >= advance.minSend &&
+    movingToCrown &&
+    remaining >= targetMoves + 1 &&
+    immediate[j] < send
+  )
+    score = Math.max(score, advance.score - targetMoves * advance.slope + advance.delta + progress);
   if (hostile && units[j] > 3 && !repulse && homeDist[j] < 6)
     score = Math.max(score, 130 + Math.min(360, (230 * units[j]) / Math.max(12, self.army * 0.12)));
   if (s.closing && s.lead >= 0 && s.leadDist && !b.isolated[j] && send >= 12) {

@@ -176,7 +176,7 @@ function summarize(rows, options) {
       bot: BOT_ID,
       historicalControlsCommit: BASELINE_COMMIT,
       relayOpponent: {
-        entry: 'bot-template/relay-bot/strategy.js',
+        entry: 'bot-template/relay-bot/frozen/strategy.js',
         sourceSha256: relayOpponentSourceHash(),
       },
       mapSize: 'standard 1v1 (normal, ratio 0.34)',
