@@ -15,6 +15,7 @@ const {
   LANE,
   SINGLE_FROM,
   mazeCrown,
+  mazeStrike,
 } = require('./maze');
 const { closingUpdate, closingConfig } = require('./closing');
 const { advanceLayer } = require('./advance');
@@ -469,21 +470,9 @@ function chooseOrders(b, turn, leaderboard, multi) {
   enemyDist ??= distances(b, enemies).dist;
   const scouting = distances(b, scouts).dist;
   const maze = isMazeBoard(b) && process.env.BOT3_MAZE !== '0';
-  // A corridor is won by painting neutral cells and by one concentrated
-  // column. The open-map front planner concentrates on a rival crown instead
-  // and stops expanding, which is exactly the wrong shape on a maze board, so
-  // it only takes the frame late (see maze.js for the measured thresholds).
-  const single = clearSerial && turn >= (maze ? SINGLE_FROM : 28);
   const self = leaderboard.find((p) => p.id === me);
-  const borderDistance = single ? distances(b, borders).dist : null;
-  const rival = single
-    ? assessOpponents(b, leaderboard, targets, borderDistance, teams, myTeam, units, self)
-    : null;
-  // Without a remembered enemy crown there is no objective at all: fog vision
-  // is radius 1, so the crowns only appear once our land touches their
-  // neighbour. Aim at the visible front until then (see ./fog), but only when
-  // the leaderboard army says we are close enough to afford the attrition:
-  // chasing a front from far behind is what costs the anti/archipelago cell.
+  // The leaderboard scan of the rival is read before the front planner decision
+  // below, because the corridor strike prices itself against the land race.
   let enemyArmy = 0,
     enemyLand = 0,
     enemyRow = null;
@@ -493,6 +482,20 @@ function chooseOrders(b, turn, leaderboard, multi) {
       enemyArmy = Math.max(enemyArmy, Number(p.army) || 0);
       enemyLand = Math.max(enemyLand, Number(p.land) || 0);
     }
+  // A corridor is won by painting neutral cells and by one concentrated
+  // column. The open-map front planner concentrates on a rival crown instead
+  // and stops expanding, which is exactly the wrong shape on a maze board, so
+  // it only takes the frame late (see maze.js for the measured thresholds).
+  const single = clearSerial && turn >= (maze ? SINGLE_FROM : 28);
+  const borderDistance = single ? distances(b, borders).dist : null;
+  const rival = single
+    ? assessOpponents(b, leaderboard, targets, borderDistance, teams, myTeam, units, self)
+    : null;
+  // Without a remembered enemy crown there is no objective at all: fog vision
+  // is radius 1, so the crowns only appear once our land touches their
+  // neighbour. Aim at the visible front until then (see ./fog), but only when
+  // the leaderboard army says we are close enough to afford the attrition:
+  // chasing a front from far behind is what costs the anti/archipelago cell.
   // Expansion-shape layer (see ./mshape). Multi-line rooms have no burst and
   // land is the only recurring income, so the tick after each growth pulse is
   // worth more than any serial objective: the layer prices the frontier (a
@@ -1675,6 +1678,28 @@ function chooseOrders(b, turn, leaderboard, multi) {
       },
       candidates,
     );
+  // Corridor strike pricing (see ./maze `mazeStrike`). A clear corridor has no
+  // `./serial` (it stands down on a maze) and no front planner before
+  // `SINGLE_FROM`, so the inherited generic path is the only thing pricing the
+  // serial tick, and there an own merge (60-250 through the march term) outbids
+  // the ~60-150 capture band: the stack walks past a cell it provably takes and
+  // spends the tick merging. The whole board is visible on this cell, so
+  // `send > units[j]` is an exact "the stack takes this cell", and that trade
+  // is worth more than any merge: it is land for us, the rival's lost garrison
+  // and one fewer cell producing for it. Measured in BOT3_MAZE.md; 0 = off.
+  const mazeStrikeScore = maze && !multi && clearSerial ? mazeStrike(self.land, enemyLand) : 0;
+  if (mazeStrikeScore > 0 && !single) {
+    for (const op of candidates) {
+      if (op.build) continue;
+      const j = op.to;
+      if (teams[j] === 0 || teams[j] === myTeam) continue;
+      const send = op.send ?? units[op.from] - 1;
+      if (send <= units[j]) continue;
+      const score =
+        mazeStrikeScore + Math.min(60, Math.sqrt(send) * 6) + Math.min(40, (send - units[j]) * 2);
+      if (op.score < score) op.score = score;
+    }
+  }
   candidates.sort((a, c) => c.score - a.score);
   // Candidate dump for endgame diagnosis (see CLEAR.md): `BOT3_TRACE_CAND=<tick>`
   // (any non-numeric value = every tick) prints the phase state and the

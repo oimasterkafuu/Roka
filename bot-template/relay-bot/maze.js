@@ -65,6 +65,30 @@ function mazeCrown(fog) {
   return fog ? CROWN_FOG : CROWN;
 }
 
+// Corridor strike price (`BOT3_MAZE_STRIKE`, 0 = off). A clear corridor has no
+// `./serial` (it stands down on a maze) and no front planner before
+// `SINGLE_FROM`, so an own merge (60-250 through the march term) outbids a
+// rival cell it could actually take (60-150 capture band). The board is fully
+// visible on this cell, so `send > units[j]` is an exact "the stack takes this
+// cell", and that trade is worth more than any merge: the capture is land, the
+// rival's lost garrison, and one fewer cell producing for it. Measured on the
+// 32-seed corridor matrix and its hold-out (see BOT3_MAZE.md).
+const STRIKE = 250;
+// Share of the rival's land above which the strike stands down. A rival cell is
+// a two-cell swing (it is land for us and no longer income for them), so it is
+// worth the army while the race is close; once the corridor is already painted
+// in our favour the same tick is better spent merging the stack that will take
+// their crowns.
+const STRIKE_LEAD = 1.5;
+
+function mazeStrike(land, enemyLand) {
+  const value = Number(process.env.BOT3_MAZE_STRIKE ?? NaN);
+  const score = Number.isFinite(value) ? value : STRIKE;
+  if (score <= 0) return 0;
+  if (enemyLand > 0 && land > enemyLand * STRIKE_LEAD) return 0;
+  return score;
+}
+
 function isMazeBoard(b) {
   const size = b.size;
   if (!size) return false;
@@ -128,6 +152,7 @@ module.exports = {
   laneBlocked,
   recordLane,
   mazeCrown,
+  mazeStrike,
   MAZE_WALL_RATIO,
   LANE,
   SINGLE_FROM,
