@@ -30,6 +30,8 @@
 // revealed; no map knowledge is required.
 const INF = 1e6;
 
+const { isMazeBoard } = require('./maze');
+
 function flag(raw, fallback = false) {
   if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
   const value = String(raw).trim().toLowerCase();
@@ -92,6 +94,25 @@ const DEFAULTS = Object.freeze({
   // In fog the layer may only arm from this tick; the unknown terrain needs a
   // few frames of vision before the share reads true.
   fogStart: 0,
+  // Known-plain tail: after the burst window the layer may keep banking land,
+  // but only a plain that is visible *right now* and only on a frame the
+  // planner does not spend on a merge or a build. Extending the full islands
+  // layer past the burst (`fogUntil` 48/50) measured -1 because it keeps
+  // paying for blind swamp hops; this tail is the same window without them.
+  // Off by default: the measured arms live in ./MEDIT-ISLANDS.md.
+  fogTail: false,
+  tailFrom: 45,
+  tailUntil: 60,
+  // `-1` disables the land gate; otherwise the tail only runs while
+  // `self.land <= enemyLand + tailLand`.
+  tailLand: -1,
+  // `0` disables the cover gate; otherwise a visible rival within this
+  // Chebyshev distance of our territory stands the tail down.
+  tailContact: 0,
+  // How a planner merge (a move into our own territory) is treated: `0` keeps
+  // it, because re-concentrating the army is a campaign decision the tail does
+  // not price; `1` lets a known-plain capture replace it.
+  tailMerge: false,
   // A swamp hop is worth `water - stepsToUnclaimedPlain` when it shortens that
   // distance, and nothing at all when it does not.
   water: 6,
@@ -127,6 +148,12 @@ function islandsConfig(env = process.env) {
       1,
     ),
     fogStart: number(env.ISLANDS_FOG_START, DEFAULTS.fogStart, 0, 1000),
+    fogTail: flag(env.ISLANDS_FOG_TAIL, DEFAULTS.fogTail),
+    tailFrom: number(env.ISLANDS_TAIL_FROM, DEFAULTS.tailFrom, 0, 1000),
+    tailUntil: number(env.ISLANDS_TAIL_UNTIL, DEFAULTS.tailUntil, 0, 1000),
+    tailLand: number(env.ISLANDS_TAIL_LAND, DEFAULTS.tailLand, -1, 100),
+    tailContact: number(env.ISLANDS_TAIL_CONTACT, DEFAULTS.tailContact, 0, 64),
+    tailMerge: flag(env.ISLANDS_TAIL_MERGE, DEFAULTS.tailMerge),
     water: number(env.ISLANDS_WATER, DEFAULTS.water, 0, 100),
     tail: number(env.ISLANDS_TAIL, DEFAULTS.tail, 0, 100),
     stock: number(env.ISLANDS_STOCK, DEFAULTS.stock, 0, 10),
@@ -205,6 +232,92 @@ function rivalContact(b, gate) {
     }
   }
   return best;
+}
+
+// Land of the strongest rival, from the leaderboard the frame carries.
+function enemyLand(b, leaderboard) {
+  let land = 0;
+  for (const player of leaderboard) {
+    if (player.id === b.me) continue;
+    land = Math.max(land, Number(player.land) || 0);
+  }
+  return land;
+}
+
+// Every gate of the known-plain tail: fog only, 1v1 single line, open map and
+// the same measured swamp share that arms the burst layer.
+function tailActive(b, turn, leaderboard, multi, config) {
+  if (!config.fogTail || multi) return false;
+  if (leaderboard.length !== 2) return false;
+  if (!isFogRoom(b)) return false;
+  if (isMazeBoard(b)) return false;
+  if (turn < config.tailFrom || turn >= config.tailUntil) return false;
+  if (!(knownSwampShare(b) >= config.minSwamp)) return false;
+  if (config.tailContact > 0 && rivalContact(b, 'frontier') <= config.tailContact) return false;
+  if (config.tailLand >= 0) {
+    const self = leaderboard.find((player) => player.id === b.me);
+    if (!self) return false;
+    if (!((Number(self.land) || 0) <= enemyLand(b, leaderboard) + config.tailLand)) return false;
+  }
+  return true;
+}
+
+// The best plain that is visible right now and adjacent to our territory. A
+// never-explored cell reads as unclaimed plain in fog (`fog[i] === 2`), so the
+// visibility test is what keeps the tail from repeating the blind hops that
+// made the full-layer extension lose a win; a visible swamp is skipped because
+// swamp pays no income and the tail is only there to bank land.
+function knownPlainCapture(b, config) {
+  const { size, neighbors, grid_type: tile, army_cnt: army, isolated, fog, me } = b;
+  let best = null;
+  for (let from = 0; from < size; from++) {
+    if (ownerOf(tile[from]) !== me || isolated[from]) continue;
+    const stock = army[from];
+    if (stock < 2) continue;
+    for (const to of neighbors[from]) {
+      if (tile[to] !== PLAIN || fog[to]) continue;
+      const score = config.tail + Math.min(8, stock) * config.stock;
+      if (!best || score > best.score) best = { from, to, score };
+    }
+  }
+  return best;
+}
+
+/**
+ * Known-plain tail of the islands layer: called with the inherited plan *after*
+ * `./planner` ran, so it can leave the frame alone for merges and builds. It
+ * only ever replaces the order with a capture of a currently visible plain; as
+ * soon as no such capture exists it hands the frame back untouched.
+ */
+function islandsTailOrders(b, turn, leaderboard, multi, orders, config = islandsConfig()) {
+  if (!tailActive(b, turn, leaderboard, multi, config)) return orders;
+  const debug = process.env.ISLANDS_DEBUG === '1';
+  const inherited = orders?.[0] ?? null;
+  if (inherited) {
+    // A build or a merge is an investment the campaign prices; the tail is an
+    // expansion patch and does not take those frames.
+    if (inherited.build) {
+      if (debug) console.error(`t${turn} islands tail skip build`);
+      return orders;
+    }
+    if (ownerOf(b.grid_type[inherited.to]) === b.me && !config.tailMerge) {
+      if (debug) console.error(`t${turn} islands tail skip merge`);
+      return orders;
+    }
+    // The plan already claims a plain we can see: keep its tie-breaks.
+    if (b.grid_type[inherited.to] === PLAIN && !b.fog[inherited.to]) {
+      if (debug) console.error(`t${turn} islands tail skip known plain`);
+      return orders;
+    }
+  }
+  const best = knownPlainCapture(b, config);
+  if (!best) {
+    if (debug) console.error(`t${turn} islands tail idle`);
+    return orders;
+  }
+  if (debug)
+    console.error(`t${turn} islands tail claim ${best.from}->${best.to} score=${best.score.toFixed(2)}`);
+  return [{ from: best.from, to: best.to, mode: 2 }];
 }
 
 // Every gate of the layer except the tick window: shared by the own phase and
@@ -376,6 +489,7 @@ module.exports = {
   archOverrides,
   islandsConfig,
   islandsOrders,
+  islandsTailOrders,
   isActive,
   knownSwampShare,
   plainDistance,

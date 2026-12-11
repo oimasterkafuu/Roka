@@ -2,7 +2,7 @@
 
 const { createBoard, chooseOrders } = require('./planner');
 const { openingBudget } = require('./opening');
-const { islandsOrders, isActive, islandsConfig } = require('./islands');
+const { islandsOrders, islandsTailOrders, isActive, islandsConfig } = require('./islands');
 const MAX_TEAMS = 16;
 
 function attachStrategy(socket, { room, team = 1, autoReady = true, onGameEnd } = {}) {
@@ -109,6 +109,9 @@ function attachStrategy(socket, { room, team = 1, autoReady = true, onGameEnd } 
       if (!orders || !orders.length) {
         const planned = chooseOrders(board, frame.turn, frame.leaderboard, multiLine);
         orders = islandsOrders(board, frame.turn, frame.leaderboard, multiLine, planned, config);
+        // The known-plain tail runs on the inherited plan, so it can leave the
+        // frame alone when the plan is a merge or a build (see ./islands).
+        orders = islandsTailOrders(board, frame.turn, frame.leaderboard, multiLine, orders, config);
       }
       for (const op of orders) {
         const x = Math.floor(op.from / board.cols),
