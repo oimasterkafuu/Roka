@@ -117,15 +117,18 @@ function tailRoom(plains = [1, 2, 5, 6, 10]) {
 }
 const tailOn = (env = {}) => islandsConfig({ ISLANDS_FOG_TAIL: '1', ...env }, {});
 
-test('the tail is off by default and only arms in the fog 1v1 window', () => {
-  assert.equal(DEFAULTS.fogTail, false);
+test('the tail is on by default and only arms in the fog 1v1 window', () => {
+  assert.equal(DEFAULTS.fogTail, true);
   assert.equal(tailOn().fogTail, true);
   assert.equal(islandsConfig({ ISLANDS_FOG_TAIL: '0' }, {}).fogTail, false);
   assert.equal(DEFAULTS.tailFrom, 45);
   assert.equal(DEFAULTS.tailUntil, 60);
   const b = tailRoom();
   const planned = [{ from: 2, to: 7, mode: 2 }];
-  assert.equal(islandsTailOrders(b, 50, players, false, planned, islandsConfig({}, {})), planned);
+  assert.equal(
+    islandsTailOrders(b, 50, players, false, planned, islandsConfig({ ISLANDS_FOG_TAIL: '0' }, {})),
+    planned,
+  );
   const config = tailOn();
   for (const turn of [DEFAULTS.tailFrom, DEFAULTS.tailFrom + 1, DEFAULTS.tailUntil - 1])
     assert.notEqual(islandsTailOrders(b, turn, players, false, planned, config), planned);
@@ -176,8 +179,8 @@ test('the tail only captures a plain that is visible right now', () => {
   assert.deepEqual(islandsTailOrders(b, 50, players, false, planned, config), [{ from: 0, to: 1, mode: 2 }]);
 });
 
-test('the tail leaves merges, builds and planned plain captures to the planner', () => {
-  const config = tailOn();
+test('the tail leaves builds and planned plain captures to the planner, and keeps merges when asked', () => {
+  const config = tailOn({ ISLANDS_TAIL_MERGE: '0' });
   const b = tailRoom();
   const build = [{ from: 0, to: 0, build: 'c' }];
   assert.equal(islandsTailOrders(b, 50, players, false, build, config), build);
@@ -218,13 +221,13 @@ test('the optional land and cover gates stand the tail down', () => {
   ]);
 });
 
-test('the merge policy keeps the planner merge unless it is explicitly opened', () => {
+test('the merge policy replaces the planner merge by default and can keep it explicitly', () => {
   const b = tailRoom();
   b.grid_type[2] = 51; // our own city
   const merge = [{ from: 1, to: 2, mode: 2 }];
-  assert.equal(DEFAULTS.tailMerge, false);
-  assert.equal(islandsTailOrders(b, 50, players, false, merge, tailOn()), merge);
-  assert.deepEqual(islandsTailOrders(b, 50, players, false, merge, tailOn({ ISLANDS_TAIL_MERGE: '1' })), [
+  assert.equal(DEFAULTS.tailMerge, true);
+  assert.equal(islandsTailOrders(b, 50, players, false, merge, tailOn({ ISLANDS_TAIL_MERGE: '0' })), merge);
+  assert.deepEqual(islandsTailOrders(b, 50, players, false, merge, tailOn()), [
     { from: 0, to: 1, mode: 2 },
   ]);
   // A build stays the planner's frame under both policies.

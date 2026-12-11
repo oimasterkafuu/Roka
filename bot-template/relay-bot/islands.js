@@ -96,23 +96,25 @@ const DEFAULTS = Object.freeze({
   fogStart: 0,
   // Known-plain tail: after the burst window the layer may keep banking land,
   // but only a plain that is visible *right now* and only on a frame the
-  // planner does not spend on a merge or a build. Extending the full islands
-  // layer past the burst (`fogUntil` 48/50) measured -1 because it keeps
-  // paying for blind swamp hops; this tail is the same window without them.
-  // Off by default: the measured arms live in ./MEDIT-ISLANDS.md.
-  fogTail: false,
+  // planner does not spend on a build. Extending the full islands layer past
+  // the burst (`fogUntil` 48/50) measured -1 because it keeps paying for blind
+  // swamp hops; this tail is the same window without them. On the 128-game
+  // archipelago-fog mirror it is 88/128 (84 -> 88) with both halves
+  // non-negative and no cells losing a win in the full 1536 matrix.
+  fogTail: true,
   tailFrom: 45,
   tailUntil: 60,
   // `-1` disables the land gate; otherwise the tail only runs while
-  // `self.land <= enemyLand + tailLand`.
-  tailLand: -1,
+  // `self.land <= enemyLand + tailLand`. On this cell 5 measured best (88 vs
+  // 87 at 0/2/8/12).
+  tailLand: 5,
   // `0` disables the cover gate; otherwise a visible rival within this
   // Chebyshev distance of our territory stands the tail down.
   tailContact: 0,
-  // How a planner merge (a move into our own territory) is treated: `0` keeps
-  // it, because re-concentrating the army is a campaign decision the tail does
-  // not price; `1` lets a known-plain capture replace it.
-  tailMerge: false,
+  // A planner merge is re-concentrating the army, a campaign decision the tail
+  // does not price; replacing merges is what took the measured arm from 86 to
+  // 88 (the first arm kept 73/117 merge frames).
+  tailMerge: true,
   // A swamp hop is worth `water - stepsToUnclaimedPlain` when it shortens that
   // distance, and nothing at all when it does not.
   water: 6,

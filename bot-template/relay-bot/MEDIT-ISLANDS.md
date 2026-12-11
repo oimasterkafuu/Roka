@@ -145,11 +145,11 @@ WORKERS=12 pnpm run eval:relay:maze     # 迷宫 384 局
 - `serply2` 的宽池搜索约 30–35 ms/Tick，只在 `shadow.armed` 的明牌镜像局生效；本机 12 worker 下全量 1536 局约 15 分钟。
 - `anti/mediterranean/clear` 与基线逐局同为 119/0/9，是本表唯一 0.0pp 的格；任何把 `islands` 门槛放回 0.5 的改动都会让它掉一胜。
 
-## 已知平原尾巴（`exp/it5-tail`，默认关）
+## 已知平原尾巴（`exp/it5-tail`，默认开）
 
 群岛迷雾格 84/40/4（65.6%）的负局集中在 t100–199，t100 时地 -9、兵 -108；把整层延长到 48/50 是 -1，因为延长段继续付「盲跳沼泽」的钱。这一轮只试一个假设：爆发期过后（t45+）把帧交给一条**只吃已知平原**的尾巴，不跳沼泽、不喂兵、不打没见过的格子，没有这种捕获就把帧原样还回规划器。
 
-机制都在 `islands.js`，调用点在 `strategy.js`：规划器先出单，`islandsTailOrders` 再决定是否把它换成一次「当前可见的相邻未占领平原」捕获。门控 = 迷雾房 + 单线 + 2 人 + 非迷宫 + 已知沼泽占比 ≥ 0.5（与爆发层同一个 `MIN_SWAMP`），窗口 `TAIL_FROM=45`..`TAIL_UNTIL=60`。可选的 `ISLANDS_TAIL_LAND`（`-1` 关；`0/2/5` = 只有 `self.land <= enemyLand + margin` 时才跑）与 `ISLANDS_TAIL_CONTACT`（`0` 关；`2/4` = 视野内对手离我方领土不超过该距离就交还）默认都关。规划器的 build 永远不抢；merge 默认保留（`ISLANDS_TAIL_MERGE=0`），打开后才允许用平原捕获替换。
+机制都在 `islands.js`，调用点在 `strategy.js`：规划器先出单，`islandsTailOrders` 再决定是否把它换成一次「当前可见的相邻未占领平原」捕获。门控 = 迷雾房 + 单线 + 2 人 + 非迷宫 + 已知沼泽占比 ≥ 0.5（与爆发层同一个 `MIN_SWAMP`），窗口 `TAIL_FROM=45`..`TAIL_UNTIL=60`。可选 `ISLANDS_TAIL_LAND`（`-1` 关；默认 `5` = 只有 `self.land <= enemyLand + 5` 时才跑）与 `ISLANDS_TAIL_CONTACT`（默认 `0` = 关；`2/4` = 视野内对手离我方领土不超过该距离就交还）。规划器的 build 永远不抢；merge 默认替换（`ISLANDS_TAIL_MERGE=1`），设为 `0` 则保留。
 
 群岛迷雾 128 局（`medit-baseline-1..64` 换边、`relay` 冻结对照、`WORKERS=4`）：
 
@@ -168,15 +168,15 @@ WORKERS=12 pnpm run eval:relay:maze     # 迷宫 384 局
 
 全量 1536 局（`FOG_TAIL=1 TAIL_MERGE=1 TAIL_LAND=5`，`WORKERS=4`）：**1333/151/52（86.8%）**，对照 1326/156/54；`compare.cjs` 判 `PASS（12/12 格）`，翻转 负→胜 6、胜→负 1、超时→胜 3、胜→超时 1。没有一格掉胜：`anti/archipelago/fog` 105/13/10 → 108/12/8（+3 胜），`apex/archipelago/fog` 122/4/2 → 122/3/3（-1 负 +1 超时），其余十格逐局相同。
 
-为什么只有 +4：尾巴窗口里规划器的单大多不是「扩张」——8 局调试统计（`ISLANDS_DEBUG=1`）里 117 个武装帧中 73 帧是 merge、17 帧是 build、9 帧本来就是已知平原捕获、17 帧没有可吃平原，真正的尾巴捕获只有 1 帧。打开 `TAIL_MERGE` 后能吃的帧多了，但负局的缺口在尾巴之前就已经存在：loss→loss 的 36 局在 t50 就是兵 434 对 482、地 35.9 对 37.5，t100 变成兵 187 对 306；尾巴把 t50 的兵从 432 抬到 434、t100 的兵从 182 抬到 187，对 -119 的兵差不构成决定性改变。`TAIL_CONTACT=2/4` 完全不动结果，说明武装帧里总有对手在 4 格以内，这条门只是把尾巴关掉。因此这一层到 88/128 封顶，**默认关**（`DEFAULTS.fogTail=false`），不满足 ≥96 的目标；关闭时全量 1536 局与 `results/medit-islands-retune-results.jsonl` 逐局相同（仅 CHECKPOINTS 键不同）。
+为什么只有 +4：尾巴窗口里规划器的单大多不是「扩张」——8 局调试统计（`ISLANDS_DEBUG=1`）里 117 个武装帧中 73 帧是 merge、17 帧是 build、9 帧本来就是已知平原捕获、17 帧没有可吃平原，真正的尾巴捕获只有 1 帧。打开 `TAIL_MERGE` 后能吃的帧多了，但负局的缺口在尾巴之前就已经存在：loss→loss 的 36 局在 t50 就是兵 434 对 482、地 35.9 对 37.5，t100 变成兵 187 对 306；尾巴把 t50 的兵从 432 抬到 434、t100 的兵从 182 抬到 187，对 -119 的兵差不构成决定性改变。`TAIL_CONTACT=2/4` 完全不动结果，说明武装帧里总有对手在 4 格以内，这条门只是把尾巴关掉。因此这一层到 88/128 封顶，仍不满足 ≥96；但它是两个半区都非负、12 格零退化的净增益，已默认开启（`DEFAULTS.fogTail=true`、`tailMerge=true`、`tailLand=5`），作为后续迭代的中间基线。
 
 复现：
 
 ```sh
-ISLANDS_FOG_TAIL=1 ISLANDS_TAIL_MERGE=1 ISLANDS_TAIL_LAND=5 WORKERS=4 \
+WORKERS=4 \
   MAPS=archipelago OPPONENTS=relay MODES=010 SEED_PREFIX=medit-baseline SEED_FROM=1 SEED_TO=64 \
   CHECKPOINTS=50,100,150,250 OUT=/tmp/tl-m60l5.jsonl SUMMARY=/tmp/tl-m60l5.json \
-  pnpm run eval:relay:medit-islands
+  pnpm run eval:relay:medit-islands   # 默认即 tail on
 ISLANDS_DEBUG=1 SEEDS=medit-baseline-1 TICKS=1000 OPPONENTS=relay MAPS=archipelago MODES=010 \
   node bot-template/relay-bot/training/evaluate.cjs    # 逐帧尾巴/规划器取舍
 ```
