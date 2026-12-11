@@ -69,8 +69,13 @@ const DEFAULTS = Object.freeze({
   fogUntil: 45,
   // Hand the frame back as soon as a rival cell is this close to one of our
   // cells (`gate: frontier`) or to a crown (`gate: home`). `0` disables the
-  // gate. The frontier gate with 3 measured best on the acceptance set.
-  defend: 2,
+  // gate. `2` stood down as soon as the rival was two cells out, which on the
+  // 128-game archipelago mirror cell threw away the last six burst ticks: `1`
+  // (race until the rival is adjacent) measured 103/128 against 93/128 for `2`
+  // (12 loss->win against 2 win->loss, +6W on seeds 1-32 and +4W on 33-64) and
+  // +3W on anti/archipelago/clear. The Mediterranean never arms the layer, so
+  // both of its cells stay byte-identical.
+  defend: 1,
   gate: 'frontier',
   // Fog rooms use the same frontier gate on this matrix. The islands-bot
   // template measured `home`/4 on its own seeds; re-measured here at 64.8%

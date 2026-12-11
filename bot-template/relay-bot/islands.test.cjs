@@ -59,6 +59,11 @@ test('stand down as soon as a rival reaches the clear frontier', () => {
   b.army_cnt[24] = 10;
   // Distance 4 from the crown at 0 is outside the frontier gate.
   assert.equal(isActive(b, 10, players, false, config), true);
+  // The measured gate is 1: a rival two cells out still leaves the race ours.
+  b.grid_type[24] = 200;
+  b.grid_type[2] = 2; // distance 2 from the crown
+  assert.equal(isActive(b, 10, players, false, config), true);
+  b.grid_type[2] = 200;
   b.grid_type[1] = 2; // adjacent to our crown
   assert.equal(isActive(b, 10, players, false, config), false);
 });

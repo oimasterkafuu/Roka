@@ -286,6 +286,8 @@ WORKERS=12 OUT=bot-template/relay-bot/results/medit-islands-baseline-results.jso
 
 按对手：`relay` 377/120/15（73.6%）、`anti` 456/25/31（89.1%）、`apex` 479/26/7（93.6%）。两个最弱格仍是 `relay` 迷雾：地中海 73.4%、群岛要塞 65.6%。
 
+`exp/it1-islands` 把群岛明牌那一格从 93/35/0 再调到 **103/25/0（80.5%）**：`islands.js` 的明牌交还门 `defend` 从 2 降到 1（对手贴脸才交还），多跑约 6 个爆发 Tick；全量 1536 局 **1326/156/54（86.3%）**，`compare.cjs` 对合并基线判 `PASS（12/12 格）`，翻转 负->胜 21、胜->负 6。同一轮的迷雾扫描（窗口/门/守卫距离/沼泽门槛/过路价/堆叠价/own-patch/起步 Tick 与两种落点机制）全部非正，迷雾格稳定在 84/128。数据 `results/medit-islands-retune-*`，逐项臂表见 [MEDIT-ISLANDS.md](MEDIT-ISLANDS.md)。
+
 非目标地图用同一套重冻对照复跑：`random` 384 局 308/54/22（80.2%），`maze` 384 局 299/65/20（77.9%）；迷宫的 `anti`/`apex` 格与 v3.19 归档的 118/0/10、114/12/2 完全相同，`relay` 格是镜像标定。
 
 ## 防退化屏幕
@@ -321,7 +323,8 @@ node bot-template/relay-bot/training/compare.cjs \
 | `mfinish.js` | `startTurn` / `floor` | 600 / 0.95 | 镜像局 t600 后把收尾门控换成「均势或更好」 |
 | `mcrown3.js` | `turn` / `stack` | 70（群岛 100）/ 100 | 对手 100+ 大堆时停止新开主城；镜像跳过 |
 | `islands.js` | `until` / `fogUntil` | 45 / 45 | 爆发期圈地接管到的 Tick |
-| `islands.js` | `fogGate` / `fogDefend` | frontier / 2 | 迷雾圈地交还判据 |
+| `islands.js` | `gate` / `defend` | frontier / 1 | 明牌圈地交还判据（对手贴脸才交还；实测 103/128，`2` 为 93/128） |
+| `islands.js` | `fogGate` / `fogDefend` | frontier / 2 | 迷雾圈地交还判据（该门在迷雾里从未触发，1/2/3 逐局相同） |
 | `islands.js` | `minSwamp` / `minSwampClear` | 0.5 / 0.55 | 烟雾房与明牌房的沼泽占比门槛（明牌排除地中海） |
 | `fog.js` | `econLand` / `invest` / `strikeTurn` | 0 / 关 / 150 | 开阔房迷雾经济重定标；迷宫房在 planner 恢复 v3.19 值 |
 | `fog.js` | `counter` / `guardMerge` | 开 / 开 | 迷雾反打与守备保留合并；迷宫/群岛按地形关掉 guardMerge |
