@@ -76,6 +76,11 @@ const { supplyDefense } = require('./supply-defense');
 const { fogMultiConfig, fogMultiUpdate } = require('./fog-multi');
 const { foggrassConfig, foggrassUpdate, applyFoggrass, foggrassOrders } = require('./foggrass');
 const { crown3Config, siteAllowed, outpostAllowed } = require('./mcrown3');
+const {
+  config: medfogTieConfig,
+  active: medfogTieActive,
+  order: medfogTieOrder,
+} = require('./medfog-tie');
 const { config: serialConfig, applySerial } = require('./serial');
 const { config: serplyConfig, choose: serplyChoose } = require('./serply');
 const { config: serply2Config, choose: serply2Choose } = require('./serply2');
@@ -91,7 +96,7 @@ const {
   archipelagoUpdate,
   archipelagoWaterBlocked,
 } = require('./archipelago');
-const { archOverrides } = require('./islands');
+const { archOverrides, knownSwampShare } = require('./islands');
 
 const INF = 1e6;
 const ownerOf = (code) => (code < 200 ? code % 50 : 0);
@@ -448,6 +453,26 @@ function chooseOrders(b, turn, leaderboard, multi) {
     mazerushMap && fogRoom && mazerushCfg.branch > 0 ? { branches: mazerushCfg.branch } : undefined,
   );
   const mazeFogRoom = fogMaze && fogMazeCfg.enabled;
+  // Deterministic near-tie perturbation for the Mediterranean fog cell (see
+  // ./medfog-tie). Off by default (`MEDIT_FOG_TIE=0`); the composite arm is
+  // measured but not adopted (see MEDIT-ISLANDS.md). The gate is the room
+  // shape, not the fog layer: fog, single line, exactly two living players, no
+  // corridor and an explored swamp share under 0.5, so the archipelago rooms
+  // (which arm at 0.5 in `./islands`) and every other matrix cell stay
+  // byte-identical. It only re-ranks candidates whose scores are within one
+  // point of each other; the scores themselves are untouched.
+  const medTieCfg = medfogTieConfig();
+  const medTieCtx = medTieCfg.variant > 0 || medTieCfg.opening > 0
+    ? {
+        fog: fogRoom,
+        multi,
+        maze: fogMaze,
+        swamp: knownSwampShare(b),
+        players: teamByOwner.size,
+        seat: b.me - 1,
+      }
+    : null;
+  const medTieGate = medTieCtx ? medfogTieActive(medTieCfg, medTieCtx) : false;
   // A zero garrison or a disconnected pocket means fighting has already
   // changed the opening economy. Let the tactical planner handle that frame.
   if (
@@ -455,7 +480,7 @@ function chooseOrders(b, turn, leaderboard, multi) {
     homes.length === 1 &&
     !tile.some((t, i) => ownerOf(t) === me && (!army[i] || b.isolated[i]))
   ) {
-    const orders = openingOrder(b, teams, homes, turn, () => (enemyDist ??= distances(b, enemies).dist), multi);
+    const orders = openingOrder(b, teams, homes, turn, () => (enemyDist ??= distances(b, enemies).dist), multi, medTieGate ? medTieCfg : null);
     if (b.openingHome !== homes[0] || !b.homeApproach || turn === 0) {
       b.openingHome = homes[0];
       b.homeApproach = distances(b, homes, undefined, 3).dist;
@@ -2064,7 +2089,27 @@ function chooseOrders(b, turn, leaderboard, multi) {
       }
     }
   }
-  candidates.sort((a, c) => c.score - a.score);
+  // Deterministic near-tie perturbation (see ./medfog-tie). The layer is off by
+  // default, so outside its gate this branch is the shipped
+  // `candidates.sort` with no extra work.
+  // `MEDIT_FOG_OPENING_TIE` on its own does not touch this sort.
+  if (medTieGate && medTieCfg.variant > 0) {
+    const tieCtx = { teams, myTeam, cols: b.cols, homeDist };
+    // `MEDIT_FOG_TIE_TRACE=1` prints every frame where the bias changes which
+    // candidate takes the serial tick, which is the only thing it can change.
+    const trace = process.env.MEDIT_FOG_TIE_TRACE === '1' && candidates.length > 0;
+    const plain = trace
+      ? candidates.reduce((best, op) => (op.score > best.score ? op : best), candidates[0])
+      : null;
+    medfogTieOrder(medTieCfg, tieCtx, candidates);
+    if (trace && candidates[0] !== plain) {
+      const head = candidates[0];
+      console.error(
+        `[medfog-tie] t${turn} v${medTieCfg.variant} ${plain.from}->${plain.to}` +
+          ` (${plain.score.toFixed(1)}) -> ${head.from}->${head.to} (${head.score.toFixed(1)})`,
+      );
+    }
+  } else candidates.sort((a, c) => c.score - a.score);
   // Candidate dump for endgame diagnosis (see CLEAR.md): `BOT3_TRACE_CAND=<tick>`
   // (any non-numeric value = every tick) prints the phase state and the
   // candidate band per category, which is how the "own merges outrank every
