@@ -49,8 +49,21 @@
 // edge: at 0.9 the phase entered even games and turned the `anti` single-line
 // timeouts into losses; 1.2 is break-even (7/7/2 against 2/4/10) and 1.35
 // converts 15 timeouts into wins without losing a single decided game.
-// `minCrowns` keeps ordinary games out: a 1000-tick stall always shows a rival
-// that has built six or more crowns, while a decided game is over before that.
+//
+// Endgame retune (ENDGAME.md): the funnel is the wrong trade against a
+// crown-sprawl bot on a 1.4x lead -- it spends half the ticks merging into one
+// column of 1:1 trades and stops the crown building that out-compounds the
+// rival. Raising `armyFloor` to 2 hands those games back to the stock planner
+// (`anti/clear` 32 -> 38 wins) but costs the relay mirror a win, so the
+// discriminator is the rival's sprawl instead: `minCrowns` is the count that
+// only a sprawler reaches. Ten is the middle of a measured plateau (9-12 all
+// clear both cells on the 384-game matrix): `relay/clear` 40-43 wins and
+// `anti/clear` 40-43 wins, against 39/43 at six crowns and 40/39 at
+// `armyFloor` 1.35 with six crowns. `armyFloor` stays at the inherited 1.35 so
+// the even attrition the phase was built for enters unchanged.
+//
+// `minCrowns` keeps ordinary games out: a decided game is over before the rival
+// sprawls.
 //
 // Relay tempo retune (round 6). The current relay builds its crown sprawl and
 // reaches six or more crowns by tick ~110 instead of ~150, so the old 120 gate
@@ -69,8 +82,14 @@
 // cell of the 16-seed relay matrix, but it is an experiment, not a default.
 const DEFAULT_MAX_BOARD = 800;
 const DEFAULT_START_TURN = 60;
-const DEFAULT_MIN_CROWNS = 6;
+const DEFAULT_MIN_CROWNS = 10;
 const DEFAULT_ARMY_FLOOR = 1.35;
+// Economy-lead stand-down. The funnel trades one tick per capture and stops our
+// own crown income; that is the right trade only while the attrition is even.
+// When we already hold `crownLead` more crowns than the rival, the compounding
+// economy is what wins the long game, so the phase stands down and the stock
+// planner keeps painting and building (see ENDGAME.md).
+const DEFAULT_CROWN_LEAD = 0;
 // Late-race pressure: after `pushTurn` the column commits with only
 // `pushScale` of the staged path price. Off (0) keeps the old staging gate.
 const DEFAULT_PUSH_TURN = 0;
@@ -96,6 +115,7 @@ function closingConfig(overrides = {}, env = process.env) {
     startTurn: overrides.startTurn ?? number(env.BOT3_CLOSING_TURN, DEFAULT_START_TURN, 0, 100000),
     minCrowns: overrides.minCrowns ?? number(env.BOT3_CLOSING_CROWNS, DEFAULT_MIN_CROWNS, 1, 64),
     armyFloor: overrides.armyFloor ?? number(env.BOT3_CLOSING_FLOOR, DEFAULT_ARMY_FLOOR, 0, 4),
+    crownLead: overrides.crownLead ?? number(env.BOT3_CLOSING_LEAD, DEFAULT_CROWN_LEAD, 0, 64),
     pushTurn: overrides.pushTurn ?? number(env.BOT3_CLOSING_PUSH, DEFAULT_PUSH_TURN, 0, 100000),
     pushScale: overrides.pushScale ?? number(env.BOT3_CLOSING_PUSH_SCALE, DEFAULT_PUSH_SCALE, 0.1, 1),
   };
@@ -118,16 +138,19 @@ function closingUpdate(board, input, config = closingConfig()) {
   const army = Math.max(0, Number(input.army) || 0);
   const enemyArmy = Math.max(0, Number(input.enemyArmy) || 0);
   const threatened = (Number(input.danger) || 0) > 0;
+  const ourCrowns = Math.max(0, Number(input.ourCrowns) || 0);
+  const economyLead = config.crownLead > 0 && ourCrowns > enemyCrowns + config.crownLead;
   const active =
     turn >= config.startTurn &&
     enemyCrowns >= config.minCrowns &&
     !threatened &&
+    !economyLead &&
     (enemyArmy <= 0 || army >= enemyArmy * config.armyFloor);
   if (active && !state.active) {
     state.entries += 1;
     state.entry = { turn, army, enemyArmy, enemyCrowns };
   } else if (!active && state.active) {
-    state.exit = threatened ? 'threat' : 'conditions';
+    state.exit = threatened ? 'threat' : economyLead ? 'economy' : 'conditions';
   }
   state.active = active;
   const push = active && config.pushTurn > 0 && turn >= config.pushTurn ? config.pushScale : 1;
@@ -142,6 +165,7 @@ module.exports = {
   DEFAULT_START_TURN,
   DEFAULT_MIN_CROWNS,
   DEFAULT_ARMY_FLOOR,
+  DEFAULT_CROWN_LEAD,
   DEFAULT_PUSH_TURN,
   DEFAULT_PUSH_SCALE,
 };

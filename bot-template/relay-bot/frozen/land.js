@@ -75,6 +75,30 @@ const DEFAULT_CLOSE_ALWAYS = 0;
 // the army converts into crowns instead of frontier land. Both are inert at 0.
 const DEFAULT_SITE = 0;
 const DEFAULT_DEVELOP = 0;
+// Post-burst land race (`BOT3_LAND_RACE`). The burst (turns 26..49) is the only
+// window where a normal cell pays +1 army per tick, so `./serial` `rush` keeps
+// the tick on land until it closes; from turn 50 a normal cell pays +1 army per
+// 50 ticks, i.e. eight cells are worth one crown. The measured midgame curves
+// (`ECON.md`) show the surviving games keep taking land for another fifty ticks
+// and the lost ones stop at their burst footprint: `anti/clear` losses sit on
+// 47/53/55 land at ticks 60/80/100 while the wins sit on 47/56/60, and the
+// rival sprawls to 67-74 in the losses. So this is the same idea as `capture`
+// (a neutral capture priced above the own-cell merge march) *without* the swamp
+// screen: it arms on any clear serial room, only after the burst, and only
+// while the leaderboard says we trail the land race. 0 keeps it inert.
+const DEFAULT_RACE = 0;
+const DEFAULT_RACE_FROM = 51;
+// Rear army bank (`BOT3_LAND_BANK`). In a clear serial room the only recurring
+// income is a crown (+1 army per tick) and a normal cell (1 army per 50 ticks),
+// and the build score of a cell the site selection did *not* choose is 150 (a
+// plain holding 100 army) or 195 (an owned city), i.e. below the own-cell merge
+// march (up to ~250). So a rear stack that has already reached the 100 army a
+// crown costs marches to the front instead of becoming income. ./fog prices the
+// same decision at `INVEST_SCORE` 700 and it is worth +20 wins on `anti/fog`,
+// which is why the clear rooms get the same price here. Only the two non-site
+// branches are lifted; the site (675), an outpost (420), defence and the closing
+// funnel keep their order. 0 keeps it inert.
+const DEFAULT_BANK = 0;
 
 function number(raw, fallback, min, max) {
   const value = Number(raw);
@@ -105,6 +129,9 @@ function landConfig(overrides = {}, env = process.env) {
     closeAlways: overrides.closeAlways ?? number(env.BOT3_LAND_CLOSE_ALWAYS, DEFAULT_CLOSE_ALWAYS, 0, 1),
     site: overrides.site ?? number(env.BOT3_LAND_SITE, DEFAULT_SITE, 0, 4000),
     develop: overrides.develop ?? number(env.BOT3_LAND_DEVELOP, DEFAULT_DEVELOP, 0, 1),
+    race: overrides.race ?? number(env.BOT3_LAND_RACE, DEFAULT_RACE, 0, 4000),
+    raceFrom: overrides.raceFrom ?? number(env.BOT3_LAND_RACE_FROM, DEFAULT_RACE_FROM, 0, 1000),
+    bank: overrides.bank ?? number(env.BOT3_LAND_BANK, DEFAULT_BANK, 0, 4000),
     closeUntil: overrides.closeUntil ?? number(env.BOT3_LAND_CLOSE_UNTIL, 0, 0, 100000),
   };
 }
@@ -134,6 +161,8 @@ const OFF = {
   closeSkip: false,
   site: 0,
   develop: false,
+  race: 0,
+  bank: 0,
 };
 
 // One call per planning tick. `input` carries the numbers the planner already
@@ -144,14 +173,19 @@ function landContext(b, input, config = landConfig()) {
   // corridor boards keep their own objective (./maze, ./fog-maze).
   if (!input.clearSerial) return OFF;
   if (!(Number(input.size) <= config.maxBoard)) return OFF;
-  const heavy = swampShare(b) >= config.swampShare;
-  if (!heavy) return { ...OFF, heavy };
   const turn = Math.max(0, Number(input.turn) || 0);
   const single = Boolean(input.single);
   const mine = Math.max(0, Number(input.land) || 0);
   const theirs = Math.max(0, Number(input.enemyLand) || 0);
   const trail = theirs > 0 && mine < theirs;
-  const capture = config.landfirst && single && trail ? config.capture : 0;
+  // Not swamp-screened: every clear serial room pays the same 1/50 income per
+  // normal cell, and the burst is the only reason the stock capture is priced
+  // below the merge march. See `DEFAULT_RACE`.
+  const race = config.race > 0 && single && trail && turn >= config.raceFrom ? config.race : 0;
+  const bank = config.bank > 0 && single ? config.bank : 0;
+  const heavy = swampShare(b) >= config.swampShare;
+  if (!heavy) return { ...OFF, heavy, capture: race, race, bank };
+  const capture = Math.max(config.landfirst && single && trail ? config.capture : 0, race);
   const paint =
     config.landfirst && single && trail && config.paint > 0 && (Number(input.neutral) || 0) > 0
       ? config.paint
@@ -180,6 +214,8 @@ function landContext(b, input, config = landConfig()) {
     ),
     site: config.landfirst && single ? config.site : 0,
     develop: Boolean(config.landfirst && single && config.develop),
+    race,
+    bank,
   };
 }
 
@@ -197,5 +233,8 @@ module.exports = {
   DEFAULT_CLOSE_ALWAYS,
   DEFAULT_SITE,
   DEFAULT_DEVELOP,
+  DEFAULT_RACE,
+  DEFAULT_RACE_FROM,
+  DEFAULT_BANK,
   DEFAULT_MAX_BOARD,
 };

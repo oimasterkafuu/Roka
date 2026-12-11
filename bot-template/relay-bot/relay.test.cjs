@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { test } = require('node:test');
 const { createBoard, chooseOrders } = require('./planner');
+const { mazeCrown, isMazeBoard } = require('./maze');
 const { attachStrategy, MAX_TEAMS } = require('./strategy');
 const { rescueValues, assessOpponents } = require('./single-front');
 const { makeOpening, openingOrder } = require('./opening');
@@ -184,6 +185,67 @@ test('expand in parallel from a single crown with executable independent orders'
     }
   }
   assert.equal(b.army_cnt.filter((n) => n > 0).length, parallel.land);
+});
+
+test('raise the corridor crown ceiling above the stock mobile-army ceiling', (context) => {
+  // Three crowns and 100 mobile army: the stock ceiling is one crown per 185
+  // mobile army, so it is 2 and refuses a fourth. A corridor has no productive
+  // land beyond its corridor, so the maze layer raises it to `CROWN` (4), and a
+  // non-maze board keeps the stock path and ignores the whole knob.
+  const players = [
+    { id: 1, team: 1, army: 100, land: 3, dead: 0 },
+    { id: 2, team: 2, army: 100, land: 4, dead: 0 },
+  ];
+  const board = (walls) => {
+    const b = createBoard(4, 5, 1);
+    b.grid_type.fill(walls ? 201 : 200);
+    for (const [i, tile, army] of [
+      [0, 101, 10],
+      [1, 1, 5],
+      [2, 1, 5],
+      [3, 1, 300],
+      [6, 101, 5],
+      [8, 1, 5],
+      [11, 101, 10],
+      [12, 1, 5],
+      [13, 1, 5],
+      [19, 102, 2],
+    ]) {
+      b.grid_type[i] = tile;
+      b.army_cnt[i] = army;
+    }
+    return b;
+  };
+  const previous = [process.env.BOT3_MAZE_CROWN, process.env.BOT3_MAZE_CROWN_FOG];
+  context.after(() => {
+    const [crown, fog] = previous;
+    if (crown === undefined) delete process.env.BOT3_MAZE_CROWN;
+    else process.env.BOT3_MAZE_CROWN = crown;
+    if (fog === undefined) delete process.env.BOT3_MAZE_CROWN_FOG;
+    else process.env.BOT3_MAZE_CROWN_FOG = fog;
+  });
+  assert.ok(isMazeBoard(board(true)));
+  assert.ok(!isMazeBoard(board(false)));
+  const build = (b) => chooseOrders(b, 62, players, false).find((op) => op.build);
+  delete process.env.BOT3_MAZE_CROWN;
+  delete process.env.BOT3_MAZE_CROWN_FOG;
+  assert.equal(build(board(true))?.build, 'b');
+  const open = build(board(false));
+  process.env.BOT3_MAZE_CROWN = '0';
+  assert.equal(build(board(true)), undefined);
+  assert.deepEqual(build(board(false)), open);
+  process.env.BOT3_MAZE_CROWN = '3';
+  assert.equal(build(board(true)), undefined);
+  process.env.BOT3_MAZE_CROWN = '5';
+  assert.equal(build(board(true))?.build, 'b');
+  process.env.BOT3_MAZE_CROWN = '0';
+  process.env.BOT3_MAZE_CROWN_FOG = '5';
+  assert.equal(mazeCrown(true), 5);
+  assert.equal(mazeCrown(false), 0);
+  delete process.env.BOT3_MAZE_CROWN;
+  delete process.env.BOT3_MAZE_CROWN_FOG;
+  assert.equal(mazeCrown(false), 4);
+  assert.equal(mazeCrown(true), 4);
 });
 
 test('hold construction funds in a maze, and build with enough reserve when the front planner is active', (context) => {

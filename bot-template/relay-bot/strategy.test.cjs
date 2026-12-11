@@ -150,11 +150,11 @@ test('hold construction funds when an enemy column can round a bend, and build w
       b.grid_type[i] = t;
       b.army_cnt[i] = n;
     }
-    // A corridor board defers the concentrated front planner to turn 250, so
+    // A corridor board defers the concentrated front planner to turn 350, so
     // the reserve behaviour is asserted once it owns the frame.
-    assert.ok(!chooseOrders(b, 262, players, false).some((op) => op.build));
+    assert.ok(!chooseOrders(b, 362, players, false).some((op) => op.build));
     b.army_cnt[1] = 170;
-    assert.equal(chooseOrders(b, 262, players, false)[0].build, terrain === 1 ? 'b' : 'c');
+    assert.equal(chooseOrders(b, 362, players, false)[0].build, terrain === 1 ? 'b' : 'c');
   }
 });
 
@@ -232,12 +232,12 @@ test('commit the first of two attacks only when a second force can finish', () =
   board.grid_type.fill(201);
   board.grid_type.set([101, 1, 1, 1, 51, 102, 51]);
   board.army_cnt.set([5, 1, 1, 1, 65, 80, 65]);
-  const [attack] = chooseOrders(board, 275, players, false);
+  const [attack] = chooseOrders(board, 375, players, false);
   assert.equal(attack.to, 5);
   assert.ok([4, 6].includes(attack.from));
   board.grid_type[12] = 2;
   board.army_cnt[12] = 90;
-  const defended = chooseOrders(board, 276, players, false);
+  const defended = chooseOrders(board, 376, players, false);
   assert.ok(!defended.some((op) => op.to === 5));
 });
 
@@ -427,17 +427,28 @@ test('defer the concentrated front planner on a corridor board', () => {
   };
   const corridor = build();
   assert.equal(isMazeBoard(corridor), true);
-  // The fog seat already plays the generic path; a corridor board must match it
-  // until the deferred turn instead of switching to the front planner at 28.
+  // A fogged corridor never switches to the front planner at 28: the fog seat
+  // plays the generic path (the layer itself stands down here, because the
+  // remembered rival crown plus an army lead is the `known` stand-down).
   const fog = build();
   fog.fogMode = true;
-  assert.deepEqual(chooseOrders(corridor, 40, players, false), chooseOrders(fog, 40, players, false));
+  // `players[1]` is the rival at 100 army; with 80 we are behind, so the
+  // material `known` gate (BOT3_MAZE.md round 25) keeps the corridor layer on
+  // the frame and the two orders differ.
+  assert.notDeepEqual(chooseOrders(corridor, 40, players, false), chooseOrders(fog, 40, players, false));
+  const leads = [players[0], { ...players[1], army: 40 }];
+  const ledFog = build();
+  ledFog.fogMode = true;
+  assert.deepEqual(
+    chooseOrders(build(), 40, leads, false),
+    chooseOrders(ledFog, 40, leads, false),
+  );
   // From the deferred turn the concentrated front planner owns the frame again,
   // which is visible in the different (front) scoring.
   const late = build();
   const lateFog = build();
   lateFog.fogMode = true;
-  assert.notDeepEqual(chooseOrders(late, 300, players, false), chooseOrders(lateFog, 300, players, false));
+  assert.notDeepEqual(chooseOrders(late, 360, players, false), chooseOrders(lateFog, 360, players, false));
 });
 
 // Closing layer. The phase exists to convert a material edge into a kill on a
@@ -722,7 +733,7 @@ test('default the fog belief, spread, crown and raid experiments off', () => {
   // ENDGAME.md: the crown ceiling and the 100-army rear crown are on by default.
   assert.equal(d.homes, 8);
   assert.equal(d.invest, true);
-  assert.equal(d.maze, false);
+  assert.equal(d.maze, true);
   assert.equal(d.aimLead, DEFAULT_AIM_LEAD);
   assert.equal(d.aimLeadSwamp, DEFAULT_SWAMP_LEAD);
   assert.ok(d.aimLeadSwamp > d.aimLead);
@@ -781,7 +792,7 @@ test('price the heaviest stack strike above the rest once the lead turn opens', 
   }
 });
 
-test('keep the fog layer off corridor boards unless it is asked for', () => {
+test('price corridor boards with the fog layer unless it is asked off', () => {
   const army = [
     { id: 1, team: 1, army: 300, land: 9, dead: 0 },
     { id: 2, team: 2, army: 90, land: 6, dead: 0 },
@@ -800,13 +811,13 @@ test('keep the fog layer off corridor boards unless it is asked for', () => {
   };
   process.env.BOT3_FOG = '1';
   try {
-    const off = build();
-    chooseOrders(off, 80, army, false);
-    assert.equal(off.fogLayer, undefined);
     const on = build();
-    process.env.BOT3_FOG_MAZE = '1';
     chooseOrders(on, 80, army, false);
     assert.notEqual(on.fogLayer, undefined);
+    const off = build();
+    process.env.BOT3_FOG_MAZE = '0';
+    chooseOrders(off, 80, army, false);
+    assert.equal(off.fogLayer, undefined);
   } finally {
     delete process.env.BOT3_FOG;
     delete process.env.BOT3_FOG_MAZE;
@@ -1613,6 +1624,108 @@ test('stand the corridor layer down when the rival economy outgrows ours', () =>
   assert.equal(fogMazeEconGate({ bound: 3, ours: 2 }, 300, config), false);
   // The gate is switched off with the knob at 0.
   assert.equal(fogMazeEconGate(rival, 80, fogMazeConfig({}, { BOT3_FOG_MAZE_ECON: '0' })), false);
+});
+
+test('price a fog corridor with the corridor reserve, paint score and harass bonus', () => {
+  // The corridor layer is the only owner of a fogged maze, so its reserve,
+  // capture score and harass bonus are the shipped defaults (BOT3_MAZE.md).
+  const on = fogMazeConfig({}, {});
+  assert.equal(on.guess, 26);
+  assert.equal(on.capture, 250);
+  assert.equal(on.harass, 200);
+  const tuned = fogMazeConfig(
+    {},
+    { BOT3_FOG_MAZE_GUESS: '12', BOT3_FOG_MAZE_CAPTURE: '120', BOT3_FOG_MAZE_HARASS: '0' },
+  );
+  assert.deepEqual([tuned.guess, tuned.capture, tuned.harass], [12, 120, 0]);
+});
+
+test('gate the corridor known stand-down on material and arm the corridor defence', () => {
+  // Round 25 (BOT3_MAZE.md): the `known` stand-down only hands the frame back
+  // while we are not behind on the leaderboard army, and the two-home defence
+  // trade is armed on a fogged corridor.
+  const on = fogMazeConfig({}, {});
+  assert.equal(on.known, true);
+  assert.equal(on.knownLead, 100);
+  assert.equal(on.defend, true);
+  // 0 restores the unconditional stand-down and the two-home defence gate.
+  const off = fogMazeConfig(
+    {},
+    { BOT3_FOG_MAZE_KNOWN_LEAD: '0', BOT3_FOG_MAZE_DEFEND: '0' },
+  );
+  assert.equal(off.knownLead, 0);
+  assert.equal(off.defend, false);
+  assert.equal(fogMazeConfig({}, { BOT3_FOG_MAZE_KNOWN_LEAD: '130' }).knownLead, 130);
+});
+
+test('raise the corridor fog-economy ceiling above the open fog rooms', () => {
+  // Round 23 (BOT3_MAZE.md): the corridor keeps its own ceiling for the *open*
+  // fog economy, because that is the only income gate a winning corridor land
+  // race opens and its 8-crown ceiling is what a crown sprawler out-compounds.
+  // 0 falls back to the open-room ceiling (`./fog` `homes`, 8).
+  assert.equal(fogMazeConfig({}, {}).fogHomes, 14);
+  assert.equal(fogMazeConfig({}, { BOT3_FOG_MAZE_HOMES: '0' }).fogHomes, 0);
+  assert.equal(fogMazeConfig({}, { BOT3_FOG_MAZE_HOMES: '20' }).fogHomes, 20);
+});
+
+// A fog corridor with four crowns and one 120-unit rear city. The stock crown
+// ceiling is priced off the mobile army (400 - 20 land = 380 -> limit 3), so the
+// stock path refuses a fifth crown; only the corridor economy raises it.
+function corridorEconomyFixture() {
+  const b = createBoard(5, 7, 1);
+  b.grid_type.fill(201);
+  for (let i = 14; i <= 20; i++) b.grid_type[i] = 200;
+  for (const [cell, code, army] of [
+    [14, 101, 10],
+    [15, 101, 10],
+    [16, 51, 120],
+    [17, 101, 10],
+    [18, 101, 10],
+  ]) {
+    b.grid_type[cell] = code;
+    b.army_cnt[cell] = army;
+  }
+  b.fogMode = true;
+  return b;
+}
+
+const CORRIDOR_DUEL = [
+  { id: 1, team: 1, army: 400, land: 20, dead: 0 },
+  { id: 2, team: 2, army: 400, land: 20, dead: 0 },
+];
+
+test('buy a corridor crown only inside the crown-economy gate', () => {
+  // Equal land, no remembered rival crown, turn 300: the room is a duel and the
+  // corridor economy raises the ceiling so the rear stack becomes income. The
+  // corridor crown ceiling (`./maze` `mazeCrown`, 5 in fog) is a separate layer
+  // that also lifts this four-crown board, so it is pinned off for the whole
+  // test to isolate the fog economy gate.
+  const crowns = (board, army = CORRIDOR_DUEL) =>
+    chooseOrders(board, 300, army, false)
+      .filter((op) => op.build === 'c')
+      .map((op) => op.from);
+  process.env.BOT3_MAZE_CROWN_FOG = '0';
+  try {
+    assert.deepEqual(crowns(corridorEconomyFixture()), [16]);
+    // Off the gate the stock ceiling refuses the crown (4 crowns >= limit 3).
+    process.env.BOT3_FOG_MAZE_CROWN_HOMES = '0';
+    try {
+      assert.deepEqual(crowns(corridorEconomyFixture()), []);
+    } finally {
+      delete process.env.BOT3_FOG_MAZE_CROWN_HOMES;
+    }
+    // A land race that is not even is not this gate's room (and the open-map fog
+    // economy is priced off a land *lead*, so being behind opens neither).
+    assert.deepEqual(
+      crowns(corridorEconomyFixture(), [
+        { id: 1, team: 1, army: 400, land: 20, dead: 0 },
+        { id: 2, team: 2, army: 400, land: 40, dead: 0 },
+      ]),
+      [],
+    );
+  } finally {
+    delete process.env.BOT3_MAZE_CROWN_FOG;
+  }
 });
 
 test('default the maze fog bundle on with the crown-economy gate armed', () => {

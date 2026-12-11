@@ -63,6 +63,37 @@ const DEFAULT_MAX_BOARD = 800;
 // both sides of a mirror, and the measured gains come from the attrition that
 // follows.
 const DEFAULT_START_TURN = 60;
+// Crown ceiling in a fog single-line room (ENDGAME.md). See the `homes` knob
+// below: the stock ceiling is derived from mobile army and lands on 3-4 crowns
+// for a whole game, which loses the crown-income race against a rival that
+// sprawls. Eight is the measured value (anti fog 37 -> 57 wins).
+const DEFAULT_HOMES = 8;
+// Earliest turn for the fog crown economy (ENDGAME.md). 0 is the measured
+// default: the crown pays back after 100 ticks, so the mid-game is where the
+// rival's sprawl runs away. Delaying to 200 protects the fast relay mirror duel
+// (relay fog 37.5% -> 51.6%) at the cost of the anti cell (89.1% -> 57.8%).
+const DEFAULT_ECON_TURN = 0;
+// Rival crowns we must have seen before the economy opens. The room decides this
+// by itself: a bot that sprawls (anti) shows a crown count in the high single
+// digits, while a tempo bot (the relay mirror) keeps two or three for the whole
+// duel, and buying crowns there spends the burst army on income we never get to
+// collect. Measured with the serial layer on the 384-game matrix.
+const DEFAULT_ECON_CROWNS = 0;
+// Land lead that marks the rival as a sprawler rather than a tempo bot. Both
+// seats can read `land` exactly from the leaderboard, so this needs no vision:
+// a sprawler converts land into crowns and keeps few cells (anti holds 36 land
+// against our 72 before its 20 crowns out-earn us), while a tempo bot matches
+// our land for the whole duel. 1.3 is the measured value (relay fog 45/64,
+// anti fog 43/64, apex fog 54/64); 1.35 already starves the anti cell (37) and
+// 1.2 costs the mirror five wins, so the knob sits in a narrow band. 0 disables
+// the gate.
+const DEFAULT_ECON_LAND = 1.3;
+// Latch the land gate on the highest ratio seen so far instead of the current
+// one (see `planner.js` `fogEconomy`). Off is the measured default: the latch
+// scored 150/192 wins on the fog cells against 156 for the per-tick gate,
+// because the opening scramble spikes the ratio as often in a mirror as in a
+// sprawler room. Kept as a diagnostic switch.
+const DEFAULT_ECON_PEAK = false;
 // Reserve per remaining step toward the objective. A fogged cell can hide any
 // number of units; eight is the measured compromise between walking into an
 // ambush and never moving at all (see BOT3_FOG.md).
@@ -142,6 +173,38 @@ const DEFAULT_PAINT_ARMY = 0;
 const DEFAULT_PAINT3 = 120;
 const DEFAULT_PAINT3_SWAMP = 25;
 const DEFAULT_PAINT3_UNTIL = 200;
+// Fog strike (ENDGAME.md round 2). A fogged single-line room has no front
+// planner (`single` is clear-serial only), so a visible rival cell is priced by
+// the inherited generic rule: ~60-150, while an internal merge is priced at
+// 200-250 by the march term. Traced timeouts therefore spend 196 of every 200
+// ticks merging into their own territory with our land, our army and the rival's
+// crown count all frozen -- the empire never attacks anything again. A rival cell
+// the stack provably takes (engine `attack`: the push has to exceed the garrison
+// to change ownership) is worth more than any merge, so the layer lifts it above
+// the march/merge terms and above the rear crown build, while a crown keeps its
+// own (+2000) priority. 0 disables the layer.
+const DEFAULT_STRIKE = 1600;
+// Late enough that the burst, the opening and the crown economy are untouched.
+const DEFAULT_STRIKE_TURN = 200;
+// Margin term: a strike that keeps more units behind is worth slightly more.
+const DEFAULT_STRIKE_CAP = 150;
+const DEFAULT_STRIKE_GAIN = 2;
+// Bonus for the heaviest stack's strike (ENDGAME.md round 3). The strike lifts
+// every beatable visible rival cell to the same 1600, so a fogged empire trades
+// on its whole border at once: the traced `anti/fog` timeouts capture ~50 rival
+// cells per hundred ticks and hold a flat land count, because each captured
+// border cell is retaken from the one-unit source the push left behind. The
+// rival's anchors are the only cells that end the game (a player is out when its
+// last crown or city falls) and they are its two strongest stacks, so the only
+// way through is to keep feeding one stack. Pricing the lead's strike above the
+// rest converts the same border trade into one axis and measured 48 -> 50 wins
+// on `anti/fog` with `relay/fog` unchanged at 48 (the mirror needs the dispersed
+// strikes of its first 250 ticks, where both seats race to the same conclusion).
+const DEFAULT_STRIKE_LEAD = 250;
+// Earliest turn for the lead bonus. The measured cost of starting at 0 is the
+// relay mirror (48 -> 47, `relay/random/seed 30` is decided at tick 271); 250 to
+// 350 is a flat 50-win band on `anti/fog`, so the gate sits in the middle.
+const DEFAULT_STRIKE_LEAD_TURN = 300;
 
 function number(raw, fallback, min, max) {
   const value = Number(raw);
@@ -183,7 +246,16 @@ function fogConfig(overrides = {}, env = process.env) {
     // there (the measured matrix in BOT3_FOG.md shows a -1 flip).
     maze: overrides.maze ?? flag(env.BOT3_FOG_MAZE, false),
     expand: overrides.expand ?? flag(env.BOT3_FOG_EXPAND, false),
-    invest: overrides.invest ?? flag(env.BOT3_FOG_INVEST, false),
+    // Fog crown economy (ENDGAME.md). A fog single-line room has no `single`
+    // front planner, so the crown ceiling falls back to one crown per ~185
+    // mobile army: three or four crowns for the whole game. A rival that turns
+    // its 40 land into twenty crowns then out-earns us by an order of magnitude
+    // and the long game is lost even with twice its army and three times its
+    // land (traced `anti/baseline-4/seat 1`: 4 crowns / 542 army against 21
+    // crowns that end on 5688 army). Raising the ceiling and letting a 100-army
+    // rear stack buy a crown is measured at +20 wins on the anti fog cell and
+    // +6 on apex fog, with the relay mirror unchanged.
+    invest: overrides.invest ?? flag(env.BOT3_FOG_INVEST, true),
     guard: overrides.guard ?? flag(env.BOT3_FOG_GUARD, false),
     // Scout: steer the column at the belief region while no crown is known.
     scout: overrides.scout ?? flag(env.BOT3_FOG_SCOUT, false),
@@ -207,7 +279,13 @@ function fogConfig(overrides = {}, env = process.env) {
     // Raise the crown ceiling in fog. A crown is +1 army per tick and one more
     // body between a raider and elimination; the stock planner caps the count
     // by mobile army instead of by what the map can support.
-    homes: overrides.homes ?? number(env.BOT3_FOG_HOMES, 0, 0, 32),
+    homes: overrides.homes ?? number(env.BOT3_FOG_HOMES, DEFAULT_HOMES, 0, 32),
+    // Only spend the army on crowns once the game is clearly a long grind.
+    econTurn: overrides.econTurn ?? number(env.BOT3_FOG_ECON_TURN, DEFAULT_ECON_TURN, 0, 100000),
+    econCrowns:
+      overrides.econCrowns ?? number(env.BOT3_FOG_ECON_CROWNS, DEFAULT_ECON_CROWNS, 0, 64),
+    econLand: overrides.econLand ?? number(env.BOT3_FOG_ECON_LAND, DEFAULT_ECON_LAND, 0, 16),
+    econPeak: overrides.econPeak ?? flag(env.BOT3_FOG_ECON_PEAK, DEFAULT_ECON_PEAK),
     // Cap a column advance that does not take land while the border still has
     // neutral cells to paint (see `fogPaintCap`).
     paint: overrides.paint ?? number(env.BOT3_FOG_PAINT, paint3 ? DEFAULT_PAINT3 : DEFAULT_PAINT, 0, 10000),
@@ -220,6 +298,26 @@ function fogConfig(overrides = {}, env = process.env) {
       overrides.paintSwamp ??
       number(env.BOT3_FOG_PAINT_SWAMP, paint3 ? DEFAULT_PAINT3_SWAMP : DEFAULT_PAINT_SWAMP, 0, 100),
     paintArmy: overrides.paintArmy ?? number(env.BOT3_FOG_PAINT_ARMY, DEFAULT_PAINT_ARMY, 0, 1000),
+    // Fog strike (see `DEFAULT_STRIKE`). Neither the relay opponent nor the other
+    // templates declare `BOT3_FOG_STRIKE*`, so a harness cannot tune both seats
+    // by accident.
+    strike: overrides.strike ?? number(env.BOT3_FOG_STRIKE, DEFAULT_STRIKE, 0, 1e6),
+    strikeTurn:
+      overrides.strikeTurn ?? number(env.BOT3_FOG_STRIKE_TURN, DEFAULT_STRIKE_TURN, 0, 100000),
+    strikeCap: overrides.strikeCap ?? number(env.BOT3_FOG_STRIKE_CAP, DEFAULT_STRIKE_CAP, 0, 5000),
+    strikeGain: overrides.strikeGain ?? number(env.BOT3_FOG_STRIKE_GAIN, DEFAULT_STRIKE_GAIN, 0, 100),
+    // Bonus for the heaviest stack's strike and its earliest turn (see
+    // `DEFAULT_STRIKE_LEAD`). Ships on: the measured band is 200-400 by 250-350,
+    // and the turn gate is what keeps the relay mirror at its 48 wins.
+    strikeLead: overrides.strikeLead ?? number(env.BOT3_FOG_STRIKE_LEAD, DEFAULT_STRIKE_LEAD, 0, 2000),
+    strikeLeadTurn:
+      overrides.strikeLeadTurn ??
+      number(env.BOT3_FOG_STRIKE_LEAD_TURN, DEFAULT_STRIKE_LEAD_TURN, 0, 100000),
+    // Priority of the 100-army rear crown (`INVEST_SCORE`). Raising it above the
+    // column and the strike makes the economy compete with the front for the
+    // serial tick instead of filling its idle ticks; measured negative (see
+    // ENDGAME.md), so the constant stays the default.
+    investScore: overrides.investScore ?? number(env.BOT3_FOG_INVEST_SCORE, INVEST_SCORE, 0, 1e6),
   };
 }
 
@@ -344,6 +442,15 @@ const FUNNEL_SCORE = 940;
 const EXPAND_BONUS = 70;
 // Falling back toward the nearest crown when the front is out of reach.
 const GUARD_SCORE = 300;
+// A rival cell the stack provably takes (`send > garrison`): the one order in a
+// stalled fog endgame that converts army into ground. Priced above the
+// march/merge terms and the rear crown build, below the column advance (1000+)
+// so the lead stack keeps its objective.
+function strikeScore(cfg, send, defender) {
+  if (!(Number(cfg?.strike) > 0)) return 0;
+  const margin = Math.max(0, send - defender);
+  return cfg.strike + Math.min(cfg.strikeCap, margin * cfg.strikeGain);
+}
 // A crown pays +1 army per tick, so a stack that keeps walking to a preselected
 // build site builds nothing: `relay/random/seed 12` finished 1000 ticks with
 // 2479 army and two crowns. Building where the stack already stands is worth
@@ -429,9 +536,15 @@ module.exports = {
   funnelScore,
   expandScore,
   guardScore,
+  strikeScore,
   INVEST_SCORE,
   DEFAULT_MAX_BOARD,
   DEFAULT_START_TURN,
+  DEFAULT_HOMES,
+  DEFAULT_ECON_TURN,
+  DEFAULT_ECON_CROWNS,
+  DEFAULT_ECON_LAND,
+  DEFAULT_ECON_PEAK,
   DEFAULT_GUESS,
   DEFAULT_FLOOR,
   DEFAULT_AIM_LEAD,
@@ -456,4 +569,10 @@ module.exports = {
   DEFAULT_RAID_MASS,
   DEFAULT_RAID_RATIO,
   DEFAULT_RAID_ABORT,
+  DEFAULT_STRIKE,
+  DEFAULT_STRIKE_TURN,
+  DEFAULT_STRIKE_CAP,
+  DEFAULT_STRIKE_GAIN,
+  DEFAULT_STRIKE_LEAD,
+  DEFAULT_STRIKE_LEAD_TURN,
 };

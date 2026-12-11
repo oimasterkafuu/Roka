@@ -10,6 +10,7 @@ const {
 const { openingOrder, END_TICK } = require('./opening');
 const { isMazeBoard, laneBlocked, recordLane, LANE, SINGLE_FROM } = require('./maze');
 const { closingUpdate, closingConfig } = require('./closing');
+const { advanceLayer } = require('./advance');
 const {
   fogConfig,
   fogUpdate,
@@ -22,7 +23,7 @@ const {
   funnelScore,
   expandScore,
   guardScore,
-  INVEST_SCORE,
+  strikeScore,
 } = require('./fog');
 const {
   fogMazeConfig,
@@ -56,6 +57,7 @@ const { cutConfig, cutUpdate, cutApply } = require('./cut');
 const { supplyDefense } = require('./supply-defense');
 const { fogMultiConfig, fogMultiUpdate } = require('./fog-multi');
 const { foggrassConfig, foggrassUpdate, applyFoggrass, foggrassOrders } = require('./foggrass');
+const { config: serialConfig, applySerial } = require('./serial');
 const {
   predict: shadowPredict,
   contest: shadowContest,
@@ -802,6 +804,7 @@ function chooseOrders(b, turn, leaderboard, multi) {
       ? fogUpdate(b, { turn, multi, size, army: self.army, enemyArmy, danger: danger.length })
       : { active: false };
   const fogColumn = fog.active === true && (mazeFogOpen ? fogMazeCfg.column : fogCfg.column);
+  const fogStrike = fogOpen && fogCfg.strike > 0 && turn >= fogCfg.strikeTurn ? fogCfg : null;
   const fogGuess = mazeFogOpen ? fogMazeCfg.guess : fogCfg.guess;
   const fogReserve =
     fogColumn && (fogGuess || oracle)
@@ -828,6 +831,7 @@ function chooseOrders(b, turn, leaderboard, multi) {
   // Land-first rooms hand the frame back to the land race: the funnel crosses
   // swamp instead of converting it, so the layer is asked for its verdict but
   // stays out of the frame (the state stays readable for diagnostics).
+  const advance = advanceLayer(maze);
   const closing = single
     ? closingUpdate(
         b,
@@ -838,6 +842,7 @@ function chooseOrders(b, turn, leaderboard, multi) {
           army: self.army,
           enemyArmy: rival ? rival.player.army : 0,
           enemyCrowns: rival ? rival.crowns.length : 0,
+          ourCrowns: homes.length,
           danger: danger.length,
         },
         land?.closeSkip ? closingConfig({ enabled: false }) : undefined,
@@ -1004,10 +1009,36 @@ function chooseOrders(b, turn, leaderboard, multi) {
       ? Math.max(productiveTarget, homes.length + 1)
       : Math.max(2, 1 + Math.floor(mobileArmy / 140))
     : Math.max(2, Math.min(longFront ? 12 : 32, 1 + Math.floor(mobileArmy / 185)));
-  // Fog mirrors are attrition: each extra crown is one more target the raider
-  // must spend a stack on, plus one army per tick. Only the ceiling moves; the
-  // site choice (and its `spread` rule) stays on the normal path.
-  if (fogOpen && fogCfg.homes) limit = Math.max(limit, fogCfg.homes);
+  // Fog crown economy (see ./fog `homes`/`invest` and ENDGAME.md). A fogged
+  // serial room has no `single` front planner, so the stock ceiling falls back
+  // to one crown per ~185 mobile army and the rival's crown sprawl out-earns us
+  // by an order of magnitude. The raised ceiling and the 100-army rear crown
+  // are worth +20 wins on `anti/fog`. A mirror room is the exception: both
+  // sides spend the same 100 army on tempo and the cell loses seven wins, so
+  // the duel is decided before a crown pays back. The room tells us which one it
+  // is: `econCrowns` requires that many remembered rival crowns, which a tempo
+  // bot never builds and a sprawler always does. `econTurn` delays it further.
+  //
+  // Round 2 (ENDGAME.md): the per-tick land ratio closes again exactly when the
+  // economy is most needed -- a sprawler trades its land for crowns and its land
+  // count recovers (traced `anti/fog/seed 4/seat 0`: our lead 70:36 at tick 200,
+  // 61:65 at tick 700), so the gate shut the crown economy off for the whole
+  // second half. `econPeak` turns the gate into a room classification instead.
+  let fogLandLead = 0;
+  if (fogOpen && enemyLand > 0) {
+    const ratio = self.land / enemyLand;
+    if (fogCfg.econPeak) {
+      const state = (b.fogLand ??= { peak: 0 });
+      if (ratio > state.peak) state.peak = ratio;
+      fogLandLead = state.peak;
+    } else fogLandLead = ratio;
+  }
+  const fogEconomy =
+    fogOpen &&
+    turn >= fogCfg.econTurn &&
+    targets.length >= fogCfg.econCrowns &&
+    (fogCfg.econLand <= 0 || (enemyLand > 0 && fogLandLead >= fogCfg.econLand));
+  if (fogEconomy && fogCfg.homes) limit = Math.max(limit, fogCfg.homes);
   // Island crowns (see ./land): a crown on a rear island is safe income on a
   // swamp-heavy archipelago room, and the stock ceiling is priced by mobile
   // army, not by what the map can support. Inert at 0.
@@ -1067,6 +1098,7 @@ function chooseOrders(b, turn, leaderboard, multi) {
       invest,
       backup,
       closing: closeIn,
+      advance,
       push: closing.push ?? 1,
       lead: closingLead,
       leadDist: closingLeadDist,
@@ -1111,7 +1143,7 @@ function chooseOrders(b, turn, leaderboard, multi) {
       // every build and leave the empire on two crowns for 1000 ticks. A fog
       // crown only needs to be out of the current line of contact.
       const fogBuild =
-        fogOpen &&
+        fogEconomy &&
         fogCfg.invest &&
         units[i] >= 100 &&
         immediate[i] < units[i] &&
@@ -1128,7 +1160,7 @@ function chooseOrders(b, turn, leaderboard, multi) {
             : archCrown
               ? arch.crownScore
               : fogBuild
-                ? INVEST_SCORE
+                ? fogCfg.investScore
                 : i === site
                   ? invest
                     ? 675
@@ -1138,9 +1170,9 @@ function chooseOrders(b, turn, leaderboard, multi) {
                   : outpost
                     ? 420
                     : city
-                      ? 195
+                      ? Math.max(195, land?.bank ?? 0)
                       : units[i] >= 100
-                        ? 150
+                        ? Math.max(150, land?.bank ?? 0)
                         : 105;
         propose(
           backup && i === site
@@ -1338,6 +1370,35 @@ function chooseOrders(b, turn, leaderboard, multi) {
         );
       if (hostile && danger.length && homeDist[j] <= 4 && units[j] >= 8 && intercept)
         score = Math.max(score, 680 + Math.min(100, units[j]));
+      // Fog strike (see ./fog `DEFAULT_STRIKE`). A fogged serial room has no
+      // front planner (`single` is clear-serial only), so a visible rival cell is
+      // priced by the inherited generic rule (~60-150) while an internal merge is
+      // priced at 200-250 by the march term. A stalled fog endgame therefore
+      // spends every tick merging into its own territory (traced
+      // `anti/fog/seed 4/seat 1`: 196 of 200 ticks from t200 on) with land, army
+      // and the rival's crown count all frozen. A cell the stack provably takes
+      // (`send > garrison`; otherwise the engine only trades army) is worth more
+      // than any merge. Crowns keep their own +2000 above.
+      if (
+        fogStrike &&
+        hostile &&
+        !own &&
+        !strike &&
+        mode === 2 &&
+        !b.isolated[i] &&
+        send > units[j]
+      ) {
+        const take = strikeScore(fogStrike, send, units[j]);
+        // Lead bonus (see ./fog `DEFAULT_STRIKE_LEAD`): the strike lifts every
+        // beatable rival cell to the same score, so a fogged empire trades on its
+        // whole border and the captured cell is retaken from the one-unit source
+        // the push left behind. The heaviest stack gets its own price on top so
+        // the empire keeps feeding one axis instead of churning every frontier
+        // cell; the rival's anchors are the only cells that end the game.
+        const lead = i === closingLead && turn >= fogStrike.strikeLeadTurn ? fogStrike.strikeLead : 0;
+        if (take > 0 && take + lead > 0)
+          score = Math.max(score, take + lead + (anchor(tile[j]) ? 100 : 0));
+      }
       // Fog column: the heaviest stack advances and attacks instead of merging
       // between its own cells, and rear garrisons funnel into it. `fogReserve`
       // prices the steps the fog hides, so the column stages instead of walking
@@ -1539,7 +1600,70 @@ function chooseOrders(b, turn, leaderboard, multi) {
     if (kept.length && kept.length !== candidates.length)
       candidates.splice(0, candidates.length, ...kept);
   }
+  // Serial arbitration (see ./serial). One order per tick means this sort
+  // decides the whole game: the stock scores prefer a marching merge over a
+  // paint, which is the wrong trade while the burst turns every plain cell into
+  // +1 army per tick, and a one-cell-wide frontier is one capture away from
+  // halving half the empire. The layer only re-scores candidates the planner
+  // built; it never invents an order the planner would consider illegal.
+  const serialCfg = serialConfig();
+  const serialOn =
+    serialCfg.enabled &&
+    !multi &&
+    size <= serialCfg.maxBoard &&
+    !maze &&
+    (fogRoom ? serialCfg.fog : serialCfg.clear);
+  if (serialOn)
+    applySerial(
+      serialCfg,
+      {
+        b,
+        turn,
+        tile,
+        units,
+        mine: me,
+        homes,
+        fog: fogRoom,
+        // Strict-shadow arming is the only proof available to the planner that
+        // the rival is *this* planner (see ./shadow): anti shares relay's
+        // opening but never reaches the 28-frame streak, so a mirror-only rule
+        // stays inert in every non-mirror room. See MIRROR.md.
+        mirror: b.shadow?.armed === true,
+      },
+      candidates,
+    );
   candidates.sort((a, c) => c.score - a.score);
+  // Candidate dump for endgame diagnosis (see CLEAR.md): `BOT3_TRACE_CAND=<tick>`
+  // (any non-numeric value = every tick) prints the phase state and the
+  // candidate band per category, which is how the "own merges outrank every
+  // capture" deadlock was found. Off unless the variable is set.
+  if (process.env.BOT3_TRACE_CAND) {
+    const at = Number(process.env.BOT3_TRACE_CAND);
+    if (!Number.isFinite(at) || turn === at) {
+      const label = (op) => {
+        if (op.build) return `build:${op.build}`;
+        const own = front?.teams[op.to] === front?.myTeam;
+        const hostile = front?.teams[op.to] && !own;
+        return (
+          `${own ? 'own' : hostile ? 'enemy' : 'neutral'}:goal=${goal[op.to]}/${goal[op.from]}` +
+          ` send=${op.send} req=${required[op.to]} u=${units[op.to]} imm=${immediate[op.to]}`
+        );
+      };
+      console.error(
+        `[cand] t${turn} single=${single} closeIn=${closeIn} invest=${invest} ` +
+          `limit=${limit} site=${site} lead=${closingLead} push=${closing.push} ` +
+          `crowns=${homes.length}/${rival ? rival.crowns.length : 0} ` +
+          `army=${self.army}/${enemyArmy}`,
+      );
+      for (const op of candidates.slice(0, 8))
+        console.error(`[cand]   ${op.score.toFixed(1)} ${op.from}->${op.to} ${label(op)}`);
+      for (const kind of ['neutral', 'enemy', 'own', 'build']) {
+        const best = candidates.filter((op) => label(op).startsWith(kind)).slice(0, 2);
+        for (const op of best)
+          console.error(`[best:${kind}] ${op.score.toFixed(1)} ${op.from}->${op.to} ${label(op)}`);
+      }
+    }
+  }
   // Two-tick exact search (see ./m2ply). `msim` replays tick + 1 for a bounded
   // set of order shapes the planner cannot supply itself (lateral frontier
   // merges, multi-feed into one cell, a halved second front) and tick + 2 for a

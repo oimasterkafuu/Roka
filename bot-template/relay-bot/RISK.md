@@ -27,7 +27,9 @@
 
 **2. 大图（>800 格）单线：`advance` 是唯一没有尺寸闸门的一层（迷宫已加闸门）。** `serial`/`closing`/`fog` 都以 `maxBoard = 800` 收口，`advance` 只由 `front` 的存在与否决定（`planner.js:834` 读配置，`single-front.js:211` 使用），而 `front` 对尺寸不设防。于是 20×20 以上的明牌单线房间会吃到「前进带 +90」这条只在 15×15 上量过的规则。它的形态是**同带 tie-break**（`495 - 7*goal + 90`），被 `required` 分期、`closing` 带（940–1620）、主城选址（675）、防御与斩首压在下面，所以最坏情况是「多前进一步、少合并一次」。**退化风险：低-中，属于未实测即生效。**
 
-**3. 迷宫明牌单线：已加闸门（本轮）。** 关闸前 `advance` 会跟着继承的前线规划器在 t250 后生效：在 32 局的迷宫回归矩阵（relay × 标准尺寸 × 明牌 × 单线 × 16 种子，`pnpm run eval:relay:maze`）上它改动了 13 局的结果或结束 Tick，但净值零（各种子换边后各 16 胜 14 负 2 超时）。既然没有收益，就按「未测量即不生效」处理：`advanceLayer()` 在 `isMazeBoard` 上默认关闭，闸门后 32 局逐局与关闭时一致。`serial` 早已是 `!maze`，两者现在同口径。**退化风险：无（与继承行为逐局相同）。**
+**3. 迷宫明牌单线：已加闸门（本轮）。** 关闸前 `advance` 会跟着继承的前线规划器在 t250 后生效：在 32 局的迷宫回归屏幕（relay × 标准尺寸 × 明牌 × 单线 × 16 种子，即 `SEED_TO=16 MODES=000 OPPONENTS=relay pnpm run eval:relay:maze`）上它改动了 13 局的结果或结束 Tick，但净值零（各种子换边后各 16 胜 14 负 2 超时）。既然没有收益，就按「未测量即不生效」处理：`advanceLayer()` 在 `isMazeBoard` 上默认关闭，闸门后 32 局逐局与关闭时一致。`serial` 早已是 `!maze`，两者现在同口径。**退化风险：无（与继承行为逐局相同）。**
+
+**3b. 走廊专用的两层新规则（第一阶段）。** `maze.js` 的 `mazeCrown()` 只按 `isMazeBoard && !multi` 生效，不设尺寸闸：大图单线迷宫（>800 格）也会把王冠下限提到 4，而 `serial`/`closing`/`fog` 在那种房间全部退出，等于「只抬经济、不给收尾工具」。`fog-maze.js` 的迷雾走廊整包（目标场常驻、唯一储备 26、涂色 350、前沿 200、走廊王冠经济）闸在 `isMazeBoard` ∧ 迷雾 ∧ 单线 ∧ `size <= 800`，尺寸上限与其它迷雾层相同；`mazeFogTargets` 与 `mazeEcon` 又各自带 `!clearSerial`，因此明牌走廊逐字节不变（384 局验证）。两地都未测多队与大地图。`BOT3_FOG_MAZE_HOMES`（第 23 轮，默认 14）同属这一层：它只替换走廊上开放图迷雾经济的王座上限，多线走廊、开放图与明牌一律走原路径（多线迷宫 32 局、明牌 384 局、随机图 64 局逐局相同）；但它让走廊上我们领先时的王座数可达 15 座，镜像格的轨迹因此变化（胜负不变，49 胜没有余量）。迷雾侧的对位是 `BOT3_FOG_MAZE_AIM`（默认开）与 `BOT3_FOG_MAZE_STRIKE`/`_TURN`（600/t60）：前者在视野里出现对手格时把涂色锁到接触车道，后者把「`send > units[j]` 的敌格」抬到自身合并之上。两者都读 `mazeFogOpen`，而该量在明牌迷宫房间里也会为真（实测 192 局明牌逐局不变，但改这条表达式必须重跑明牌三格）。`BOT3_MAZE_STRIKE`（第 24 轮，默认 250）只抬「能确切吃下的敌方格」的分数，不增删候选，闸门是 `isMazeBoard && !multi && clearSerial && !single`，因此迷雾、随机图、多线全部惰性，大图迷宫里与 `mazeCrown` 有同一块未测面。**退化风险：低-中（只在大图迷宫里属于未实测即生效）。**
 
 **4. 2v2 与 3+ 队 FFA 单线：三处隐含「只有一个对手」。**
 - `serial.js` 的 `cutValue`（`:223`）把所有敌方队伍当同一连通体做 BFS（只要 `owner !== 0 && owner !== mine` 就通行），`severedArmy` 却累加**所有**敌方队伍的不可达格。多队局里这既可能低估割断（对手的敌队帮你连通），也可能高估（把敌队 B 的孤块算成战果），出价 2000 + 4×severed 会因此失真。
@@ -50,9 +52,10 @@
 
 ## 建议（未实施，需要先有对应房间的实测）
 
-1. ~~给 `advance` 加迷宫闸门~~ **已完成**（`advanceLayer`，配套回归矩阵 `pnpm run eval:relay:maze`，见上）；尺寸闸门仍未加：`serial`/`closing` 用 `maxBoard = 800`，`advance` 没有，大图明牌单线仍会吃到这条带。要加需要先在大图上量一轮（当前没有任何大图数据）。
+1. ~~给 `advance` 加迷宫闸门~~ **已完成**（`advanceLayer`，配套迷宫基线矩阵 `pnpm run eval:relay:maze`，见 [EVALUATION.md](EVALUATION.md)）；尺寸闸门仍未加：`serial`/`closing` 用 `maxBoard = 800`，`advance` 没有，大图明牌单线仍会吃到这条带。要加需要先在大图上量一轮（当前没有任何大图数据）。
 2. 多队房间：给 `closing` 与 `serial` 的割断加 `ffa`（`teams > 2`）或「队伍数 > 2」闸门，或者把 `enemyAnchors`/`cutValue` 改成按 owner 分别求 severance。
 3. `RELAY_IMPROVED_CONFIG` 解析加一次缓存 + `try/catch`，避免畸形输入把每 Tick 都打断。
 4. 若要把本模板投到 non-random 房间，先在 `mediterranean`/`archipelago` 各跑一轮 32 种子，确认 `cutMin`/`minCrowns` 不需要按图重标。
+5. 走廊五层：`mazeCrown`/`mazeStrike`/`fogMazeStrike` 没有尺寸闸（大图迷宫会只涨经济、没有 `serial`/`closing`），`fog-maze` 整包与 `BOT3_FOG_MAZE_HOMES` 都按 800 格收口。若出现大图迷宫房间，先补尺寸闸再测。
 
 回退方式与验收配置见 [EVALUATION.md](EVALUATION.md)：`BOT3_SERIAL=0`、`BOT3_CLOSING=0`、`BOT3_ADVANCE=0`、`BOT3_FOG=0`、`BOT3_FINISH=0` 可以逐层撤掉。
