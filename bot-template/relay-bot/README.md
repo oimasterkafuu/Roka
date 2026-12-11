@@ -4,7 +4,7 @@
 
 ## 1v1 单线（随机图 / 标准尺寸）的验收矩阵
 
-本模板的 1v1 单线实力用固定矩阵验收：对手为冻结在 `main` 最后一个版本的 Relay（`frozen/`，见 [frozen/README.md](frozen/README.md)）、`anti-human-bot` 与 `apex-bot`；标准尺寸、单线、迷雾开/关，32 种子换边，每局 1000 Tick，各 384 局，`random` 与 `maze` 两套地图各跑一遍；另有地中海/群岛要塞 64 种子、1536 局的专项矩阵。逐格胜/负/超时与机制默认值见 [EVALUATION.md](EVALUATION.md)，合并历史工作的逐层记录见 [MEDIT-ISLANDS.md](MEDIT-ISLANDS.md)。原始数据在 [results/](results)（`baseline-*` 是随机图改动前，`round3-*` 是随机图当前默认，`maze-baseline-*` 是迷宫基线矩阵，`maze-round1-*` 是迷宫第一阶段合并后，`maze-round2-*`/`maze-round3-*` 是第二阶段（含留出段 `maze-round2-holdout-*`），`maze-round4-*`~`maze-round6-*` 是第三阶段（含 33-64、97-128 段留出），`regression-baseline-*` 是 64 局防退化屏幕，`medit-islands-baseline-*` 是岛岸 1536 局基线，`medit-islands-merged-*` 是合并 medit-bot + islands-bot 后的 1312/171/53，`medit-islands-retune-*` 是群岛明牌再定标 1326/156/54，`medit-islands-tail-*` 是群岛迷雾尾巴 1333/151/52）。
+本模板的 1v1 单线实力用固定矩阵验收：对手为冻结在 `main` 最后一个版本的 Relay（`frozen/`，见 [frozen/README.md](frozen/README.md)）、`anti-human-bot` 与 `apex-bot`；标准尺寸、单线、迷雾开/关，32 种子换边，每局 1000 Tick，各 384 局，`random` 与 `maze` 两套地图各跑一遍；另有地中海/群岛要塞 64 种子、1536 局的专项矩阵。逐格胜/负/超时与机制默认值见 [EVALUATION.md](EVALUATION.md)，合并历史工作的逐层记录见 [MEDIT-ISLANDS.md](MEDIT-ISLANDS.md)。原始数据在 [results/](results)（`baseline-*` 是随机图改动前，`round3-*` 是随机图当前默认，`maze-baseline-*` 是迷宫基线矩阵，`maze-round1-*` 是迷宫第一阶段合并后，`maze-round2-*`/`maze-round3-*` 是第二阶段（含留出段 `maze-round2-holdout-*`），`maze-round4-*`~`maze-round6-*` 是第三阶段（含 33-64、97-128 段留出），`regression-baseline-*` 是 64 局防退化屏幕，`medit-islands-baseline-*` 是岛岸 1536 局基线，`medit-islands-merged-*` 是合并 medit-bot + islands-bot 后的 1312/171/53，`medit-islands-retune-*` 是群岛明牌再定标 1326/156/54，`medit-islands-tail-*` 是群岛迷雾尾巴 1333/151/52，`medit-islands-final-*` 是地中海迷雾近等价 + 群岛尾巴 1335/148/53）。
 
 ```sh
 pnpm run build
@@ -272,6 +272,6 @@ pnpm run eval:relay:compare /tmp/bot3-1.jsonl
 
 `training/compare.cjs` 按 `(对手, 地图, 迷雾, 多线, 种子, 座位)` 与基线配对，可传入完整结果或两种子快速筛查；对原版 Relay 每格要求 65%，其余每格要求 50% 且不低于配对基线，未达标时退出码为 1（`NO_GATE=1` 仅报告）。新输出默认写入 `data/scratch/`，不会覆盖随包提交的原始基线。对手标签 `relay` 指 `frozen/` 里 `main` `2bee732`（v3.19.0）的逐字节副本；`anti`、`apex` 从工作树动态加载（同为 v3.19.0），`v2` 从固定提交 `33fdac9` 加载（需 Git 历史与 `tar`）。
 
-岛岸地图专项基线：`WORKERS=12 pnpm run eval:relay:medit-islands`，默认 `MAPS=mediterranean,archipelago` × 标准尺寸 × 单线 × 迷雾关/开 × 种子 `medit-baseline-1..64` 换边 = 1536 局。合并历史工作前为 `results/medit-islands-baseline-*`（1059/348/129，68.9%），合并后为 `results/medit-islands-merged-*`（1312/171/53，85.4%），当前为 `results/medit-islands-tail-*`（1333/151/52，86.8%）；逐层记录见 [MEDIT-ISLANDS.md](MEDIT-ISLANDS.md) 与 [EVALUATION.md](EVALUATION.md)。
+岛岸地图专项基线：`WORKERS=12 pnpm run eval:relay:medit-islands`，默认 `MAPS=mediterranean,archipelago` × 标准尺寸 × 单线 × 迷雾关/开 × 种子 `medit-baseline-1..64` 换边 = 1536 局。合并历史工作前为 `results/medit-islands-baseline-*`（1059/348/129，68.9%），合并后为 `results/medit-islands-merged-*`（1312/171/53，85.4%），当前为 `results/medit-islands-final-*`（1335/148/53，86.9%）；逐层记录见 [MEDIT-ISLANDS.md](MEDIT-ISLANDS.md) 与 [EVALUATION.md](EVALUATION.md)。
 
 也可一次性跑完整 16 个种子。`OPPONENTS`、`MAPS`、`MODES`、`TICKS` 与 `SEED_PREFIX` 可覆盖默认值；`MODES` 的三位依次为大小图、迷雾、多线，基线使用 `000,001,010,011`。评测器只加载各对手的公开托管入口，并使用正式引擎的地图、增长、调度与战斗规则。
