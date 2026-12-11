@@ -80,6 +80,7 @@
 | `regression-baseline-*` | 防退化屏幕（`feat/relay-maze` 起点，64 局） |
 | `post-merge-*` / `post-merge-holdout-*` | 全量并入 `relay-bot` 之后用冻结对照重跑的同一矩阵：**384/384 与 384/384 逐局一致**（结果与结束 Tick 全同），迷宫 32/32 一致 |
 | `medit-islands-baseline-*` | 地中海/群岛要塞专项基线（64 种子，1536 局，对照重冻到 v3.19.0、`anti`/`apex` 动态） |
+| `medit-islands-merged-*` | 合并 medit-bot + islands-bot 后的同一 1536 局（1312/171/53，85.4%） |
 
 （这些 JSON 是当时的运行记录，`settings.bot` 字段里保留着历史上的模板路径；注意与仓库根目录 `relay-bot/baseline-results.jsonl` 区分——后者是本模板更早一支 2048 局历史基线，见 [BASELINE.md](BASELINE.md)。）
 
@@ -261,6 +262,32 @@ WORKERS=12 OUT=bot-template/relay-bot/results/medit-islands-baseline-results.jso
 2. **最弱的两格是迷雾对局**：`anti` 地中海迷雾 66.4%（41 个超时）与 `anti` 群岛要塞迷雾 64.1%，也是下一轮最值得先攻的目标；`apex` 明牌地中海 77.3% 的 29 个负局是第三弱格。
 3. **迷雾超时集中在地中海**：`anti` 一格 41 个、`apex` 一格 26 个；同一地图的明牌格超时只有 0 与 9 个。这符合「迷雾单线更容易互锁」的历史结论，而不是某个对手特有的问题。
 
+## 合并历史工作后的结果（`feat/relay-medit-islands`）
+
+在基线之上，把 `feat/medit-bot` 的地中海明牌串行搜索/收尾门控/主城开工时点/迷雾经济与反打，以及 islands-bot 的群岛爆发期圈地层合并进 `relay-bot`，并保留 v3.19 的迷宫路径。完整取舍、逐层门控与调参记录见 [MEDIT-ISLANDS.md](MEDIT-ISLANDS.md)。
+
+数据 `results/medit-islands-merged-*`。种子 1–8 的 192 局独立复跑与全量逐局相同；`compare.cjs` 对基线判 **PASS（12/12 格）**，翻转计数：负->胜 226、胜->负 56、超时->胜 101、胜->超时 18。
+
+| 对手 | 地图 | 视野 | 基线 | 合并后 | 胜率 | Δ |
+| --- | --- | --- | --- | --- | ---: | ---: |
+| relay | mediterranean | 关 | 59/59/10 | 106/11/11 | **82.8%** | +36.7pp |
+| relay | mediterranean | 开 | 62/62/4 | 94/34/0 | **73.4%** | +25.0pp |
+| relay | archipelago | 关 | 62/62/4 | 93/35/0 | **72.7%** | +24.2pp |
+| relay | archipelago | 开 | 62/62/4 | 84/40/4 | **65.6%** | +17.2pp |
+| anti | mediterranean | 关 | 119/0/9 | 119/0/9 | 93.0% | 0.0pp |
+| anti | mediterranean | 开 | 85/2/41 | 120/0/8 | **93.8%** | +27.3pp |
+| anti | archipelago | 关 | 104/14/10 | 112/12/4 | **87.5%** | +6.3pp |
+| anti | archipelago | 开 | 82/36/10 | 105/13/10 | **82.0%** | +18.0pp |
+| apex | mediterranean | 关 | 99/29/0 | 110/18/0 | **85.9%** | +8.6pp |
+| apex | mediterranean | 开 | 99/3/26 | 123/0/5 | **96.1%** | +18.8pp |
+| apex | archipelago | 关 | 115/13/0 | 124/4/0 | **96.9%** | +7.0pp |
+| apex | archipelago | 开 | 111/6/11 | 122/4/2 | **95.3%** | +8.6pp |
+| **合计** | | | **1059/348/129** | **1312/171/53** | **85.4%** | **+16.5pp** |
+
+按对手：`relay` 377/120/15（73.6%）、`anti` 456/25/31（89.1%）、`apex` 479/26/7（93.6%）。两个最弱格仍是 `relay` 迷雾：地中海 73.4%、群岛要塞 65.6%。
+
+非目标地图用同一套重冻对照复跑：`random` 384 局 308/54/22（80.2%），`maze` 384 局 299/65/20（77.9%）；迷宫的 `anti`/`apex` 格与 v3.19 归档的 118/0/10、114/12/2 完全相同，`relay` 格是镜像标定。
+
 ## 防退化屏幕
 
 改动过程中先用一个便宜的子集截住退化：`relay` 冻结对照 × `random` × 标准尺寸 × 单线 × 迷雾关/开 × 种子 1–16 换边 = **64 局**（种子是验收矩阵的前半）。它与验收矩阵同前缀、同模式位，所以每一局都能在完整矩阵里找到配对项。
@@ -290,6 +317,14 @@ node bot-template/relay-bot/training/compare.cjs \
 | `serial.js` | `cutMin` / `cutMinFog` | 8 / 50 | 明牌下割断精确；迷雾视野会高估小口袋 |
 | `serial.js` | `build` / `mirrorBuild` | 100 / 50 | 后方建造纪律；影子层判定为镜像时按引擎价 50 |
 | `closing.js` | `minCrowns` / `armyFloor` | 10 / 1.35 | 收尾漏斗只在对手真的铺开时接管 |
+| `serply2.js` | `enabled` / `all` / `wideMargin` | 开 / 开 / 200 | 明牌镜像全合法指令的两层串行搜索（`shadow.armed` 才生效） |
+| `mfinish.js` | `startTurn` / `floor` | 600 / 0.95 | 镜像局 t600 后把收尾门控换成「均势或更好」 |
+| `mcrown3.js` | `turn` / `stack` | 70（群岛 100）/ 100 | 对手 100+ 大堆时停止新开主城；镜像跳过 |
+| `islands.js` | `until` / `fogUntil` | 45 / 45 | 爆发期圈地接管到的 Tick |
+| `islands.js` | `fogGate` / `fogDefend` | frontier / 2 | 迷雾圈地交还判据 |
+| `islands.js` | `minSwamp` / `minSwampClear` | 0.5 / 0.55 | 烟雾房与明牌房的沼泽占比门槛（明牌排除地中海） |
+| `fog.js` | `econLand` / `invest` / `strikeTurn` | 0 / 关 / 150 | 开阔房迷雾经济重定标；迷宫房在 planner 恢复 v3.19 值 |
+| `fog.js` | `counter` / `guardMerge` | 开 / 开 | 迷雾反打与守备保留合并；迷宫/群岛按地形关掉 guardMerge |
 | `fog.js` | `homes` / `invest` | 8 / 开 | 迷雾单线的主城上限与 100 兵后方建城 |
 | `fog.js` | `econTurn` / `econLand` | 0 / 1.3 | 主城经济只在「我方地盘 ≥1.3 倍对手」时开 |
 | `fog.js` | `strike` / `strikeTurn` / `strikeLead` | 1600 / 200 / 250（t300 起） | 迷雾后半局把打得动的敌格抬到合并之上，并集中喂一条轴线 |

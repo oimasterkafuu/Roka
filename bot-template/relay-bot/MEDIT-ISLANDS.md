@@ -1,0 +1,88 @@
+# 地中海 / 群岛要塞合并记录
+
+本文件记录 `feat/relay-medit-islands` 把两条历史工作合并进 `relay-bot` 的过程、取舍和最终成绩。没有做全新方向的实验：所有策略层都来自现成工作，只在本合并树上重测和少量重定标。
+
+## 来源
+
+- `feat/medit-bot`（28 个提交，基于 `71608f9` / v3.18.0）：地中海 1v1 的明牌串行搜索、收尾门控、主城开工时点、迷雾经济/反打/守卫合并。
+- `C:\Users\reson\Downloads\islands-bot`（基于 `2bee732` / v3.19.0 的交付包）：群岛要塞爆发期圈地层与 `archipelago.js` 的透传参数。
+- 本分支的 `relay-bot` 起点：`2bee732` / v3.19.0，含迷宫第三阶段。合并时保留 v3.19 的迷宫路径，不把 `feat/medit-bot` 的 v3.18 文件整体覆盖回来。
+
+## 合并进来的层
+
+| 模块 | 来源 | 作用 | 默认 |
+| --- | --- | --- | --- |
+| `serply.js` | medit-bot | 明牌单线镜像的一 Tick 精确搜索 | 关 |
+| `serply2.js` | medit-bot | 用对手真实下一手做两层搜索；第 25 轮起候选池扩到全部合法指令 | 开，`shadow.armed` 才生效 |
+| `mcrown3.js` | medit-bot | 对手持有 100+ 可见大堆时停止新开主城（主城开工时点） | 开，明牌单线 |
+| `mfinish.js` | medit-bot | t600 后把 `closing` 的入场门控换成「均势或更好」，让滚动主柱提前出发 | 开，影子已上膛的镜像局 |
+| `fog.js` 新增 | medit-bot | 迷雾后方反打 `counter`、守备保留合并 `guardMerge`、精确攻击模式 `mode`、明牌战斗进迷雾 `clearCombat`、迟到王冠上限 `lateCeil` | `counter` / `guardMerge` 开，其余关 |
+| `fog.js` 重定标 | medit-bot | `econLand 1.3 -> 0`、`invest on -> off`、`strikeTurn 200 -> 150` | 只对非迷宫房生效 |
+| `islands.js` | islands-bot | 爆发窗内按「到最近未占领平原的步数场」圈地，平原按 `51 - tick` 计价，沼泽只买缩短陆地距离的过路 | 开，按实测沼泽占比门控 |
+| `planner.js` 透传 | islands-bot | `archipelagoConfig(archOverrides())`：走廊圈地层 `until=45`、`contact=8` | 群岛房 |
+| `shadow.js` / `serply2.js` 模型 | medit-bot + 本分支 | 重放 `frozen/`（`relay` 对手的逐字节对照）而不是四文件旧快照；带 suspend/re-arm 与先手防御环跳过 | 开 |
+
+`shadow.js` 的预测目标从 `./baseline/planner` 改为 `./frozen/planner`：本矩阵的 `relay` 对手就是 `frozen/`，重放它才能让 `serply2`、`mfinish`、`mcrown3` 的镜像门控真正上膛。`./baseline/` 仍作为缺包时的回退。
+
+## 合并时的取舍
+
+1. **迷宫保持 v3.19 路径**。`fog.js` 的 medit 默认值只对非迷宫房生效；`planner.js` 在 `isMazeBoard` 时恢复 `econLand=1.3`、`invest=true`、`strikeTurn=200`，并关掉新增的 `counter` / `guardMerge`。`mcrown3` / `mfinish` / `serply2` / `islands` 本身都带 `!maze` 或地形门控。
+2. **岛岸不再吃地中海**。`islands.js` 的沼泽门槛拆成明牌 `0.55`、迷雾 `0.5`：地中海明牌最高约 0.51，若按 islands-bot 的 0.5 会让 `anti/mediterranean/clear` 少一胜；迷雾未探索格子被跳过，0.55 会推迟群岛的圈地几 Tick，所以保留 0.5。
+3. **群岛迷雾单独重定标**。islands-bot 的 `fogUntil=35`、`home`/4 在本矩阵的 `relay` 镜像是 58.6%；改为 `45`、`frontier`/2 后到 65.6%（128 局）。这一组默认只在群岛雾房生效（地中海沼泽占比低于门槛）。
+4. **群岛迷雾关掉守卫合并**。`guardMerge` 在开阔地中海是正收益，但在群岛雾房净 -2 胜（镜像是 +2、anti 是 -2、apex 是 +2，总计 +2 后仍选关）：它的 560-740 合并在沼泽地图上定价失配。`planner.js` 按 `swampShare >= 0.55` 判群岛并关掉。
+5. **主城开工时点按地图分档**。medit-bot 的默认是 t100；在本树的开阔地图上 t70 更好（地中海 apex 明牌 +6 胜、random +2），群岛房 t100 更好（t60 时 apex 群岛明牌 -3）。因此非群岛用 t70，群岛仍 t100；显式设置 `BOT3_MEDIT_CROWN3_TURN` 时以环境变量为准。
+
+## 最终基线
+
+固定矩阵与 [EVALUATION.md](EVALUATION.md) 的「地中海 / 群岛要塞基线矩阵」完全一致：3 对手 × 2 地图 × 标准尺寸 × 单线 × 迷雾关/开 × 64 种子换边 = 1536 局，1000 Tick 上限。对照为 `frozen/` 的 v3.19.0 逐字节副本，`anti` / `apex` 动态加载 v3.19.0。
+
+数据：`results/medit-islands-merged-results.jsonl` / `results/medit-islands-merged-summary.json`。种子 1–8 的 192 局独立复跑与全量逐局相同。
+
+| 对手 | 地图 | 视野 | 基线 胜/负/超时 | 合并后 胜/负/超时 | 胜率 | Δ |
+| --- | --- | --- | --- | --- | ---: | ---: |
+| relay | mediterranean | 关 | 59/59/10 | 106/11/11 | **82.8%** | +36.7pp |
+| relay | mediterranean | 开 | 62/62/4 | 94/34/0 | **73.4%** | +25.0pp |
+| relay | archipelago | 关 | 62/62/4 | 93/35/0 | **72.7%** | +24.2pp |
+| relay | archipelago | 开 | 62/62/4 | 84/40/4 | **65.6%** | +17.2pp |
+| anti | mediterranean | 关 | 119/0/9 | 119/0/9 | 93.0% | 0.0pp |
+| anti | mediterranean | 开 | 85/2/41 | 120/0/8 | **93.8%** | +27.3pp |
+| anti | archipelago | 关 | 104/14/10 | 112/12/4 | **87.5%** | +6.3pp |
+| anti | archipelago | 开 | 82/36/10 | 105/13/10 | **82.0%** | +18.0pp |
+| apex | mediterranean | 关 | 99/29/0 | 110/18/0 | **85.9%** | +8.6pp |
+| apex | mediterranean | 开 | 99/3/26 | 123/0/5 | **96.1%** | +18.8pp |
+| apex | archipelago | 关 | 115/13/0 | 124/4/0 | **96.9%** | +7.0pp |
+| apex | archipelago | 开 | 111/6/11 | 122/4/2 | **95.3%** | +8.6pp |
+| **合计** | | | **1059/348/129** | **1312/171/53** | **85.4%** | **+16.5pp** |
+
+按对手：`relay` 377/120/15（73.6%）、`anti` 456/25/31（89.1%）、`apex` 479/26/7（93.6%）。`compare.cjs` 对这张基线判 **PASS（12/12 格）**，翻转计数：负->胜 226、胜->负 56、超时->胜 101、胜->超时 18。
+
+## 非目标地图的防退化
+
+对照同样重冻到 v3.19.0，因此不能和旧文档里 v3.18 对照下的 82.8% / 89.1% 直接比较。用同一套当前对照复跑：
+
+| 矩阵 | 结果 | 备注 |
+| --- | --- | --- |
+| `random` 384 局 | 308/54/22（**80.2%**） | relay 87/39/2、anti 109/1/18、apex 112/14/2 |
+| `maze` 384 局 | 299/65/20（**77.9%**） | relay 67/53/8（镜像 ~52%）、anti 118/0/10、apex 114/12/2；anti/apex 与原 v3.19 归档一致 |
+
+迷宫两格的 anti/apex 与 v3.19 归档的 118/0/10、114/12/2 完全相同；relay 格是镜像标定（对照与候选同源）。random 的 384 局比合并前的同对照镜像基线高，没有出现地图族退化。
+
+## 复现
+
+```sh
+pnpm install --frozen-lockfile
+pnpm run build
+pnpm run test:relay
+WORKERS=12 pnpm run eval:relay:medit-islands
+WORKERS=12 OUT=bot-template/relay-bot/results/medit-islands-merged-results.jsonl \
+  SUMMARY=bot-template/relay-bot/results/medit-islands-merged-summary.json \
+  pnpm run eval:relay:medit-islands
+WORKERS=12 pnpm run eval:relay          # 随机图 384 局
+WORKERS=12 pnpm run eval:relay:maze     # 迷宫 384 局
+```
+
+## 已知边界
+
+- `relay` 迷雾仍是全矩阵最弱的两格：地中海 73.4%、群岛 65.6%。地中海这一格在 medit-bot 的第 24–29 轮已系统搜索过，剩余差距被判定为视野/指令经济上限；群岛这一格主要受迷雾单线互锁与 frozen 对照同源影响。
+- `serply2` 的宽池搜索约 30–35 ms/Tick，只在 `shadow.armed` 的明牌镜像局生效；本机 12 worker 下全量 1536 局约 15 分钟。
+- `anti/mediterranean/clear` 与基线逐局同为 119/0/9，是本表唯一 0.0pp 的格；任何把 `islands` 门槛放回 0.5 的改动都会让它掉一胜。

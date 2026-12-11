@@ -79,15 +79,24 @@ const DEFAULT_ECON_TURN = 0;
 // duel, and buying crowns there spends the burst army on income we never get to
 // collect. Measured with the serial layer on the 384-game matrix.
 const DEFAULT_ECON_CROWNS = 0;
-// Land lead that marks the rival as a sprawler rather than a tempo bot. Both
-// seats can read `land` exactly from the leaderboard, so this needs no vision:
-// a sprawler converts land into crowns and keeps few cells (anti holds 36 land
-// against our 72 before its 20 crowns out-earn us), while a tempo bot matches
-// our land for the whole duel. 1.3 is the measured value (relay fog 45/64,
-// anti fog 43/64, apex fog 54/64); 1.35 already starves the anti cell (37) and
-// 1.2 costs the mirror five wins, so the knob sits in a narrow band. 0 disables
-// the gate.
-const DEFAULT_ECON_LAND = 1.3;
+// Land lead that opens the fog crown economy, as a ratio against the rival.
+// ENDGAME.md round 2 measured 1.3 as the only gate that let the sprawler cells
+// in without handing the relay mirror to the tempo bot, but that was with the
+// 100-army rear crown (`invest`) still on: the gate and the rear crown were
+// fighting the same trade. With the rear crown off the gate costs more than it
+// saves, because a sprawler's land recovers mid-game exactly when the ceiling
+// has to stay raised (see ENDGAME.md round 4). 0 disables the gate, i.e. the
+// raised `homes` ceiling always applies in a fog single-line room; the economy
+// then only spends army through the normal `develop` path.
+const DEFAULT_ECON_LAND = 0;
+// The 100-army rear crown inside `fogBuild` (planner.js). ENDGAME.md round 1
+// measured +20 wins on `anti/fog` with it on, but that measurement predates the
+// raised ceiling being unconditionally available: the crown it buys competes
+// with the column for the serial tick and in the relay mirror it spends the
+// burst army on income that never pays back. Measured off across the three fog
+// cells (relay 81/128, anti 122/128, apex 124/128) with no clear cell moving,
+// so the knob stays as a diagnostic switch and the default is off.
+const DEFAULT_INVEST = false;
 // Latch the land gate on the highest ratio seen so far instead of the current
 // one (see `planner.js` `fogEconomy`). Off is the measured default: the latch
 // scored 150/192 wins on the fog cells against 156 for the per-tick gate,
@@ -185,7 +194,11 @@ const DEFAULT_PAINT3_UNTIL = 200;
 // own (+2000) priority. 0 disables the layer.
 const DEFAULT_STRIKE = 1600;
 // Late enough that the burst, the opening and the crown economy are untouched.
-const DEFAULT_STRIKE_TURN = 200;
+// ENDGAME.md round 2 measured 200 on the relay-bot fog cells; with the crown
+// economy of round 4 in place the mirror prefers 150 (relay fog 81 -> 87 of 128,
+// anti fog 122 -> 120, apex fog unchanged) and 100 is already negative (37 of
+// 64 on seeds 33-64), so the band is narrow.
+const DEFAULT_STRIKE_TURN = 150;
 // Margin term: a strike that keeps more units behind is worth slightly more.
 const DEFAULT_STRIKE_CAP = 150;
 const DEFAULT_STRIKE_GAIN = 2;
@@ -205,6 +218,166 @@ const DEFAULT_STRIKE_LEAD = 250;
 // relay mirror (48 -> 47, `relay/random/seed 30` is decided at tick 271); 250 to
 // 350 is a flat 50-win band on `anti/fog`, so the gate sits in the middle.
 const DEFAULT_STRIKE_LEAD_TURN = 300;
+// Fog counter-raid (`BOT3_MEDIT_FOGRAID`). The relay fog losses are crown
+// cascades: the probe under `data/scratch/exp-fograid` (six traced losses, 53
+// lost crowns) shows the raider is already adjacent to the crown on the tick
+// before it falls in 47/53 cases, our garrison is under 60 in 46/53, and our
+// only stack both close enough and strong enough to beat that raider exists in
+// 7/53. Relief is therefore structurally too late, which is why the two
+// measured relief layers (`FOGCOUNTER` 81/128, `FOGTRACK` 88/128) never beat
+// 87/128. The same probe shows the resource that is not late: while a rival
+// stack of 110-200 is 4-6 steps from our crowns (11-17 steps from its own) our
+// heaviest stack is 100-416 units, and the rival's rear crowns are garrisoned
+// at 2-80 with their field army away. So this layer trades crowns instead of
+// defending them: when a heavy rival stack is visibly committed into our half
+// and our lead can afford the march, the lead runs at the raider's own rear
+// cell - the neighbour on the far side from our crowns, i.e. the supply line it
+// left behind - and the rest of the empire feeds that one stack. The
+// threatened crown is deliberately not reinforced: the feed score outranks the
+// stock defence merge, and the traced relief attempts lost the crown anyway.
+const DEFAULT_COUNTER_TURN = 150;
+// Visible rival stack that counts as committed. The traced raiders are 110-200;
+// 120 is the measured value (relay fog 87 -> 90 wins of 128 at 150/6/120, while
+// 100 gives 87 and 150 stays at 89).
+const DEFAULT_COUNTER_HEAVY = 120;
+// Distance from our nearest crown (steps) that counts as deep. The traced
+// raiders are first seen at 4-6; 6 is the measured value (5 and 8 are both
+// worth one win less on the 128-game cell).
+const DEFAULT_COUNTER_DEEP = 6;
+// Our heaviest stack has to be worth marching. 150 is the measured value: the
+// traced lead is 100-416 but a 100-unit column is one lost fight away from
+// handing the raider a free crown (MASS=100 scores 88, MASS=200 scores 86).
+const DEFAULT_COUNTER_MASS = 150;
+// Keep at least this many crowns before trading one for their rear: below this
+// the race is already lost and the empire has to defend.
+const DEFAULT_COUNTER_HOMES = 3;
+// Advance the counter column above the fog strike (1600) and below a crown
+// capture (2000); feed it above the defence merge (560-740) so the threatened
+// crown is not reinforced instead.
+const DEFAULT_COUNTER_SCORE = 1700;
+const DEFAULT_COUNTER_FEED = 1450;
+// Ahead-defence (`BOT3_MEDIT_FOG_AHEADDEF`). The counter-raid above trades a
+// threatened crown for the raider's rear supply cell, which is a fair trade at
+// parity and a bad one when we are materially ahead: crowns are the win
+// condition and the cascade is what ends these games (round 29: 29 of the 34
+// losses are still alive at t300 and average *ahead* on material). While the
+// leaderboard army says we are ahead late, the layer refuses the trade and
+// hands the tick back to the stock defence path (the defence merge, the
+// guard-merge rule and the strike).
+// Off by default: measured 49/15 against 50/14 on seeds 1-32 and 43/21 against
+// 44/20 on 33-64, i.e. negative on both halves, and every variant only rewrites
+// the same one game, which the counter-raid wins. This is the *choice* between
+// counter-raid and defence, not a re-run of the failed adjacency relief.
+const DEFAULT_AHEADDEF = false;
+const DEFAULT_AHEADDEF_TURN = 300;
+// Leaderboard-army ratio that counts as ahead. 1.05 is the low end of the traced
+// band: the losses alive at t300 are ahead by 1-2% of army on average.
+const DEFAULT_AHEADDEF_RATIO = 1.05;
+// Hybrid: while ahead, still counter-raid when the rival's rear cell is this
+// cheap to take (`units[rear] <= rear`). 0 is the pure "defend instead" form.
+const DEFAULT_AHEADDEF_REAR = 0;
+// Mobile crown reserve (`BOT3_MEDIT_FOG_CROWNRESERVE`). 0 = off, 1 = hold the
+// lead where it is while a visible rival stack sits near a crown, 2 = re-aim
+// the counter column at the nearest crown instead of at the raider's rear. Both
+// only arm while ahead late and a visible stack is within `NEAR` steps of a
+// crown, so nothing here reads through the fog. Measured negative (mode 1:
+// 46/17/1 on seeds 1-32 against 50/14/0), so off.
+const DEFAULT_CROWNRESERVE = 0;
+const DEFAULT_CROWNRESERVE_NEAR = 6;
+const DEFAULT_CROWNRESERVE_TURN = 300;
+const DEFAULT_CROWNRESERVE_RATIO = 1.05;
+// Rival stack mass that counts as a threat to a crown. Below 60 a border
+// skirmish is not a crown killer; the traced eaters are 56-92 median.
+const DEFAULT_CROWNRESERVE_HEAVY = 60;
+// Late crown ceiling (`BOT3_MEDIT_FOG_LATECEIL`). A new crown costs 100 army
+// and is one more cascade target. While we are ahead late the layer freezes the
+// crown count at what we already hold and lets the army stay on the field.
+// This is the dynamic late-game form of the static `homes` sweep. Measured
+// inert on seeds 1-16 (zero flips while it blocks two of eleven late builds)
+// and negative on 33-64 (41/22/1 against 44/20/0), so off.
+const DEFAULT_LATECEIL = false;
+const DEFAULT_LATECEIL_TURN = 300;
+const DEFAULT_LATECEIL_RATIO = 1.05;
+// Exact attack-mode selection (`BOT3_MEDIT_FOG_MODE`). Every hostile order the
+// planner emits leaves the source through `computePush` in mode 2
+// (`total - 1`), i.e. the source keeps one unit; mode 0 keeps `defense + 1`
+// where defense sums `army - 1` over the *other* hostile neighbours, and mode 1
+// pushes half of that. The planner only ever selects 0/1 in its `critical`
+// threat branch, so in the t100-300 exchange the stock bot always vacates its
+// source. The exact one-tick model below replays the engine for all three
+// modes and keeps the one that maximises our army + land after the rival's best
+// visible reply. Modes: 0 = off (default), 1 = exact sim, 2 = exposure gate
+// (`exposure >= push * R`), 3 = pair gate (two or more hostile neighbours).
+const DEFAULT_MODE = 0;
+// The measured variable is decided in t100-250, so the layer arms after the
+// opening/burst and stops before the 1000-tick mop-up.
+const DEFAULT_MODE_TURN = 100;
+const DEFAULT_MODE_UNTIL = 300;
+// Army-equivalent margin a lower mode must gain before it replaces the stock
+// mode 2: one unit of land is worth one unit of army in the model, so a margin
+// under 2 does not survive a single counter-capture.
+const DEFAULT_MODE_MARGIN = 2;
+// Weight of one land cell. The metric is `our army + land * weight - loss`.
+const DEFAULT_MODE_LAND = 1;
+// Model the rival's best visible reply (a single mode-2 attack that captures).
+// Off compares only the post-combat army + land of our own attack, which is a
+// tie for every mode that captures.
+const DEFAULT_MODE_REPLY = true;
+// Only consider modes that still take the target cell. Off also lets a mode
+// that fails the capture win on army, which drops the order (a fogged
+// single-line planner never proposes a trading attack).
+const DEFAULT_MODE_KEEP = true;
+// Exposure gate ratio (mode 2).
+const DEFAULT_MODE_R = 0.5;
+// Clear-combat hybrid (`BOT3_MEDIT_FOG_CLEARCOMBAT`). `./advance` is only read by
+// the clear front planner, so a fogged single-line room never prices a capture
+// at the merge band that rule was measured at. When a visible hostile cell sits
+// next to the source the tick is a real contact, and the field-lowering capture
+// is priced at `advance.score - goal * slope + delta + progress` (the exact
+// clear band) with the fog objective field as its distance. The stretch applied
+// to hostile targets is inert because ./fog `strike` (1600) already outranks the
+// band, so the flag mainly moves neutral captures in contact with the rival.
+// Also used by ./fog as the "visible hostile neighbour" predicate.
+const DEFAULT_CLEARCOMBAT = false;
+// Defence-preserving merge (`BOT3_MEDIT_FOG_GUARDMERGE`). The planner's own-cell
+// merge band (560-740) outranks every frontier capture, and it happily strips a
+// border source that a visible rival can take the same tick. A merge whose
+// source keeps fewer units than the largest hostile push next to it is demoted
+// by `penalty`.
+const DEFAULT_GUARDMERGE = true;
+const DEFAULT_GUARDMERGE_PENALTY = 300;
+// Earliest turn for the merge guard, and an exposure-proportional extra penalty
+// (`min(penalty, scale * exposure)`). Both are diagnostics: the measured value
+// is the flat penalty from turn 0.
+const DEFAULT_GUARDMERGE_TURN = 0;
+const DEFAULT_GUARDMERGE_SCALE = 0;
+// Guard threshold factor: the merge is demoted when the source keeps less than
+// `factor * exposure` (1 is the measured default; 2 is stricter and a huge
+// value demotes every merge off a border cell).
+const DEFAULT_GUARDMERGE_FACTOR = 1;
+// Exempt a merge that moves toward the visible rival: redeploying a border
+// garrison into the front is not stripping the guard, it is the guard moving.
+// Off is the measured default.
+const DEFAULT_GUARDMERGE_FRONT = false;
+// Extend the guard to captures: a neutral capture that leaves the source below
+// the visible hostile push gifts the same cell. Off is the measured default.
+const DEFAULT_GUARDMERGE_CAPTURE = false;
+const DEFAULT_GUARDMERGE_CAPTURE_PENALTY = 300;
+// Target-side guard (`BOT3_MEDIT_FOG_TARGETGUARD`). The fog strike lifts every
+// beatable visible border cell to 1600, so the empire attacks on its whole
+// border at once. The push lands in the target cell with `send - defender`
+// units, and when a visible rival stack next to that target can push more than
+// that, the capture is retaken on the rival's next tick and the whole push
+// dies. This is the mirror image of the guard-merge rule, which prices the
+// *source* we leave behind; here the price is on the *target* the push would
+// move into. Measured clearly negative (21/10/1 against 26/6/0 on seeds 1-16 at
+// penalty 300, and worse at 600/900/1200): the wide frontier push is the
+// profitable side of this cell, so off.
+const DEFAULT_TARGETGUARD = false;
+const DEFAULT_TARGETGUARD_PENALTY = 300;
+const DEFAULT_TARGETGUARD_FACTOR = 1;
+const DEFAULT_TARGETGUARD_TURN = 0;
+const DEFAULT_TARGETGUARD_STRIKE = false;
 
 function number(raw, fallback, min, max) {
   const value = Number(raw);
@@ -256,10 +429,10 @@ function fogConfig(overrides = {}, env = process.env) {
     // its 40 land into twenty crowns then out-earns us by an order of magnitude
     // and the long game is lost even with twice its army and three times its
     // land (traced `anti/baseline-4/seat 1`: 4 crowns / 542 army against 21
-    // crowns that end on 5688 army). Raising the ceiling and letting a 100-army
-    // rear stack buy a crown is measured at +20 wins on the anti fog cell and
-    // +6 on apex fog, with the relay mirror unchanged.
-    invest: overrides.invest ?? flag(env.BOT3_FOG_INVEST, true),
+    // crowns that end on 5688 army). The raised ceiling is what pays; the extra
+    // 100-army rear crown this flag used to allow is measured negative once the
+    // ceiling applies on its own (see `DEFAULT_INVEST`).
+    invest: overrides.invest ?? flag(env.BOT3_FOG_INVEST, DEFAULT_INVEST),
     guard: overrides.guard ?? flag(env.BOT3_FOG_GUARD, false),
     // Scout: steer the column at the belief region while no crown is known.
     scout: overrides.scout ?? flag(env.BOT3_FOG_SCOUT, false),
@@ -317,6 +490,110 @@ function fogConfig(overrides = {}, env = process.env) {
     strikeLeadTurn:
       overrides.strikeLeadTurn ??
       number(env.BOT3_FOG_STRIKE_LEAD_TURN, DEFAULT_STRIKE_LEAD_TURN, 0, 100000),
+    // Fog counter-raid (see `DEFAULT_COUNTER_TURN`). `BOT3_MEDIT_` so a harness
+    // cannot move the relay seat by accident: relay-bot keeps its own copy of
+    // this file. On by default since round 23; `BOT3_MEDIT_FOGRAID=0` restores
+    // the round-22 plan byte for byte.
+    counter: overrides.counter ?? flag(env.BOT3_MEDIT_FOGRAID, true),
+    counterTurn:
+      overrides.counterTurn ??
+      number(env.BOT3_MEDIT_FOGRAID_TURN, DEFAULT_COUNTER_TURN, 0, 100000),
+    counterHeavy:
+      overrides.counterHeavy ??
+      number(env.BOT3_MEDIT_FOGRAID_HEAVY, DEFAULT_COUNTER_HEAVY, 1, 100000),
+    counterDeep:
+      overrides.counterDeep ?? number(env.BOT3_MEDIT_FOGRAID_DEEP, DEFAULT_COUNTER_DEEP, 0, 100),
+    counterMass:
+      overrides.counterMass ??
+      number(env.BOT3_MEDIT_FOGRAID_MASS, DEFAULT_COUNTER_MASS, 1, 100000),
+    counterHomes:
+      overrides.counterHomes ??
+      number(env.BOT3_MEDIT_FOGRAID_HOMES, DEFAULT_COUNTER_HOMES, 0, 64),
+    counterScore:
+      overrides.counterScore ??
+      number(env.BOT3_MEDIT_FOGRAID_SCORE, DEFAULT_COUNTER_SCORE, 0, 1e6),
+    counterFeed:
+      overrides.counterFeed ??
+      number(env.BOT3_MEDIT_FOGRAID_FEED, DEFAULT_COUNTER_FEED, 0, 1e6),
+    // Ahead-defence, mobile crown reserve and the late crown ceiling (see the
+    // defaults above). All default-off; each one only reads the leaderboard
+    // army, our own crown count and visible rival cells.
+    aheadDef: overrides.aheadDef ?? flag(env.BOT3_MEDIT_FOG_AHEADDEF, DEFAULT_AHEADDEF),
+    aheadTurn:
+      overrides.aheadTurn ??
+      number(env.BOT3_MEDIT_FOG_AHEADDEF_TURN, DEFAULT_AHEADDEF_TURN, 0, 100000),
+    aheadRatio:
+      overrides.aheadRatio ??
+      number(env.BOT3_MEDIT_FOG_AHEADDEF_RATIO, DEFAULT_AHEADDEF_RATIO, 0, 100),
+    aheadRear:
+      overrides.aheadRear ??
+      number(env.BOT3_MEDIT_FOG_AHEADDEF_REAR, DEFAULT_AHEADDEF_REAR, 0, 1e6),
+    crownReserve:
+      overrides.crownReserve ??
+      number(env.BOT3_MEDIT_FOG_CROWNRESERVE, DEFAULT_CROWNRESERVE, 0, 2),
+    crownReserveNear:
+      overrides.crownReserveNear ??
+      number(env.BOT3_MEDIT_FOG_CROWNRESERVE_NEAR, DEFAULT_CROWNRESERVE_NEAR, 0, 100),
+    crownReserveTurn:
+      overrides.crownReserveTurn ??
+      number(env.BOT3_MEDIT_FOG_CROWNRESERVE_TURN, DEFAULT_CROWNRESERVE_TURN, 0, 100000),
+    crownReserveRatio:
+      overrides.crownReserveRatio ??
+      number(env.BOT3_MEDIT_FOG_CROWNRESERVE_RATIO, DEFAULT_CROWNRESERVE_RATIO, 0, 100),
+    crownReserveHeavy:
+      overrides.crownReserveHeavy ??
+      number(env.BOT3_MEDIT_FOG_CROWNRESERVE_HEAVY, DEFAULT_CROWNRESERVE_HEAVY, 1, 100000),
+    lateCeil: overrides.lateCeil ?? flag(env.BOT3_MEDIT_FOG_LATECEIL, DEFAULT_LATECEIL),
+    lateCeilTurn:
+      overrides.lateCeilTurn ??
+      number(env.BOT3_MEDIT_FOG_LATECEIL_TURN, DEFAULT_LATECEIL_TURN, 0, 100000),
+    lateCeilRatio:
+      overrides.lateCeilRatio ??
+      number(env.BOT3_MEDIT_FOG_LATECEIL_RATIO, DEFAULT_LATECEIL_RATIO, 0, 100),
+    // Exact attack-mode selection (see `DEFAULT_MODE`). Default-off, so the
+    // shipped planner path keeps mode 2 byte for byte.
+    mode: overrides.mode ?? number(env.BOT3_MEDIT_FOG_MODE, DEFAULT_MODE, 0, 3),
+    modeTurn: overrides.modeTurn ?? number(env.BOT3_MEDIT_FOG_MODE_TURN, DEFAULT_MODE_TURN, 0, 100000),
+    modeUntil: overrides.modeUntil ?? number(env.BOT3_MEDIT_FOG_MODE_UNTIL, DEFAULT_MODE_UNTIL, 0, 100000),
+    modeMargin: overrides.modeMargin ?? number(env.BOT3_MEDIT_FOG_MODE_MARGIN, DEFAULT_MODE_MARGIN, 0, 1000),
+    modeLand: overrides.modeLand ?? number(env.BOT3_MEDIT_FOG_MODE_LAND, DEFAULT_MODE_LAND, 0, 20),
+    modeReply: overrides.modeReply ?? flag(env.BOT3_MEDIT_FOG_MODE_REPLY, DEFAULT_MODE_REPLY),
+    modeKeep: overrides.modeKeep ?? flag(env.BOT3_MEDIT_FOG_MODE_KEEP, DEFAULT_MODE_KEEP),
+    modeR: overrides.modeR ?? number(env.BOT3_MEDIT_FOG_MODE_R, DEFAULT_MODE_R, 0, 10),
+    clearCombat: overrides.clearCombat ?? flag(env.BOT3_MEDIT_FOG_CLEARCOMBAT, DEFAULT_CLEARCOMBAT),
+    guardMerge: overrides.guardMerge ?? flag(env.BOT3_MEDIT_FOG_GUARDMERGE, DEFAULT_GUARDMERGE),
+    guardMergePenalty:
+      overrides.guardMergePenalty ??
+      number(env.BOT3_MEDIT_FOG_GUARDMERGE_PENALTY, DEFAULT_GUARDMERGE_PENALTY, 0, 1e6),
+    guardMergeTurn:
+      overrides.guardMergeTurn ??
+      number(env.BOT3_MEDIT_FOG_GUARDMERGE_TURN, DEFAULT_GUARDMERGE_TURN, 0, 100000),
+    guardMergeScale:
+      overrides.guardMergeScale ??
+      number(env.BOT3_MEDIT_FOG_GUARDMERGE_SCALE, DEFAULT_GUARDMERGE_SCALE, 0, 1000),
+    guardMergeFactor:
+      overrides.guardMergeFactor ??
+      number(env.BOT3_MEDIT_FOG_GUARDMERGE_FACTOR, DEFAULT_GUARDMERGE_FACTOR, 0, 1e6),
+    guardMergeFront:
+      overrides.guardMergeFront ?? flag(env.BOT3_MEDIT_FOG_GUARDMERGE_FRONT, DEFAULT_GUARDMERGE_FRONT),
+    guardMergeCapture:
+      overrides.guardMergeCapture ?? flag(env.BOT3_MEDIT_FOG_GUARDMERGE_CAPTURE, DEFAULT_GUARDMERGE_CAPTURE),
+    guardMergeCapturePenalty:
+      overrides.guardMergeCapturePenalty ??
+      number(env.BOT3_MEDIT_FOG_GUARDMERGE_CAPTURE_PENALTY, DEFAULT_GUARDMERGE_CAPTURE_PENALTY, 0, 1e6),
+    targetGuard: overrides.targetGuard ?? flag(env.BOT3_MEDIT_FOG_TARGETGUARD, DEFAULT_TARGETGUARD),
+    targetGuardPenalty:
+      overrides.targetGuardPenalty ??
+      number(env.BOT3_MEDIT_FOG_TARGETGUARD_PENALTY, DEFAULT_TARGETGUARD_PENALTY, 0, 1e6),
+    targetGuardFactor:
+      overrides.targetGuardFactor ??
+      number(env.BOT3_MEDIT_FOG_TARGETGUARD_FACTOR, DEFAULT_TARGETGUARD_FACTOR, 0, 100),
+    targetGuardTurn:
+      overrides.targetGuardTurn ??
+      number(env.BOT3_MEDIT_FOG_TARGETGUARD_TURN, DEFAULT_TARGETGUARD_TURN, 0, 100000),
+    targetGuardStrike:
+      overrides.targetGuardStrike ??
+      flag(env.BOT3_MEDIT_FOG_TARGETGUARD_STRIKE, DEFAULT_TARGETGUARD_STRIKE),
     // Priority of the 100-army rear crown (`INVEST_SCORE`). Raising it above the
     // column and the strike makes the economy compete with the front for the
     // serial tick instead of filling its idle ticks; measured negative (see
@@ -526,10 +803,280 @@ function fogRaidUpdate(b, input, config = fogConfig()) {
   return { phase: 'raid', lead, mass: state.mass, gather: false, resting: false };
 }
 
+// Ahead check shared by the counter gate and the crown reserve (see
+// `DEFAULT_AHEADDEF`). The leaderboard army of the strongest rival is exact, so
+// this reads nothing through the fog. `false` when the rival army is unknown.
+function fogAhead(input, ratio) {
+  const army = Number(input?.army) || 0;
+  const enemy = Number(input?.enemyArmy) || 0;
+  if (!(enemy > 0)) return false;
+  return army >= enemy * ratio;
+}
+
+// Counter-raid gate (see `DEFAULT_COUNTER_TURN`). Returns `null` unless a
+// visible rival stack of `counterHeavy` is within `counterDeep` steps of one of
+// our crowns, we still hold `counterHomes` crowns and our heaviest stack is
+// worth marching. Only visible stacks and exact distances are read, so nothing
+// here can see through the fog.
+function fogCounterUpdate(b, input, config = fogConfig()) {
+  const { turn, enemies, units, teams, myTeam, homes, homeDist, fog } = input;
+  if (!config.counter) return null;
+  if (turn < config.counterTurn) return null;
+  if (homes.length < config.counterHomes) return null;
+  let lead = -1,
+    mass = 0;
+  for (let i = 0; i < units.length; i++) {
+    if (teams[i] !== myTeam || b.isolated[i] || units[i] <= mass) continue;
+    lead = i;
+    mass = units[i];
+  }
+  if (lead < 0 || mass < config.counterMass) return null;
+  let from = -1,
+    army = 0;
+  for (const i of enemies) {
+    if (fog[i] || units[i] < config.counterHeavy) continue;
+    const distance = homeDist[i];
+    if (!(distance >= 0) || distance > config.counterDeep) continue;
+    if (units[i] > army) {
+      from = i;
+      army = units[i];
+    }
+  }
+  if (from < 0) return null;
+  // The raider's own rear: the neighbouring cell on the far side from our
+  // crowns. It is one step away from the visible stack, i.e. reachable in the
+  // few ticks the traces allow, and it is where the raider's supply line runs.
+  let rear = -1,
+    rearDepth = homeDist[from];
+  for (const j of b.neighbors[from]) {
+    if (b.grid_type[j] === 201 || teams[j] === myTeam) continue;
+    if (homeDist[j] <= rearDepth) continue;
+    rear = j;
+    rearDepth = homeDist[j];
+  }
+  if (process.env.BOT3_MEDIT_FOGRAID_TRACE)
+    console.error(
+      `[fograid] t${turn} army=${input.army} enemy=${input.enemyArmy} homes=${homes.length} ` +
+        `raider=${from}@${homeDist[from]}(${army}) lead=${lead}(${mass}) rear=${rear}`,
+    );
+  // Ahead-defence (see `DEFAULT_AHEADDEF`): while materially ahead late, a
+  // crown for a rear supply cell is a losing trade, so the tick goes back to
+  // the stock defence path. The hybrid only keeps the trade when the rival's
+  // rear cell is cheap enough to take outright.
+  if (
+    config.aheadDef &&
+    turn >= config.aheadTurn &&
+    fogAhead(input, config.aheadRatio) &&
+    !(config.aheadRear > 0 && rear >= 0 && units[rear] <= config.aheadRear)
+  ) {
+    if (process.env.BOT3_MEDIT_FOG_AHEADDEF_TRACE)
+      console.error(
+        `[aheaddef] t${turn} army=${input.army} enemy=${input.enemyArmy} homes=${homes.length} ` +
+          `raider=${from}@${homeDist[from]} rear=${rear}(${rear >= 0 ? units[rear] : -1})`,
+      );
+    return null;
+  }
+  return { lead, mass, from, army, rear };
+}
+
+// Mobile crown reserve (see `DEFAULT_CROWNRESERVE`). Returns the heaviest
+// *visible* rival stack sitting within `crownReserveNear` steps of one of our
+// crowns while we are materially ahead late, otherwise `null`. The planner uses
+// it to keep the counter column at home (mode 1) or to re-aim it at the nearest
+// crown (mode 2) instead of running at the raider's rear.
+function fogCrownReserve(input, config = fogConfig()) {
+  if (!(config.crownReserve > 0)) return null;
+  const { turn, enemies, units, homes, homeDist, fog } = input;
+  if (turn < config.crownReserveTurn) return null;
+  if (!homes?.length) return null;
+  if (!fogAhead(input, config.crownReserveRatio)) return null;
+  let from = -1,
+    mass = 0;
+  for (const i of enemies) {
+    if (fog[i] || !(units[i] >= config.crownReserveHeavy)) continue;
+    const near = homeDist[i];
+    if (!(near >= 0) || near > config.crownReserveNear) continue;
+    if (units[i] > mass) {
+      from = i;
+      mass = units[i];
+    }
+  }
+  if (from < 0) return null;
+  return { from, mass, near: homeDist[from], mode: config.crownReserve };
+}
+
+// Engine-exact `computePush` for one of our own attacks (src/game-engine.ts,
+// `computePush`). `units` is the planner's growth-projected army array, i.e.
+// exactly the numbers the engine holds when the order executes, and every
+// orthogonal neighbour of an owned, non-isolated cell is visible in fog (an
+// owned cell reveals its 3x3, a crown/city 5x5), so this reads no hidden cell.
+function fogPushMode(ctx, from, to, mode) {
+  const { tile, units, teams, neighbors, myTeam } = ctx;
+  const total = units[from];
+  const cap = Math.max(0, total - 1);
+  if (mode === 2) return cap;
+  let defense = 0;
+  for (const k of neighbors[from]) {
+    if (k === to || tile[k] === 201) continue;
+    // The engine skips a *teammate's* cell only (`neighborOwner > 0 && team
+    // equal`); a neutral cell still contributes `army - 1 = -1`, which is why
+    // the stock push is sometimes larger than `total - 1`.
+    if (teams[k] > 0 && teams[k] === myTeam) continue;
+    defense += units[k] - 1;
+  }
+  const theoretical = Math.max(0, total - defense - 1);
+  return Math.min(mode === 1 ? Math.floor(theoretical / 2) : theoretical, cap);
+}
+
+// Worst single visible reply to our resolved attack. The rival has one order
+// per tick, so the reply is one attack: a mode-2 push out of a visible, non
+// isolated hostile cell into one of our cells that it out-guns. Losing a cell
+// costs us the garrison *and* the land, which is the whole difference between
+// the modes when the capture itself succeeds.
+function fogModeReply(ctx, from, to, capture, armyFrom, armyTo) {
+  const { enemies, neighbors, teams, units, isolated, myTeam, land } = ctx;
+  let worst = 0;
+  for (const k of enemies) {
+    // A taken cell is ours on this tick, so it cannot answer back.
+    if (capture && k === to) continue;
+    const push = units[k] - 1;
+    if (push < 1) continue;
+    for (const m of neighbors[k]) {
+      if (!teams[m] || teams[m] !== myTeam) continue;
+      let garrison;
+      if (m === from) garrison = armyFrom;
+      else if (m === to) {
+        if (!capture) continue;
+        garrison = armyTo;
+      } else if (isolated[m]) continue;
+      else garrison = units[m];
+      if (push > garrison && garrison + land > worst) worst = garrison + land;
+    }
+  }
+  return worst;
+}
+
+// Exact one-tick value of attacking `to` from `from` in `mode`: our army after
+// the engine's attack plus the land taken, minus the rival's best visible
+// counter. `null` when the engine discards the order (push <= 0).
+function fogModeOutcome(ctx, from, to, mode) {
+  const push = fogPushMode(ctx, from, to, mode);
+  if (!(push > 0)) return null;
+  const capture = push > ctx.units[to];
+  const armyFrom = ctx.units[from] - push;
+  const armyTo = capture ? push - ctx.units[to] : ctx.units[to] - push;
+  const army = ctx.units[from] - (capture ? ctx.units[to] : push);
+  const loss = ctx.reply ? fogModeReply(ctx, from, to, capture, armyFrom, armyTo) : 0;
+  return {
+    mode,
+    push,
+    capture,
+    army,
+    loss,
+    value: army + (capture ? ctx.land : 0) - loss,
+  };
+}
+
+// Attack-mode selector (see `DEFAULT_MODE`). Returns `{ mode, push, ... }` when
+// a lower mode beats the planner's current push by `modeMargin`, otherwise
+// `null` so the caller keeps its stock decision. Pure: reads only visible cells
+// and the planner's own army array.
+function fogModePick(ctx) {
+  const config = ctx.config;
+  if (!(config?.mode > 0)) return null;
+  const { turn, from, to, current } = ctx;
+  if (turn < config.modeTurn || turn > config.modeUntil) return null;
+  const outcomes = [2, 1, 0]
+    .map((mode) => fogModeOutcome(ctx, from, to, mode))
+    .filter((outcome) => outcome && (config.modeKeep ? outcome.capture : outcome.push > 0));
+  if (outcomes.length < 2) return null;
+  const base =
+    outcomes.find((outcome) => outcome.mode === current) ??
+    outcomes.reduce((best, outcome) => (outcome.mode > best.mode ? outcome : best), outcomes[0]);
+  if (config.mode >= 2) {
+    // Simpler gates. Mode 2 arms on the exposure the planner already computes
+    // (`exposure >= push * R`, the largest single hostile push next to the
+    // source); mode 3 arms on two or more hostile neighbours. Both still need
+    // the reduced push to take the target, so they can only preserve army, not
+    // give up the cell.
+    const zero = outcomes.find((outcome) => outcome.mode === 0);
+    if (!zero || zero.push >= base.push) return null;
+    if (config.mode === 2 && !(Number(ctx.exposure) >= zero.push * config.modeR)) return null;
+    if (config.mode === 3) {
+      const external = ctx.neighbors[from].filter(
+        (k) => k !== to && ctx.teams[k] && ctx.teams[k] !== ctx.myTeam,
+      ).length;
+      if (external < 2) return null;
+    }
+    return zero;
+  }
+  let best = base;
+  for (const outcome of outcomes)
+    // Ties keep the higher push: the extra units in the taken cell are what
+    // makes the capture stick when the rival does not answer at all.
+    if (outcome.value > best.value || (outcome.value === best.value && outcome.mode > best.mode))
+      best = outcome;
+  if (best.mode === base.mode) return null;
+  if (best.value - base.value < config.modeMargin) return null;
+  return best;
+}
+
+// Defence-preserving merge (see `DEFAULT_GUARDMERGE`). The planner's own-cell
+// merge band (560-740) outranks every frontier capture, and a merge out of a
+// border cell leaves it with fewer units than the visible rival next door can
+// push in one tick, so the merge gifts the cell back in the tick the army walks
+// away. Returns the score penalty (0 when the rule does not apply).
+function fogGuardMerge(config, ctx) {
+  if (!config?.guardMerge) return 0;
+  if (ctx.turn < config.guardMergeTurn) return 0;
+  if (!ctx.own || ctx.isolated) return 0;
+  if (!(Number(ctx.exposure) > 0)) return 0;
+  if (!(Number(ctx.keep) < ctx.exposure * config.guardMergeFactor)) return 0;
+  // A redeployment into the front is the guard moving, not the guard leaving.
+  if (config.guardMergeFront && ctx.enemyTarget <= ctx.enemySource) return 0;
+  return config.guardMergePenalty + Math.min(config.guardMergePenalty, ctx.exposure * config.guardMergeScale);
+}
+
+// The same gift on a neutral capture, which leaves the source at one unit
+// (`BOT3_MEDIT_FOG_GUARDMERGE_CAPTURE`). Off by default.
+function fogGuardCapture(config, ctx) {
+  if (!config?.guardMergeCapture) return 0;
+  if (ctx.turn < config.guardMergeTurn) return 0;
+  if (ctx.own || ctx.hostile) return 0;
+  if (!(Number(ctx.exposure) > 0)) return 0;
+  if (!(Number(ctx.keep) < ctx.exposure)) return 0;
+  return config.guardMergeCapturePenalty;
+}
+
+// Target-side guard (see `DEFAULT_TARGETGUARD`). `hold` is the army the push
+// leaves in the captured cell (`send - defender`) and `exposure` the largest
+// visible hostile push next to that cell. When the rival can take the cell back
+// on its own next tick, the capture is a push into a meat grinder, so it is
+// demoted. Only captures are priced: a merge into our own rear is not exposed
+// this way.
+function fogTargetGuard(config, ctx) {
+  if (!config?.targetGuard) return 0;
+  if (ctx.turn < config.targetGuardTurn) return 0;
+  if (ctx.own) return 0;
+  if (ctx.strike && !config.targetGuardStrike) return 0;
+  if (!(Number(ctx.hold) > 0)) return 0;
+  if (!(Number(ctx.exposure) > 0)) return 0;
+  if (!(Number(ctx.hold) < Number(ctx.exposure) * config.targetGuardFactor)) return 0;
+  return config.targetGuardPenalty;
+}
+
 module.exports = {
   fogConfig,
   fogBoard,
   fogUpdate,
+  fogCounterUpdate,
+  fogCrownReserve,
+  fogPushMode,
+  fogModeOutcome,
+  fogModePick,
+  fogGuardMerge,
+  fogGuardCapture,
+  fogTargetGuard,
   fogRequired,
   fogPaintCap,
   fogBeliefTargets,
@@ -548,6 +1095,7 @@ module.exports = {
   DEFAULT_ECON_TURN,
   DEFAULT_ECON_CROWNS,
   DEFAULT_ECON_LAND,
+  DEFAULT_INVEST,
   DEFAULT_ECON_PEAK,
   DEFAULT_GUESS,
   DEFAULT_FLOOR,
@@ -579,4 +1127,45 @@ module.exports = {
   DEFAULT_STRIKE_GAIN,
   DEFAULT_STRIKE_LEAD,
   DEFAULT_STRIKE_LEAD_TURN,
+  DEFAULT_COUNTER_TURN,
+  DEFAULT_COUNTER_HEAVY,
+  DEFAULT_COUNTER_DEEP,
+  DEFAULT_COUNTER_MASS,
+  DEFAULT_COUNTER_HOMES,
+  DEFAULT_COUNTER_SCORE,
+  DEFAULT_COUNTER_FEED,
+  DEFAULT_MODE,
+  DEFAULT_MODE_TURN,
+  DEFAULT_AHEADDEF,
+  DEFAULT_AHEADDEF_TURN,
+  DEFAULT_AHEADDEF_RATIO,
+  DEFAULT_AHEADDEF_REAR,
+  DEFAULT_CROWNRESERVE,
+  DEFAULT_CROWNRESERVE_NEAR,
+  DEFAULT_CROWNRESERVE_TURN,
+  DEFAULT_CROWNRESERVE_RATIO,
+  DEFAULT_CROWNRESERVE_HEAVY,
+  DEFAULT_LATECEIL,
+  DEFAULT_LATECEIL_TURN,
+  DEFAULT_LATECEIL_RATIO,
+  DEFAULT_MODE_UNTIL,
+  DEFAULT_MODE_MARGIN,
+  DEFAULT_MODE_LAND,
+  DEFAULT_MODE_REPLY,
+  DEFAULT_MODE_KEEP,
+  DEFAULT_MODE_R,
+  DEFAULT_CLEARCOMBAT,
+  DEFAULT_GUARDMERGE,
+  DEFAULT_GUARDMERGE_PENALTY,
+  DEFAULT_GUARDMERGE_TURN,
+  DEFAULT_GUARDMERGE_SCALE,
+  DEFAULT_GUARDMERGE_FACTOR,
+  DEFAULT_GUARDMERGE_FRONT,
+  DEFAULT_GUARDMERGE_CAPTURE,
+  DEFAULT_GUARDMERGE_CAPTURE_PENALTY,
+  DEFAULT_TARGETGUARD,
+  DEFAULT_TARGETGUARD_PENALTY,
+  DEFAULT_TARGETGUARD_FACTOR,
+  DEFAULT_TARGETGUARD_TURN,
+  DEFAULT_TARGETGUARD_STRIKE,
 };

@@ -2,6 +2,7 @@
 
 const { createBoard, chooseOrders } = require('./planner');
 const { openingBudget } = require('./opening');
+const { islandsOrders, isActive, islandsConfig } = require('./islands');
 const MAX_TEAMS = 16;
 
 function attachStrategy(socket, { room, team = 1, autoReady = true, onGameEnd } = {}) {
@@ -97,7 +98,19 @@ function attachStrategy(socket, { room, team = 1, autoReady = true, onGameEnd } 
       for (const seq of frame.lst_moves ?? []) pending.delete(seq);
       if (frame.turn === lastTurn || pending.size) return;
       lastTurn = frame.turn;
-      for (const op of chooseOrders(board, frame.turn, frame.leaderboard, multiLine)) {
+      const config = islandsConfig();
+      // `own` mode asks the layer first: when it answers, the campaign planner
+      // is not run at all, so it cannot record orders that were never sent and
+      // corrupt its own column/route bookkeeping for the frame it takes over.
+      let orders = null;
+      if (config.enabled && config.mode === 'own' &&
+          isActive(board, frame.turn, frame.leaderboard, multiLine, config))
+        orders = islandsOrders(board, frame.turn, frame.leaderboard, multiLine, null, config);
+      if (!orders || !orders.length) {
+        const planned = chooseOrders(board, frame.turn, frame.leaderboard, multiLine);
+        orders = islandsOrders(board, frame.turn, frame.leaderboard, multiLine, planned, config);
+      }
+      for (const op of orders) {
         const x = Math.floor(op.from / board.cols),
           y = op.from % board.cols;
         pending.add(nextSeq++);

@@ -20,6 +20,7 @@ const {
   mazeDuel,
 } = require('./maze');
 const { closingUpdate, closingConfig } = require('./closing');
+const { finishConfig: mfinishConfig, finishUpdate: mfinishUpdate } = require('./mfinish');
 const { advanceLayer } = require('./advance');
 const {
   fogConfig,
@@ -27,6 +28,8 @@ const {
   fogRequired,
   fogBeliefTargets,
   fogRaidUpdate,
+  fogCounterUpdate,
+  fogCrownReserve,
   fogPaintCap,
   RAID_SCORE,
   columnAdvance,
@@ -34,6 +37,10 @@ const {
   expandScore,
   guardScore,
   strikeScore,
+  fogModePick,
+  fogGuardMerge,
+  fogGuardCapture,
+  fogTargetGuard,
 } = require('./fog');
 const {
   fogMazeConfig,
@@ -53,7 +60,7 @@ const {
   fogOraclePush,
   fogOraclePaint,
 } = require('./fog-oracle');
-const { landConfig, landContext } = require('./land');
+const { landConfig, landContext, swampShare } = require('./land');
 const { planFinish, finishEnabled, finishOptions } = require('./kill');
 const { multiUpdate, applyMulti } = require('./multi');
 const { predict: queuePredict, record: queueRecord } = require('./mqueue');
@@ -68,7 +75,10 @@ const { cutConfig, cutUpdate, cutApply } = require('./cut');
 const { supplyDefense } = require('./supply-defense');
 const { fogMultiConfig, fogMultiUpdate } = require('./fog-multi');
 const { foggrassConfig, foggrassUpdate, applyFoggrass, foggrassOrders } = require('./foggrass');
+const { crown3Config, siteAllowed, outpostAllowed } = require('./mcrown3');
 const { config: serialConfig, applySerial } = require('./serial');
+const { config: serplyConfig, choose: serplyChoose } = require('./serply');
+const { config: serply2Config, choose: serply2Choose } = require('./serply2');
 const {
   predict: shadowPredict,
   contest: shadowContest,
@@ -81,6 +91,7 @@ const {
   archipelagoUpdate,
   archipelagoWaterBlocked,
 } = require('./archipelago');
+const { archOverrides } = require('./islands');
 
 const INF = 1e6;
 const ownerOf = (code) => (code < 200 ? code % 50 : 0);
@@ -397,6 +408,23 @@ function chooseOrders(b, turn, leaderboard, multi) {
   // on top of it (`fogUpdate`) and pauses whenever a home is threatened.
   const fogCfg = fogConfig();
   const fogMaze = isMazeBoard(b);
+  // Structurally swamp-heavy boards are the archipelago rooms (archipelago.js
+  // arms at 0.55; Mediterranean sits at 36-47%, random at 7-11%).
+  const islandBoard = swampShare(b) >= 0.55;
+  // The Mediterranean fog defaults (`econLand` 0, `invest` off, `strikeTurn`
+  // 150) and the new counter/guard-merge layers were measured on open maps.
+  // Keep the corridor room on the v3.19 gate it was tuned on, so the maze
+  // matrices do not move while the island work lands. The guard-merge rule also
+  // loses two archipelago-fog games (its 560-740 merge band was priced on open
+  // ground), so it stands down on swamp-heavy rooms too.
+  if (fogMaze) {
+    fogCfg.econLand = 1.3;
+    fogCfg.invest = true;
+    fogCfg.strikeTurn = 200;
+    fogCfg.counter = false;
+    fogCfg.guardMerge = false;
+  }
+  if (islandBoard) fogCfg.guardMerge = false;
   const fogOpen =
     !clearSerial &&
     !multi &&
@@ -671,7 +699,7 @@ function chooseOrders(b, turn, leaderboard, multi) {
       fog: !clearSerial,
       multi,
     },
-    archipelagoConfig(),
+    archipelagoConfig(archOverrides()),
   );
   // Maze + fog gate. `leadCap` stands the layer down once the leaderboard says
   // the game is already won: on the weak-opponent corridor cells the layer's
@@ -842,11 +870,69 @@ function chooseOrders(b, turn, leaderboard, multi) {
   const fogStrike = fogOpen && fogCfg.strike > 0 && turn >= fogCfg.strikeTurn ? fogCfg : null;
   // One corridor reserve, whichever layer owns the frame: on a maze the
   // reserve is the only thing pricing the steps the fog hides (./fog-maze).
+  // Exact attack-mode selection (see ./fog `DEFAULT_MODE`). Off by default, so
+  // the stock mode-2 push path is byte for byte; the window is the t100-300
+  // exchange the endgame traces identify, not the opening or the mop-up.
+  const fogModeOn =
+    fogOpen && fogCfg.mode > 0 && turn >= fogCfg.modeTurn && turn <= fogCfg.modeUntil;
+  // Clear-combat hybrid (see ./fog `DEFAULT_CLEARCOMBAT`).
+  const fogClearCombatOn = fogOpen && fogCfg.clearCombat;
   const fogGuess = fogMaze ? fogMazeCfg.guess : fogCfg.guess;
   const fogReserve =
     fogColumn && (fogGuess || oracle)
       ? fogRequired(required, goal, fogOracleReserve(fogGuess, oracle, oracleCfg))
       : required;
+  // Fog counter-raid (see ./fog `DEFAULT_COUNTER_TURN`). A visible heavy rival
+  // stack committed into our half makes the crown it is walking at a sunk cost:
+  // the relief layers were measured negative twice because the raider is
+  // already adjacent on the tick before the crown falls. The same traces show
+  // our lead stack is 100-416 while the rival's field army is away, so the
+  // serial tick is spent marching the lead at the rear cell the raider left
+  // behind (its supply line) and feeding it, instead of reinforcing the crown.
+  // `null` keeps the shipped path byte for byte when the flag is off.
+  const fogCounter =
+    fogOpen && fogCfg.counter
+      ? fogCounterUpdate(
+          b,
+          {
+            turn,
+            enemies,
+            units,
+            teams,
+            myTeam,
+            homes,
+            homeDist,
+            fog: b.fog,
+            army: self.army,
+            enemyArmy,
+          },
+          fogCfg,
+        )
+      : null;
+  // Mobile crown reserve (see ./fog `DEFAULT_CROWNRESERVE`). While materially
+  // ahead late and a visible rival stack sits near a crown, the counter column
+  // is either held in place (mode 1) or re-aimed at the nearest crown (mode 2)
+  // instead of running at the raider's rear. `null` is the shipped path.
+  const fogReserveThreat =
+    fogOpen && fogCfg.crownReserve > 0
+      ? fogCrownReserve(
+          { turn, enemies, units, homes, homeDist, fog: b.fog, army: self.army, enemyArmy },
+          fogCfg,
+        )
+      : null;
+  const fogCounterAim = fogCounter
+    ? distances(
+        b,
+        fogCounter.rear >= 0 ? [fogCounter.rear] : fogBeliefTargets(b, homes, fogCfg),
+      )
+    : null;
+  const fogCounterReserve =
+    fogCounterAim && fogGuess
+      ? fogRequired(required, fogCounterAim.dist, fogGuess)
+      : required;
+  const fogCounterFeed = fogCounter
+    ? distances(b, [fogCounter.lead], (j) => !b.isolated[j]).dist
+    : null;
   // Paint-before-advance on the open fog room (see ./fog `fogPaintCap`): the
   // column advance may only merge between our own cells while the border has
   // nothing left to paint. `Infinity` unless the knob is on, so the shipped path
@@ -869,6 +955,33 @@ function chooseOrders(b, turn, leaderboard, multi) {
   // swamp instead of converting it, so the layer is asked for its verdict but
   // stays out of the frame (the state stays readable for diagnostics).
   const advance = advanceLayer(maze);
+  // Late mop-up gate (see ./mfinish): the mirror's 1000-tick timeouts are a
+  // symmetric attrition (army ratio ~1.0, 24-25 crowns each, nearest rival
+  // crown 19-22 steps away), so the conversion rule in ./closing is the right
+  // shape but its 1.35x army gate never opens there. While this layer is
+  // active it hands ./closing a gate that only asks "parity or better", which
+  // lets the funnel (single rolling column, no new crowns, feed the lead)
+  // price the tick. Runtime state lives on the board for diagnostics.
+  const mfinish = single
+    ? mfinishUpdate(
+        b,
+        {
+          turn,
+          single,
+          multi,
+          fog: fogOpen,
+          maze,
+          mirror: b.shadow?.armed === true,
+          closeSkip: Boolean(land?.closeSkip),
+          army: self.army,
+          enemyArmy: rival ? rival.player.army : 0,
+          enemyCrowns: rival ? rival.crowns.length : 0,
+          danger: danger.length,
+        },
+        mfinishConfig(),
+      )
+    : { active: false };
+  const mfinishIn = mfinish.active === true;
   const closing = single
     ? closingUpdate(
         b,
@@ -882,7 +995,19 @@ function chooseOrders(b, turn, leaderboard, multi) {
           ourCrowns: homes.length,
           danger: danger.length,
         },
-        land?.closeSkip ? closingConfig({ enabled: false }) : undefined,
+        mfinishIn
+          ? closingConfig({
+              enabled: true,
+              startTurn: 0,
+              minCrowns: 1,
+              armyFloor: 0,
+              crownLead: 0,
+              pushTurn: mfinish.pushTurn,
+              pushScale: mfinish.pushScale,
+            })
+          : land?.closeSkip
+            ? closingConfig({ enabled: false })
+            : undefined,
       )
     : { active: false };
   const closeIn = closing.active === true;
@@ -1041,6 +1166,24 @@ function chooseOrders(b, turn, leaderboard, multi) {
     !closeIn &&
     (homes.length < productiveTarget || mobileArmy > homes.length * 240) &&
     (!danger.length || homes.length > 2);
+  // Crown-founding horizon (see ./mcrown3): a crowned rival that already holds a
+  // doom stack is an army race, so the 100 army a new crown costs is army the
+  // deciding fight does not have. Clear single-line rooms only; `null` keeps
+  // every other room on the inherited planner. The measured horizon opens
+  // earlier on the open map families (Mediterranean apex +6 wins at 70 vs
+  // 100; random is +2) but the swamp-heavy island rooms keep 100 (-3 at 60).
+  const crown3TurnEnv = process.env.BOT3_MEDIT_CROWN3_TURN;
+  const crown3 = single && !maze
+    ? crown3Config(
+        crown3TurnEnv === undefined || crown3TurnEnv === ''
+          ? { turn: islandBoard ? 100 : 70 }
+          : undefined,
+      )
+    : null;
+  let rivalStack = 0;
+  for (let i = 0; i < size; i++)
+    if (teams[i] && teams[i] !== myTeam && !b.fog[i]) rivalStack = Math.max(rivalStack, units[i]);
+  const crown3Ctx = { turn, rivalStack, mirror: b.shadow?.armed === true };
   let limit = single
     ? invest
       ? Math.max(productiveTarget, homes.length + 1)
@@ -1051,21 +1194,20 @@ function chooseOrders(b, turn, leaderboard, multi) {
   // income that compounds. Multi-line corridor rooms keep their own economy
   // (`./multi`, `./mazerush`) and are left untouched.
   if (maze && !multi) limit = Math.max(limit, mazeCrown(!clearSerial));
-  // Fog crown economy (see ./fog `homes`/`invest` and ENDGAME.md). A fogged
+  // Fog crown economy (see ./fog `homes`/`econLand` and ENDGAME.md). A fogged
   // serial room has no `single` front planner, so the stock ceiling falls back
   // to one crown per ~185 mobile army and the rival's crown sprawl out-earns us
-  // by an order of magnitude. The raised ceiling and the 100-army rear crown
-  // are worth +20 wins on `anti/fog`. A mirror room is the exception: both
-  // sides spend the same 100 army on tempo and the cell loses seven wins, so
-  // the duel is decided before a crown pays back. The room tells us which one it
-  // is: `econCrowns` requires that many remembered rival crowns, which a tempo
-  // bot never builds and a sprawler always does. `econTurn` delays it further.
+  // by an order of magnitude. A rival that sprawls (anti) shows a crown count in
+  // the high single digits, while a tempo bot (the relay mirror) keeps two or
+  // three for the whole duel.
   //
-  // Round 2 (ENDGAME.md): the per-tick land ratio closes again exactly when the
-  // economy is most needed -- a sprawler trades its land for crowns and its land
-  // count recovers (traced `anti/fog/seed 4/seat 0`: our lead 70:36 at tick 200,
-  // 61:65 at tick 700), so the gate shut the crown economy off for the whole
-  // second half. `econPeak` turns the gate into a room classification instead.
+  // The measured shape of the gate changed once `fogBuild` (the 100-army rear
+  // crown) was turned off: the ceiling itself is the win, and gating it costs
+  // more than it protects (ENDGAME.md round 4). So `econLand <= 0` keeps the
+  // raised ceiling on for every fog single-line room, while the economy can only
+  // spend army through the ordinary `develop` path. `econTurn` and `econCrowns`
+  // are still read, and a positive `econLand` restores the round-2 land gate for
+  // A/B runs.
   let fogLandLead = 0;
   if (fogOpen && enemyLand > 0) {
     const ratio = self.land / enemyLand;
@@ -1107,6 +1249,24 @@ function chooseOrders(b, turn, leaderboard, multi) {
       mazeFogRoom && !clearSerial && !multi ? fogMazeCfg.fogHomes || fogCfg.homes : fogCfg.homes,
     );
   if (mazeEcon && fogMazeCfg.crownHomes) limit = Math.max(limit, fogMazeCfg.crownHomes);
+  // Late crown ceiling (see ./fog `DEFAULT_LATECEIL`). While we are materially
+  // ahead late, a new crown is 100 army the deciding fight does not have and
+  // one more cell in the cascade, so the ceiling freezes at what we already
+  // hold and the army stays on the field. Exact reads only (leaderboard army
+  // and our own crown count).
+  if (
+    fogOpen &&
+    fogCfg.lateCeil &&
+    turn >= fogCfg.lateCeilTurn &&
+    (enemyArmy <= 0 || self.army >= enemyArmy * fogCfg.lateCeilRatio)
+  ) {
+    const frozen = Math.max(1, homes.length);
+    if (process.env.BOT3_MEDIT_FOG_LATECEIL_TRACE && frozen < limit)
+      console.error(
+        `[lateceil] t${turn} army=${self.army} enemy=${enemyArmy} homes=${homes.length} limit=${limit}->${frozen}`,
+      );
+    limit = Math.min(limit, frozen);
+  }
   // Island crowns (see ./land): a crown on a rear island is safe income on a
   // swamp-heavy archipelago room, and the stock ceiling is priced by mobile
   // army, not by what the map can support. Inert at 0.
@@ -1123,7 +1283,10 @@ function chooseOrders(b, turn, leaderboard, multi) {
   const fogSite = multi && !clearSerial ? fogMultiConfig().site : 0;
   const siteSpread = fogOpen ? fogCfg.spread : (land?.spread ?? 0);
   const site =
-    develop && turn >= buildingStart && homes.length < limit
+    develop &&
+    turn >= buildingStart &&
+    homes.length < limit &&
+    siteAllowed(crown3, crown3Ctx)
       ? selectBuildSite(
           b,
           units,
@@ -1205,11 +1368,18 @@ function chooseOrders(b, turn, leaderboard, multi) {
       // A safe upgrade gives a second crown immediately, even if the old
       // crown is under pressure. Otherwise a forced defence takes this tick.
       const safe = (city || !danger.length) && pressure(i) <= units[i] - 50;
-      const outpost = single && !closeIn && anchorDist[i] >= 5 && (cut[i] > 25 || units[i] >= 85);
+      const outpost =
+        single &&
+        !closeIn &&
+        anchorDist[i] >= 5 &&
+        (cut[i] > 25 || units[i] >= 85) &&
+        outpostAllowed(crown3, { ...crown3Ctx, enemyDist: enemyDist[i] });
       // `pressure` projects a seven-step hostile mass and is far too pessimistic
       // on a fogged small map (it reads 3000+ everywhere), so it would suppress
       // every build and leave the empire on two crowns for 1000 ticks. A fog
-      // crown only needs to be out of the current line of contact.
+      // crown only needs to be out of the current line of contact. Off by
+      // default (`DEFAULT_INVEST`): the 100-army rear crown competes with the
+      // column for the serial tick and never pays back in the relay mirror.
       const fogBuild =
         (fogEconomy || mazeEcon) &&
         fogCfg.invest &&
@@ -1266,6 +1436,15 @@ function chooseOrders(b, turn, leaderboard, multi) {
           .filter((k) => k !== j && teams[k] && teams[k] !== myTeam && !b.isolated[k])
           .map((k) => units[k] - 1),
       );
+      // What the rival can push back into `j` once we take it. Only cells the
+      // fog actually shows are read, so this is a lower bound on the real
+      // danger (see ./fog `DEFAULT_TARGETGUARD`).
+      const targetExposure = Math.max(
+        0,
+        ...neighbors[j]
+          .filter((k) => k !== i && !b.fog[k] && teams[k] && teams[k] !== myTeam && !b.isolated[k])
+          .map((k) => units[k] - 1),
+      );
       let mode = 2,
         send = units[i] - 1;
       // Capturing the threatening stack itself removes that approach.
@@ -1294,6 +1473,45 @@ function chooseOrders(b, turn, leaderboard, multi) {
         } else continue;
       }
       if (send <= 0) continue;
+      // Exact attack-mode selection (see ./fog `DEFAULT_MODE`). The stock push
+      // is mode 2 (`units - 1`), so the source keeps one unit while
+      // `computePush` mode 0 would keep `defense + 1`. The layer replays the
+      // engine for all three modes against the rival's best visible reply and
+      // keeps the one that maximises our post-tick army + land; the emitted
+      // `send` is the exact push of the chosen mode so every score below
+      // (strike margin, march, requirement) stays honest. Every non-own attack
+      // is priced: a neutral capture vacates the source exactly the same way.
+      let fogModeDown = false;
+      if (fogModeOn && !own) {
+        const picked = fogModePick({
+          config: fogCfg,
+          turn,
+          from: i,
+          to: j,
+          current: mode,
+          exposure,
+          size,
+          tile,
+          units,
+          teams,
+          isolated: b.isolated,
+          neighbors,
+          enemies,
+          myTeam,
+          land: fogCfg.modeLand,
+          reply: fogCfg.modeReply,
+        });
+        if (picked) {
+          mode = picked.mode;
+          send = picked.push;
+          fogModeDown = true;
+          if (process.env.BOT3_MEDIT_FOG_MODE_TRACE)
+            console.error(
+              `[mode] t${turn} ${i}->${j} push=${picked.push} loss=${picked.loss} ` +
+                `v=${picked.value} enemy=${units[j]} army=${units[i]} exposure=${exposure}`,
+            );
+        }
+      }
       // Moving a guard off a choke to fund a rear site opens the same lane
       // as spending the guard on a castle. Moving toward the column can
       // still intercept it, or reinforce a threatened crown behind us.
@@ -1438,6 +1656,27 @@ function chooseOrders(b, turn, leaderboard, multi) {
         );
       if (hostile && danger.length && homeDist[j] <= 4 && units[j] >= 8 && intercept)
         score = Math.max(score, 680 + Math.min(100, units[j]));
+      // Clear-combat hybrid (see ./fog `DEFAULT_CLEARCOMBAT`). `./advance` is
+      // only read by the clear front planner, so a fogged single-line room never
+      // prices a capture at the merge band that rule was measured at. When a
+      // visible hostile cell sits next to the source the tick is a real contact,
+      // and the capture that walks the objective field down is priced with the
+      // exact clear band. Nothing hidden is read: the source and its neighbours
+      // are visible, and `goal` is the fog layer's own objective field.
+      if (
+        fogClearCombatOn &&
+        !own &&
+        !strike &&
+        send > units[j] &&
+        send >= advance.minSend &&
+        immediate[j] < send &&
+        goal[j] < goal[i] &&
+        neighbors[i].some((k) => k !== j && teams[k] && teams[k] !== myTeam)
+      )
+        score = Math.max(
+          score,
+          advance.score - goal[j] * advance.slope + advance.delta + (goal[i] - goal[j]),
+        );
       // Fog strike (see ./fog `DEFAULT_STRIKE`). A fogged serial room has no
       // front planner (`single` is clear-serial only), so a visible rival cell is
       // priced by the inherited generic rule (~60-150) while an internal merge is
@@ -1452,7 +1691,7 @@ function chooseOrders(b, turn, leaderboard, multi) {
         hostile &&
         !own &&
         !strike &&
-        mode === 2 &&
+        (mode === 2 || fogModeDown) &&
         !b.isolated[i] &&
         send > units[j]
       ) {
@@ -1545,9 +1784,71 @@ function chooseOrders(b, turn, leaderboard, multi) {
           score = Math.max(score, RAID_SCORE + Math.min(60, send * 2));
         }
       }
+      // Counter-raid (see ./fog `DEFAULT_COUNTER_TURN`). The lead runs at the
+      // rear cell while the empire feeds it, and the threatened crown is not
+      // reinforced: the feed outranks the stock defence merge (560-740).
+      // Mobile crown reserve (see ./fog `DEFAULT_CROWNRESERVE`): mode 1 holds
+      // the column where it is while a visible stack sits near a crown (the
+      // stock strike and defence rules still price the tick), mode 2 re-aims
+      // it at the nearest crown instead of at the raider's rear.
+      if (fogCounter) {
+        const reserveHold = fogReserveThreat?.mode === 1;
+        const counterAim = fogReserveThreat?.mode === 2 ? homeDist : fogCounterAim.dist;
+        if (i === fogCounter.lead) {
+          if (!reserveHold && counterAim[j] < counterAim[i] && send > 1 && remaining >= fogCounterReserve[i])
+            score = Math.max(
+              score,
+              fogCfg.counterScore + Math.min(200, Math.sqrt(Math.max(0, remaining)) * 8),
+            );
+        } else if (own && send >= 2 && fogCounterFeed[j] < fogCounterFeed[i]) {
+          score = Math.max(score, fogCfg.counterFeed + Math.min(60, send * 2));
+        }
+      }
       // A narrow advance is fragile when an adjacent enemy can take the
       // vacated connection. Independent routes and anchors avoid that risk.
       if (!own && support === 1 && !anchor(tile[i]) && exposure >= units[i] - send && !strike) score -= 180;
+      // Defence-preserving merge (see ./fog `DEFAULT_GUARDMERGE`): the own-cell
+      // merge band (560-740) outranks every frontier capture, and a merge out of
+      // a border cell leaves it with fewer units than the visible rival next
+      // door can push in one tick, i.e. it gifts the cell back in the same tick
+      // the army walks away. `exposure` is exactly that rival push.
+      const guardCtx = {
+        turn,
+        own,
+        hostile,
+        isolated: Boolean(b.isolated[j]),
+        exposure,
+        keep: units[i] - send,
+        enemySource: enemyDist[i],
+        enemyTarget: enemyDist[j],
+      };
+      const guardPenalty = fogGuardMerge(fogCfg, guardCtx) + fogGuardCapture(fogCfg, guardCtx);
+      if (guardPenalty > 0) {
+        score -= guardPenalty;
+        if (process.env.BOT3_MEDIT_FOG_GUARDMERGE_TRACE)
+          console.error(
+            `[guardmerge] t${turn} ${i}->${j} keep=${guardCtx.keep} exposure=${exposure} ` +
+              `push=${send} target=${units[j]} penalty=${guardPenalty}`,
+          );
+      }
+      // Target-side guard (see ./fog `DEFAULT_TARGETGUARD`): the push moves into
+      // the captured cell with `remaining` units, and a visible rival stack next
+      // to that cell can retake it on its own next tick.
+      const targetGuard = fogTargetGuard(fogCfg, {
+        turn,
+        own,
+        strike,
+        hold: remaining,
+        exposure: targetExposure,
+      });
+      if (targetGuard > 0) {
+        score -= targetGuard;
+        if (process.env.BOT3_MEDIT_FOG_TARGETGUARD_TRACE)
+          console.error(
+            `[targetguard] t${turn} ${i}->${j} hold=${remaining} exposure=${targetExposure} ` +
+              `strike=${strike} score=${score}`,
+          );
+      }
       // Paint before merging (see ./fog-oracle): while the leaderboard says the
       // board still has open neutral land, a plain move onto our own cell buys
       // no land, no income and no vision, so it may not outrank the capture next
@@ -1794,6 +2095,26 @@ function chooseOrders(b, turn, leaderboard, multi) {
           console.error(`[best:${kind}] ${op.score.toFixed(1)} ${op.from}->${op.to} ${label(op)}`);
       }
     }
+  }
+  // Serial two-ply search (see ./serply). A clear single-line room resolves one
+  // order per player per tick, so the rival's predicted order (`./shadow`, armed)
+  // and ours interact *within* the tick. The layer simulates that tick exactly
+  // and promotes a different candidate only past a measured margin; it reorders
+  // the list, so the planner's own `take()` loop still emits the order and every
+  // side effect stays as it was. Off by default.
+  const serplyCfg = serplyConfig();
+  if (serplyCfg.enabled && !multi && clearSerial && !maze && shadow?.armed === true) {
+    const pick = serplyChoose({ b, turn, candidates, pred: shadow, config: serplyCfg });
+    if (pick > 0) candidates.unshift(candidates.splice(pick, 1)[0]);
+  }
+  // Deep serial search against the rival's *real* next planner move (see
+  // ./serply2). Same gate as ./serply, but every tick after the first is priced
+  // with a replay of relay's own planner on the simulated board instead of a
+  // symmetric rollout. Off by default.
+  const serply2Cfg = serply2Config();
+  if (serply2Cfg.enabled && !multi && clearSerial && !maze && shadow?.armed === true) {
+    const pick = serply2Choose({ b, turn, candidates, pred: shadow, leaderboard, config: serply2Cfg });
+    if (pick > 0) candidates.unshift(candidates.splice(pick, 1)[0]);
   }
   // Two-tick exact search (see ./m2ply). `msim` replays tick + 1 for a bounded
   // set of order shapes the planner cannot supply itself (lateral frontier
