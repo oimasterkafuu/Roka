@@ -18,6 +18,7 @@
     "eval:relay": "node bot-template/relay-bot/training/evaluate-matrix.cjs",
     "eval:relay:merge": "node bot-template/relay-bot/training/summarize.cjs",
     "eval:relay:maze": "node bot-template/relay-bot/training/evaluate-maze.cjs",
+    "eval:relay:medit-islands": "node bot-template/relay-bot/training/evaluate-medit-islands.cjs",
     "eval:relay:regress": "node bot-template/relay-bot/training/evaluate-regression.cjs",
     "eval:relay:compare": "node bot-template/relay-bot/training/compare.cjs",
     "test:relay": "node --test bot-template/relay-bot/*.test.cjs",

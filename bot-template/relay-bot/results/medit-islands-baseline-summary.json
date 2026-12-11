@@ -1,0 +1,302 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-11T11:03:15.503Z",
+  "evaluatedCommit": "2bee7327dca50258596de4e12a0d47bacdeeb1a3",
+  "sourceSha256": "2e9510b349a2333fce69c0011e5274b95ae1253af961493be75060a594aa3ea9",
+  "settings": {
+    "bot": "bot-template/relay-bot",
+    "v2ControlsCommit": "33fdac943675ee840dc1d5860e7d73dadae5507c",
+    "relayOpponent": {
+      "entry": "bot-template/relay-bot/frozen/strategy.js",
+      "commit": "2bee7327dca50258596de4e12a0d47bacdeeb1a3",
+      "sourceSha256": "2e9510b349a2333fce69c0011e5274b95ae1253af961493be75060a594aa3ea9"
+    },
+    "liveOpponents": {
+      "anti": "bot-template/anti-human-bot/server-bot.js",
+      "apex": "bot-template/apex-bot/strategy.js"
+    },
+    "mapSize": "standard 1v1 (normal, ratio 0.34)",
+    "large": false,
+    "ticks": 1000,
+    "seeds": "medit-baseline-1..64",
+    "seatSwaps": 2,
+    "gamesPerCell": 128,
+    "opponents": [
+      "relay",
+      "anti",
+      "apex"
+    ],
+    "maps": [
+      "mediterranean",
+      "archipelago"
+    ],
+    "modes": [
+      "000",
+      "010"
+    ]
+  },
+  "total": {
+    "games": 1536,
+    "win": 1059,
+    "loss": 348,
+    "timeout": 129,
+    "winRate": 0.689453125
+  },
+  "byOpponent": {
+    "anti": {
+      "games": 512,
+      "win": 390,
+      "loss": 52,
+      "timeout": 70,
+      "winRate": 0.76171875
+    },
+    "apex": {
+      "games": 512,
+      "win": 424,
+      "loss": 51,
+      "timeout": 37,
+      "winRate": 0.828125
+    },
+    "relay": {
+      "games": 512,
+      "win": 245,
+      "loss": 245,
+      "timeout": 22,
+      "winRate": 0.478515625
+    }
+  },
+  "byMap": {
+    "archipelago": {
+      "games": 768,
+      "win": 536,
+      "loss": 193,
+      "timeout": 39,
+      "winRate": 0.6979166666666666
+    },
+    "mediterranean": {
+      "games": 768,
+      "win": 523,
+      "loss": 155,
+      "timeout": 90,
+      "winRate": 0.6809895833333334
+    }
+  },
+  "byMode": {
+    "fog=false,multi=false": {
+      "games": 768,
+      "win": 558,
+      "loss": 177,
+      "timeout": 33,
+      "winRate": 0.7265625
+    },
+    "fog=true,multi=false": {
+      "games": 768,
+      "win": 501,
+      "loss": 171,
+      "timeout": 96,
+      "winRate": 0.65234375
+    }
+  },
+  "byOpponentMap": {
+    "anti/archipelago": {
+      "games": 256,
+      "win": 186,
+      "loss": 50,
+      "timeout": 20,
+      "winRate": 0.7265625
+    },
+    "apex/archipelago": {
+      "games": 256,
+      "win": 226,
+      "loss": 19,
+      "timeout": 11,
+      "winRate": 0.8828125
+    },
+    "relay/archipelago": {
+      "games": 256,
+      "win": 124,
+      "loss": 124,
+      "timeout": 8,
+      "winRate": 0.484375
+    },
+    "anti/mediterranean": {
+      "games": 256,
+      "win": 204,
+      "loss": 2,
+      "timeout": 50,
+      "winRate": 0.796875
+    },
+    "apex/mediterranean": {
+      "games": 256,
+      "win": 198,
+      "loss": 32,
+      "timeout": 26,
+      "winRate": 0.7734375
+    },
+    "relay/mediterranean": {
+      "games": 256,
+      "win": 121,
+      "loss": 121,
+      "timeout": 14,
+      "winRate": 0.47265625
+    }
+  },
+  "cells": [
+    {
+      "opponent": "relay",
+      "map": "mediterranean",
+      "fog": false,
+      "multi": false,
+      "games": 128,
+      "win": 59,
+      "loss": 59,
+      "timeout": 10,
+      "winRate": 0.4609375,
+      "meanWinTick": 496.2,
+      "meanTick": 496.2
+    },
+    {
+      "opponent": "relay",
+      "map": "mediterranean",
+      "fog": true,
+      "multi": false,
+      "games": 128,
+      "win": 62,
+      "loss": 62,
+      "timeout": 4,
+      "winRate": 0.484375,
+      "meanWinTick": 469.9,
+      "meanTick": 469.9
+    },
+    {
+      "opponent": "relay",
+      "map": "archipelago",
+      "fog": false,
+      "multi": false,
+      "games": 128,
+      "win": 62,
+      "loss": 62,
+      "timeout": 4,
+      "winRate": 0.484375,
+      "meanWinTick": 312.1,
+      "meanTick": 312.1
+    },
+    {
+      "opponent": "relay",
+      "map": "archipelago",
+      "fog": true,
+      "multi": false,
+      "games": 128,
+      "win": 62,
+      "loss": 62,
+      "timeout": 4,
+      "winRate": 0.484375,
+      "meanWinTick": 149.6,
+      "meanTick": 149.6
+    },
+    {
+      "opponent": "anti",
+      "map": "mediterranean",
+      "fog": false,
+      "multi": false,
+      "games": 128,
+      "win": 119,
+      "loss": 0,
+      "timeout": 9,
+      "winRate": 0.9296875,
+      "meanWinTick": 415.3,
+      "meanTick": 415.3
+    },
+    {
+      "opponent": "anti",
+      "map": "mediterranean",
+      "fog": true,
+      "multi": false,
+      "games": 128,
+      "win": 85,
+      "loss": 2,
+      "timeout": 41,
+      "winRate": 0.6640625,
+      "meanWinTick": 454.7,
+      "meanTick": 466
+    },
+    {
+      "opponent": "anti",
+      "map": "archipelago",
+      "fog": false,
+      "multi": false,
+      "games": 128,
+      "win": 104,
+      "loss": 14,
+      "timeout": 10,
+      "winRate": 0.8125,
+      "meanWinTick": 425.4,
+      "meanTick": 407
+    },
+    {
+      "opponent": "anti",
+      "map": "archipelago",
+      "fog": true,
+      "multi": false,
+      "games": 128,
+      "win": 82,
+      "loss": 36,
+      "timeout": 10,
+      "winRate": 0.640625,
+      "meanWinTick": 258.6,
+      "meanTick": 393.1
+    },
+    {
+      "opponent": "apex",
+      "map": "mediterranean",
+      "fog": false,
+      "multi": false,
+      "games": 128,
+      "win": 99,
+      "loss": 29,
+      "timeout": 0,
+      "winRate": 0.7734375,
+      "meanWinTick": 251.4,
+      "meanTick": 258.9
+    },
+    {
+      "opponent": "apex",
+      "map": "mediterranean",
+      "fog": true,
+      "multi": false,
+      "games": 128,
+      "win": 99,
+      "loss": 3,
+      "timeout": 26,
+      "winRate": 0.7734375,
+      "meanWinTick": 388.4,
+      "meanTick": 403.4
+    },
+    {
+      "opponent": "apex",
+      "map": "archipelago",
+      "fog": false,
+      "multi": false,
+      "games": 128,
+      "win": 115,
+      "loss": 13,
+      "timeout": 0,
+      "winRate": 0.8984375,
+      "meanWinTick": 197.8,
+      "meanTick": 193.4
+    },
+    {
+      "opponent": "apex",
+      "map": "archipelago",
+      "fog": true,
+      "multi": false,
+      "games": 128,
+      "win": 111,
+      "loss": 6,
+      "timeout": 11,
+      "winRate": 0.8671875,
+      "meanWinTick": 213.6,
+      "meanTick": 227.1
+    }
+  ]
+}

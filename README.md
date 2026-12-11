@@ -204,7 +204,7 @@ pnpm run test:mega-random
 管理员可在「策略 Bot」选择 `apex-bot` 或 `relay-bot`，按房间需要允许迷雾和多线。升级后，旧的托管配置会自动恢复到对应的现行模板，已保存的房间和权限保持不变；此前若有记录指向已移除的 `relay-improved` 模板，该条会记一条警告并跳过，需要重新选择模板托管。
 
 - [Apex](bot-template/apex-bot/README.md)：基于原 Bot 2.0 的战役策略，结合战术斩杀、经济竞赛和大图突击，保留 Apex 的多线队列支持。运行 `BOT_ROOM=房间号 BOT_TOKEN=令牌 pnpm run bot:apex`；回归 `pnpm run test:apex`；真实引擎评测 `pnpm run eval:apex --help`。
-- [Relay](bot-template/relay-bot/README.md)：基于原 Bot 3.0 的小图策略，加入迷宫走廊、迷雾侦察和多线搜索，保留裁剪棋盘的开局搜索与增援定价；1v1 单线另有专门验收矩阵（`serial.js` 单线仲裁、`advance.js` 明牌推进、迷雾出手与主城经济、收尾漏斗门控），成绩与机制见 [EVALUATION.md](bot-template/relay-bot/EVALUATION.md)。运行 `BOT_ROOM=房间号 BOT_TOKEN=令牌 pnpm run bot:relay`；回归 `pnpm run test:relay`；构建后 `pnpm run eval:relay` 跑 384 局验收矩阵，`pnpm run eval:relay:maze` 跑迷宫回归，`pnpm run eval:relay:compare <候选.jsonl>` 与基线配对比较。`BOT_ONCE=1` 让 Relay 等整局结算后退出，即使中途被淘汰也会等到结算。
+- [Relay](bot-template/relay-bot/README.md)：基于原 Bot 3.0 的小图策略，加入迷宫走廊、迷雾侦察和多线搜索，保留裁剪棋盘的开局搜索与增援定价；1v1 单线另有专门验收矩阵（`serial.js` 单线仲裁、`advance.js` 明牌推进、迷雾出手与主城经济、收尾漏斗门控），成绩与机制见 [EVALUATION.md](bot-template/relay-bot/EVALUATION.md)。运行 `BOT_ROOM=房间号 BOT_TOKEN=令牌 pnpm run bot:relay`；回归 `pnpm run test:relay`；构建后 `pnpm run eval:relay` 跑 384 局验收矩阵，`pnpm run eval:relay:maze` 跑迷宫回归，`pnpm run eval:relay:medit-islands` 跑 1536 局地中海/群岛要塞基线，`pnpm run eval:relay:compare <候选.jsonl>` 与基线配对比较。`BOT_ONCE=1` 让 Relay 等整局结算后退出，即使中途被淘汰也会等到结算。
 
 两者均默认连接 `http://127.0.0.1:23333`，可用 `BOT_SERVER` 覆盖。Relay 的[原始 2048 局数据和复现条件](bot-template/relay-bot/BASELINE.md)是历史基线，并非整合后重新测得的成绩。
 

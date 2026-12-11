@@ -1,11 +1,12 @@
 # Relay 1v1 单线验收矩阵
 
-本模板的 1v1 单线实力用两组固定矩阵验收，都是 **标准地图大小 + 单线 + 迷雾关/开 + 32 种子换边 + 3 个对手 = 384 局**，每局上限 1000 Tick：
+本模板的 1v1 单线实力用三张固定矩阵验收，全部是 **标准地图大小 + 单线 + 迷雾关/开 + 每个种子换边 + 3 个对手**，每局上限 1000 Tick：
 
-- `random` 地图（主验收矩阵，`pnpm run eval:relay`）；
-- `maze` 迷宫地图（迷宫基线矩阵，`pnpm run eval:relay:maze`）。
+- `random` 地图（主验收矩阵，32 种子 = 384 局，`pnpm run eval:relay`）；
+- `maze` 迷宫地图（迷宫基线矩阵，32 种子 = 384 局，`pnpm run eval:relay:maze`）；
+- `mediterranean,archipelago` 岛岸地图（地中海/群岛要塞专项，64 种子 = 1536 局，`pnpm run eval:relay:medit-islands`）。
 
-对手里的 `relay` 是冻结在 `main` 最后一个版本的自己（[frozen/](frozen/README.md)，`feat/relay-maze` 起点已重新冻结到 `71608f9`，v3.18.0），`anti` 是 Anti-Human，`apex` 是固定提交 `33fdac9` 的 Apex。
+对手里的 `relay` 是冻结在 `main` 最后一个版本的自己（[frozen/](frozen/README.md)，`feat/relay-medit-islands` 起点已重新冻结到 `2bee732`，v3.19.0）；`anti`（Anti-Human）与 `apex` 从工作树动态加载，与 `relay` 对照同为 v3.19.0。`v2` 仍是固定提交 `33fdac9` 的历史快照，只用于旧矩阵。
 
 固定条件：
 
@@ -78,8 +79,11 @@
 | `maze-clear256-baseline-*` | 同 512 局的分支起点对照（`17970bd`） |
 | `regression-baseline-*` | 防退化屏幕（`feat/relay-maze` 起点，64 局） |
 | `post-merge-*` / `post-merge-holdout-*` | 全量并入 `relay-bot` 之后用冻结对照重跑的同一矩阵：**384/384 与 384/384 逐局一致**（结果与结束 Tick 全同），迷宫 32/32 一致 |
+| `medit-islands-baseline-*` | 地中海/群岛要塞专项基线（64 种子，1536 局，对照重冻到 v3.19.0、`anti`/`apex` 动态） |
 
 （这些 JSON 是当时的运行记录，`settings.bot` 字段里保留着历史上的模板路径；注意与仓库根目录 `relay-bot/baseline-results.jsonl` 区分——后者是本模板更早一支 2048 局历史基线，见 [BASELINE.md](BASELINE.md)。）
+
+口径提醒：`feat/relay-medit-islands` 把 `relay` 对照从 v3.18.0 重冻到 `2bee732`（v3.19.0），并把 `apex` 从固定历史提交改为动态加载。上表在 `medit-islands-baseline-*` 之前的结果都是旧对照/旧 `apex` 下跑出的，不能与重冻后的新跑数据按格直接配对；只有 `medit-islands-baseline-*` 是新口径的起点。
 
 ## 迷宫基线矩阵
 
@@ -213,6 +217,50 @@ WORKERS=12 pnpm run eval:relay:maze     # 默认即 384 局；SEED_TO / WORKERS 
 结论：**机制没有过拟合，验收口径偏乐观**。后续验收建议：正式结论用 ≥128 种子（≥256 局）报比例与区间，32 种子只做快速筛选；并且优先补 97-128 那类长走廊地图上的鲁棒性（价格按走廊宽度自适应，而不是固定 4 格 / 600 分）。
 
 
+## 地中海 / 群岛要塞基线矩阵（`feat/relay-medit-islands`）
+
+`random` 与 `maze` 两个 384 局矩阵不覆盖岛岸地形族，所以本轮把地中海与群岛要塞单独跑成一张更大的基线：**3 个对手 × 2 张地图 × 标准大小 × 单线 × 迷雾关/开 × 64 种子换边 = 1536 局**，每局上限 1000 Tick。
+
+- 地图：`MAPS=mediterranean,archipelago`，标准大小（`large=false`，1v1 比例 0.34，`map_size=normal`）。
+- 队列与视野：单线（`multi=false`）；迷雾关是 `visible`（明牌），迷雾开是 `normal`（隐藏迷雾中的地形）。`explored`（保留已探索地形）不在范围内。
+- 种子：`medit-baseline-1..64`，每个种子交换出生位打两局。前缀是棋盘标识（`map_token`），与地中海早期矩阵共用；换前缀就是换棋盘，历史逐局对照会失效。
+- 对手：`relay` 为 `main` `2bee732`（v3.19.0）的逐字节冻结对照；`anti` 与 `apex` 从工作树动态接入，因此同为 v3.19.0。
+- 规模：64 × 2 × 3 × 2 = **1536 局**，每格（对手 × 地图 × 视野）128 局；超时计入胜率分母。
+
+```sh
+WORKERS=12 pnpm run eval:relay:medit-islands   # 默认即 1536 局
+# 把一次基线写进仓库：
+WORKERS=12 OUT=bot-template/relay-bot/results/medit-islands-baseline-results.jsonl \
+  SUMMARY=bot-template/relay-bot/results/medit-islands-baseline-summary.json \
+  pnpm run eval:relay:medit-islands
+```
+
+基线数据 `results/medit-islands-baseline-*`。`relay` 四格是镜像标定：候选与对照逐字节相同（`sourceSha256` 两边同为 `2e9510b3…`），所以决胜局应当对称；种子 1 用 `WORKERS=1` 复跑 24 局与正式运行逐局相同。
+
+| 对手 | 地图 | 视野 | 胜 | 负 | 超时 | 局数 | 胜率 |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| relay | mediterranean | 关 | 59 | 59 | 10 | 128 | 46.1% |
+| relay | mediterranean | 开 | 62 | 62 | 4 | 128 | 48.4% |
+| relay | archipelago | 关 | 62 | 62 | 4 | 128 | 48.4% |
+| relay | archipelago | 开 | 62 | 62 | 4 | 128 | 48.4% |
+| anti | mediterranean | 关 | 119 | 0 | 9 | 128 | 93.0% |
+| anti | mediterranean | 开 | 85 | 2 | 41 | 128 | 66.4% |
+| anti | archipelago | 关 | 104 | 14 | 10 | 128 | 81.3% |
+| anti | archipelago | 开 | 82 | 36 | 10 | 128 | 64.1% |
+| apex | mediterranean | 关 | 99 | 29 | 0 | 128 | 77.3% |
+| apex | mediterranean | 开 | 99 | 3 | 26 | 128 | 77.3% |
+| apex | archipelago | 关 | 115 | 13 | 0 | 128 | 89.8% |
+| apex | archipelago | 开 | 111 | 6 | 11 | 128 | 86.7% |
+| **合计** | | | **1059** | **348** | **129** | **1536** | **68.9%** |
+
+按对手：`relay` 245/245/22（47.9%）、`anti` 390/52/70（76.2%）、`apex` 424/51/37（82.8%）。按地图：地中海 523/155/90（68.1%）、群岛要塞 536/193/39（69.8%）。按视野：明牌 558/177/33（72.7%）、迷雾 501/171/96（65.2%）。
+
+怎么读这张基线：
+
+1. **镜像标定成立**。四格 `relay` 的决胜局分别是 59/59、62/62、62/62、62/62，胜率低于 50% 的部分全部是超时（22 局），说明先后手、引擎执行顺序基本对称。后续要证明提升，`relay` 四格必须明显高于上表的 46.1% / 48.4%，而不是只过 50%。
+2. **最弱的两格是迷雾对局**：`anti` 地中海迷雾 66.4%（41 个超时）与 `anti` 群岛要塞迷雾 64.1%，也是下一轮最值得先攻的目标；`apex` 明牌地中海 77.3% 的 29 个负局是第三弱格。
+3. **迷雾超时集中在地中海**：`anti` 一格 41 个、`apex` 一格 26 个；同一地图的明牌格超时只有 0 与 9 个。这符合「迷雾单线更容易互锁」的历史结论，而不是某个对手特有的问题。
+
 ## 防退化屏幕
 
 改动过程中先用一个便宜的子集截住退化：`relay` 冻结对照 × `random` × 标准尺寸 × 单线 × 迷雾关/开 × 种子 1–16 换边 = **64 局**（种子是验收矩阵的前半）。它与验收矩阵同前缀、同模式位，所以每一局都能在完整矩阵里找到配对项。
@@ -256,6 +304,7 @@ pnpm install --frozen-lockfile
 pnpm run build
 WORKERS=10 pnpm run eval:relay        # 384 局随机图验收矩阵
 WORKERS=12 pnpm run eval:relay:maze   # 384 局迷宫基线矩阵
+WORKERS=12 pnpm run eval:relay:medit-islands # 1536 局地中海/群岛要塞基线矩阵
 WORKERS=12 pnpm run eval:relay:regress # 64 局防退化屏幕（relay × random × 种子 1–16）
 pnpm run eval:relay:compare <候选.jsonl>  # 与基线配对比较（按 对手/地图/视野/队列/种子/出生位 对齐）
 ```
