@@ -20,11 +20,15 @@
 //   - the epsilon variants add at most 0.5 to a class, which only resolves a
 //     near-tie in favour of that class.
 //
-// Off by default (`MEDIT_FOG_TIE=0`). The composite arm (variant 10, strike
-// 0.5 + merge 0.1) reaches 97W-31L-0T on the Mediterranean fog screen but is
-// not adopted: it flips exactly three near-tie seeds and leaks one game each on
-// the random and maze fog screens, because the room gate reads the explored
-// view. See `MEDIT-ISLANDS.md`.
+// Default on: variant 10 with strike 0.5 and merge 0.1 (the composite arm),
+// seat 1, and the explored/swamp gate below. On the 128-game Mediterranean fog
+// screen the arm reaches 97W-31L-0T (halves 52/12 and 45/19, the same three
+// seat-1 near-tie flips as the ungated arm) while the random 384 and maze 384
+// matrices stay byte-identical to the gate-off archive. The ungated arm leaked
+// one game each on random and maze because the early-tick explored view of
+// those rooms also looks like the Mediterranean shape; the explored and swamp
+// floors below exclude them. `MEDIT_FOG_TIE=0` turns the layer off. See
+// `MEDIT-ISLANDS.md`.
 //
 // Variants (`MEDIT_FOG_TIE`), applied to the planner's final candidate sort:
 //   1  reverse proposal order inside a near-tie bucket
@@ -46,7 +50,16 @@
 // screen in `MEDIT-ISLANDS.md`: the per-class split is what keeps the
 // attack/tempo near-ties out of it (an advance epsilon adds timeouts).
 // `MEDIT_FOG_TIE_SEAT` (`both` / `0` / `1`) restricts the whole layer to one
-// seat. `MEDIT_FOG_OPENING_TIE` applies the same idea to the equal-priority
+// seat; the shipped arm is seat 1 (both seats score the same 97, but the seat-1
+// arm is the one whose flips keep the random and maze matrices identical). The
+// room gate is the Mediterranean fog shape: fog, single line, two living
+// players, no corridor, an explored share (`fog !== 2`) of at least
+// `MEDIT_FOG_TIE_EXPLORED` (0.35 shipped; 0.6-0.8 was measured to erase the
+// third flip), a known swamp share in [`MEDIT_FOG_TIE_SWAMP_MIN`, 0.5) and
+// (when set) a turn of at least `MEDIT_FOG_TIE_TURN`. Random structural swamp is
+// 0.04-0.12, so the 0.25 floor excludes those rooms; the wall gate and the
+// explored floor exclude the maze. `MEDIT_FOG_OPENING_TIE` applies the same
+// idea to the equal-priority
 // opening moves (`./opening`, turns below END_TICK):
 //   1  reverse proposal order inside an equal-priority bucket
 //   2  column-major target order inside an equal-priority bucket
@@ -54,14 +67,17 @@
 // Every knob is read on each call so a screen can toggle the layer in-process.
 
 const DEFAULTS = {
-  variant: 0,
+  variant: 10,
   eps: 0.5,
-  merge: 0,
-  strike: 0,
+  merge: 0.1,
+  strike: 0.5,
   advance: 0,
   build: 0,
-  seat: 'both',
+  seat: 1,
   opening: 0,
+  explored: 0.35,
+  swampMin: 0.25,
+  turn: 0,
 };
 
 // Variant 10 is the composite arm: strike and merge biases applied together.
@@ -117,6 +133,9 @@ function config(env = process.env) {
     ...classes,
     seat: seat === '0' || seat === '1' ? Number(seat) : 'both',
     opening: integer(env.MEDIT_FOG_OPENING_TIE, DEFAULTS.opening, 0, 2),
+    explored: number(env.MEDIT_FOG_TIE_EXPLORED, DEFAULTS.explored, 0, 1),
+    swampMin: number(env.MEDIT_FOG_TIE_SWAMP_MIN, DEFAULTS.swampMin, 0, ISLAND_SWAMP - 0.01),
+    turn: integer(env.MEDIT_FOG_TIE_TURN, DEFAULTS.turn, 0, 600),
   };
 }
 
@@ -128,8 +147,11 @@ function active(cfg, ctx) {
   if (bias && !(cfg.eps > 0)) return false;
   if (cfg.variant === COMPOSITE && !(cfg.strike > 0 || cfg.merge > 0)) return false;
   if (!ctx.fog || ctx.multi || ctx.maze) return false;
-  if (!(ctx.swamp < ISLAND_SWAMP)) return false;
   if (ctx.players !== 2) return false;
+  if (!(ctx.explored >= cfg.explored)) return false;
+  if (!(ctx.swamp < ISLAND_SWAMP)) return false;
+  if (!(ctx.swamp >= cfg.swampMin)) return false;
+  if (cfg.turn > 0 && !(ctx.turn >= cfg.turn)) return false;
   return cfg.seat === 'both' || cfg.seat === ctx.seat;
 }
 

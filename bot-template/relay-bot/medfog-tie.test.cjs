@@ -23,24 +23,34 @@ const frame = (extra) => ({
   multi: false,
   maze: false,
   swamp: 0.4,
+  explored: 0.7,
   players: 2,
-  seat: 0,
+  seat: 1,
+  turn: 100,
   ...extra,
 });
 
 const room = (extra) => frame(extra);
 
-test('shipped default is off and changes nothing', () => {
+test('shipped default is the gated composite arm and can be turned off', () => {
   assert.deepStrictEqual(config({}), DEFAULTS);
-  assert.equal(DEFAULTS.variant, 0);
-  assert.equal(active(DEFAULTS, room()), false);
+  assert.equal(DEFAULTS.variant, 10);
+  assert.equal(DEFAULTS.strike, 0.5);
+  assert.equal(DEFAULTS.merge, 0.1);
+  assert.equal(DEFAULTS.seat, 1);
+  assert.equal(DEFAULTS.explored, 0.35);
+  assert.equal(DEFAULTS.swampMin, 0.25);
+  assert.equal(active(config({}), room()), true);
+  // `MEDIT_FOG_TIE=0` restores the shipped planner ordering exactly.
+  const off = config({ MEDIT_FOG_TIE: '0' });
+  assert.equal(active(off, room()), false);
   const candidates = [
     { score: 10, from: 1, to: 2 },
     { score: 12, from: 2, to: 3 },
     { score: 10.4, from: 4, to: 5 },
   ];
   const before = candidates.map((op) => op.from);
-  assert.equal(order(DEFAULTS, frame(), candidates), candidates);
+  assert.equal(order(off, frame(), candidates), candidates);
   assert.deepStrictEqual(
     candidates.map((op) => op.from),
     before,
@@ -56,6 +66,40 @@ test('the room gate is the Mediterranean shape only', () => {
   assert.equal(active(cfg, room({ fog: false })), false);
   assert.equal(active(cfg, room({ players: 4 })), false);
   assert.equal(active(cfg, room({ players: 1 })), false);
+});
+
+test('the explored, swamp-floor and turn knobs close the random/maze leak', () => {
+  const probe = (extra) =>
+    active(
+      config({
+        MEDIT_FOG_TIE: '10',
+        MEDIT_FOG_TIE_STRIKE: '0.5',
+        MEDIT_FOG_TIE_MERGE: '0.1',
+        ...extra,
+      }),
+      room(),
+    );
+  // The shipped floors arm on the Mediterranean frame.
+  assert.equal(probe({}), true);
+  // Explored floor: the Mediterranean frame (0.7) passes 0.6 but not 0.8.
+  assert.equal(probe({ MEDIT_FOG_TIE_EXPLORED: '0.6' }), true);
+  assert.equal(probe({ MEDIT_FOG_TIE_EXPLORED: '0.8' }), false);
+  assert.equal(active(config({}), room({ explored: 0.34 })), false);
+  assert.equal(active(config({}), room({ explored: 0.35 })), true);
+  // Random structural swamp is 0.04-0.12, so a 0.25-0.35 floor excludes it.
+  assert.equal(probe({ MEDIT_FOG_TIE_SWAMP_MIN: '0.25' }), true);
+  assert.equal(probe({ MEDIT_FOG_TIE_SWAMP_MIN: '0.5' }), false);
+  assert.equal(probe({ MEDIT_FOG_TIE_SWAMP_MIN: '0.3' }), true);
+  assert.equal(
+    active(config({ MEDIT_FOG_TIE: '10', MEDIT_FOG_TIE_SWAMP_MIN: '0.3' }), room({ swamp: 0.2 })),
+    false,
+    'a low-swamp room is not the Mediterranean cell',
+  );
+  assert.equal(active(config({ MEDIT_FOG_TIE: '10', MEDIT_FOG_TIE_SWAMP_MIN: '0.3' }), room({ swamp: 0.12 })), false);
+  // Turn floor.
+  assert.equal(probe({ MEDIT_FOG_TIE_TURN: '100' }), true);
+  assert.equal(probe({ MEDIT_FOG_TIE_TURN: '200' }), false);
+  assert.equal(active(config({ MEDIT_FOG_TIE: '10', MEDIT_FOG_TIE_TURN: '100' }), room({ turn: 10 })), false);
 });
 
 test('the seat knob restricts the layer to one seat', () => {

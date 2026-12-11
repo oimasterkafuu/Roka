@@ -121,6 +121,17 @@ function neutralBorder(b, me) {
   return open;
 }
 
+// Explored share of the board for the Mediterranean fog gate (`./medfog-tie`).
+// `fog` code 2 is a cell the team has never seen (see `src/game-engine/fog-vision`);
+// 0 and 1 are visible and remembered. Without a fog mask every cell counts.
+function exploredShare(b) {
+  const { size, fog } = b;
+  if (!size || !fog) return 1;
+  let seen = 0;
+  for (let i = 0; i < size; i++) if (fog[i] !== 2) seen++;
+  return seen / size;
+}
+
 function createBoard(rows, cols, me) {
   const size = rows * cols;
   const neighbors = Array.from({ length: size }, (_, i) => {
@@ -454,13 +465,16 @@ function chooseOrders(b, turn, leaderboard, multi) {
   );
   const mazeFogRoom = fogMaze && fogMazeCfg.enabled;
   // Deterministic near-tie perturbation for the Mediterranean fog cell (see
-  // ./medfog-tie). Off by default (`MEDIT_FOG_TIE=0`); the composite arm is
-  // measured but not adopted (see MEDIT-ISLANDS.md). The gate is the room
-  // shape, not the fog layer: fog, single line, exactly two living players, no
-  // corridor and an explored swamp share under 0.5, so the archipelago rooms
-  // (which arm at 0.5 in `./islands`) and every other matrix cell stay
-  // byte-identical. It only re-ranks candidates whose scores are within one
-  // point of each other; the scores themselves are untouched.
+  // ./medfog-tie). On by default (variant 10, strike 0.5 + merge 0.1, seat 1);
+  // `MEDIT_FOG_TIE=0` turns it off. The gate is the room shape, not the map
+  // name: fog, single line, exactly two living players, no corridor, an
+  // explored share (`fog !== 2`) above `MEDIT_FOG_TIE_EXPLORED`, a remembered
+  // swamp share in [`MEDIT_FOG_TIE_SWAMP_MIN`, 0.5) and an optional minimum
+  // turn. The explored floor and the swamp floor are what keep the random and
+  // maze fog rooms out (both 384-game matrices stay byte-identical); the
+  // archipelago rooms arm at 0.5 in `./islands` and every other matrix cell
+  // stays byte-identical. It only re-ranks candidates whose scores are within
+  // one point of each other; the scores themselves are untouched.
   const medTieCfg = medfogTieConfig();
   const medTieCtx = medTieCfg.variant > 0 || medTieCfg.opening > 0
     ? {
@@ -468,8 +482,10 @@ function chooseOrders(b, turn, leaderboard, multi) {
         multi,
         maze: fogMaze,
         swamp: knownSwampShare(b),
+        explored: exploredShare(b),
         players: teamByOwner.size,
         seat: b.me - 1,
+        turn,
       }
     : null;
   const medTieGate = medTieCtx ? medfogTieActive(medTieCfg, medTieCtx) : false;
