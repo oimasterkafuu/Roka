@@ -7,6 +7,7 @@ const {
   DEFAULTS,
   islandsConfig,
   islandsOrders,
+  islandsTailOrders,
   isActive,
   knownSwampShare,
   plainDistance,
@@ -98,4 +99,135 @@ test('plainDistance measures steps to the nearest unclaimed plain', () => {
   assert.equal(dist[8], 0);
   assert.equal(dist[7], 1);
   assert.equal(dist[0], 4);
+});
+
+// --- known-plain tail (`ISLANDS_FOG_TAIL`) -------------------------------
+
+// 5x5 fog room with a crown in the corner and `plains` unclaimed plains next to
+// it; everything else is swamp (share >= 0.5, so the burst layer and the tail
+// both arm on it).
+function tailRoom(plains = [1, 2, 5, 6, 10]) {
+  const b = createBoard(5, 5, 1);
+  b.grid_type.fill(204);
+  b.grid_type[0] = 101;
+  for (const i of plains) b.grid_type[i] = 200;
+  b.army_cnt[0] = 5;
+  b.fogMode = true;
+  return b;
+}
+const tailOn = (env = {}) => islandsConfig({ ISLANDS_FOG_TAIL: '1', ...env }, {});
+
+test('the tail is off by default and only arms in the fog 1v1 window', () => {
+  assert.equal(DEFAULTS.fogTail, false);
+  assert.equal(tailOn().fogTail, true);
+  assert.equal(islandsConfig({ ISLANDS_FOG_TAIL: '0' }, {}).fogTail, false);
+  assert.equal(DEFAULTS.tailFrom, 45);
+  assert.equal(DEFAULTS.tailUntil, 60);
+  const b = tailRoom();
+  const planned = [{ from: 2, to: 7, mode: 2 }];
+  assert.equal(islandsTailOrders(b, 50, players, false, planned, islandsConfig({}, {})), planned);
+  const config = tailOn();
+  for (const turn of [DEFAULTS.tailFrom, DEFAULTS.tailFrom + 1, DEFAULTS.tailUntil - 1])
+    assert.notEqual(islandsTailOrders(b, turn, players, false, planned, config), planned);
+  for (const turn of [DEFAULTS.tailFrom - 1, DEFAULTS.tailUntil])
+    assert.equal(islandsTailOrders(b, turn, players, false, planned, config), planned);
+  // Teams, multi-line rooms and clear rooms never arm the tail.
+  assert.equal(
+    islandsTailOrders(b, 50, [...players, { id: 3, team: 3, land: 1 }], false, planned, config),
+    planned,
+  );
+  assert.equal(islandsTailOrders(b, 50, players, true, planned, config), planned);
+  b.fogMode = false;
+  assert.equal(islandsTailOrders(b, 50, players, false, planned, config), planned);
+});
+
+test('the tail never touches a corridor board or a Mediterranean swamp share', () => {
+  const config = tailOn();
+  const corridor = tailRoom();
+  for (const i of [4, 8, 12, 16, 20, 24, 3, 7]) corridor.grid_type[i] = 201;
+  const planned = [{ from: 1, to: 2, mode: 2 }];
+  assert.equal(islandsTailOrders(corridor, 50, players, false, planned, config), planned);
+  // A fogged Mediterranean board tops out below the 0.5 gate: 12/25 = 0.48.
+  const med = createBoard(5, 5, 1);
+  med.grid_type.fill(200);
+  med.grid_type[0] = 101;
+  for (let i = 1; i <= 12; i++) med.grid_type[i] = 204;
+  med.army_cnt[0] = 5;
+  med.fogMode = true;
+  assert.equal(knownSwampShare(med), 12 / 25);
+  assert.equal(islandsTailOrders(med, 50, players, false, planned, config), planned);
+});
+
+test('the tail only captures a plain that is visible right now', () => {
+  const config = tailOn();
+  const b = tailRoom([2, 6]);
+  const planned = [{ from: 2, to: 7, mode: 2 }];
+  // Neighbours of the crown (1, 5) are swamp: nothing to bank.
+  assert.equal(islandsTailOrders(b, 50, players, false, planned, config), planned);
+  // An unknown cell reads as plain in fog; it is not a target for the tail.
+  b.grid_type[1] = 200;
+  b.fog[1] = 2;
+  assert.equal(islandsTailOrders(b, 50, players, false, planned, config), planned);
+  // Explored but currently fogged is known terrain, still not a live capture.
+  b.fog[1] = 1;
+  assert.equal(islandsTailOrders(b, 50, players, false, planned, config), planned);
+  // Visible plain next to our territory: the tail takes the frame.
+  b.fog[1] = 0;
+  assert.deepEqual(islandsTailOrders(b, 50, players, false, planned, config), [{ from: 0, to: 1, mode: 2 }]);
+});
+
+test('the tail leaves merges, builds and planned plain captures to the planner', () => {
+  const config = tailOn();
+  const b = tailRoom();
+  const build = [{ from: 0, to: 0, build: 'c' }];
+  assert.equal(islandsTailOrders(b, 50, players, false, build, config), build);
+  b.grid_type[2] = 51; // our own city: a merge target
+  const merge = [{ from: 1, to: 2, mode: 2 }];
+  b.grid_type[2] = 51;
+  assert.equal(islandsTailOrders(b, 50, players, false, merge, config), merge);
+  b.grid_type[2] = 200;
+  const plain = [{ from: 1, to: 2, mode: 2 }];
+  assert.equal(islandsTailOrders(b, 50, players, false, plain, config), plain);
+  // Nothing to capture at all: the inherited plan comes back by identity.
+  const empty = tailRoom([10]);
+  assert.equal(islandsTailOrders(empty, 50, players, false, plain, config), plain);
+});
+
+test('the optional land and cover gates stand the tail down', () => {
+  const b = tailRoom();
+  const planned = [{ from: 2, to: 7, mode: 2 }];
+  const behind = [
+    { id: 1, team: 1, army: 10, land: 22 },
+    { id: 2, team: 2, army: 10, land: 20 },
+  ];
+  const land0 = tailOn({ ISLANDS_TAIL_LAND: '0' });
+  const land5 = tailOn({ ISLANDS_TAIL_LAND: '5' });
+  assert.equal(land0.tailLand, 0);
+  assert.equal(islandsTailOrders(b, 50, behind, false, planned, land0), planned);
+  assert.deepEqual(islandsTailOrders(b, 50, behind, false, planned, land5), [{ from: 0, to: 1, mode: 2 }]);
+  // A visible rival two cells from the crown trips `TAIL_CONTACT=2`; the same
+  // board with `TAIL_CONTACT=1` is still out of contact and keeps the tail on.
+  const contact = tailRoom();
+  contact.grid_type[2] = 2;
+  contact.army_cnt[2] = 4;
+  const near = tailOn({ ISLANDS_TAIL_CONTACT: '2' });
+  const far = tailOn({ ISLANDS_TAIL_CONTACT: '1' });
+  assert.equal(islandsTailOrders(contact, 50, players, false, planned, near), planned);
+  assert.deepEqual(islandsTailOrders(contact, 50, players, false, planned, far), [
+    { from: 0, to: 1, mode: 2 },
+  ]);
+});
+
+test('the merge policy keeps the planner merge unless it is explicitly opened', () => {
+  const b = tailRoom();
+  b.grid_type[2] = 51; // our own city
+  const merge = [{ from: 1, to: 2, mode: 2 }];
+  assert.equal(DEFAULTS.tailMerge, false);
+  assert.equal(islandsTailOrders(b, 50, players, false, merge, tailOn()), merge);
+  assert.deepEqual(islandsTailOrders(b, 50, players, false, merge, tailOn({ ISLANDS_TAIL_MERGE: '1' })), [
+    { from: 0, to: 1, mode: 2 },
+  ]);
+  // A build stays the planner's frame under both policies.
+  const build = [{ from: 0, to: 0, build: 'c' }];
+  assert.equal(islandsTailOrders(b, 50, players, false, build, tailOn({ ISLANDS_TAIL_MERGE: '1' })), build);
 });
