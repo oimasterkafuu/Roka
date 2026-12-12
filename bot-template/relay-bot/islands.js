@@ -130,7 +130,33 @@ const DEFAULTS = Object.freeze({
   // Never touch build orders: a city/crown build is an investment the war
   // branches price, and the burst is not the time to cancel it.
   builds: false,
+  // Near-tie rule for the burst capture/feed order (`ISLANDS_TIE`). The burst
+  // owns t0-45 and every unclaimed plain scores the same `51 - turn`, so two
+  // equally-paid plains are separated only by iteration order (lowest `from`,
+  // then lowest neighbour). That order is arbitrary, and on the mirrored
+  // archipelago boards it leans to one seat. `0` keeps the shipped ordering
+  // byte for byte; see the variant list above `tieActive`.
+  tie: 0,
+  // Epsilon of variants 5/6. Below 1 by construction, so a whole point of real
+  // score still beats the bias.
+  tieEps: 0.1,
+  // `both` / `0` / `1`: restrict the rule to one seat index (`me - 1`).
+  tieSeat: 'both',
+  // `0` = the whole layer window; otherwise the rule only arms from this tick.
+  tieTurn: 0,
 });
+
+// The archipelago layer arms from this swamp share (`minSwamp`); the near-tie
+// rule reads the same boundary so the two cannot disagree.
+const ISLAND_SWAMP = 0.5;
+
+// `both` / `0` / `1` of `ISLANDS_TIE_SEAT`. The seat is the 0-based index of
+// the live player (`me - 1`), matching the seat pair of the evaluation matrix.
+function seatOf(raw, fallback) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
+  const value = String(raw).trim().toLowerCase();
+  return value === '0' || value === '1' ? Number(value) : 'both';
+}
 
 function islandsConfig(env = process.env) {
   return {
@@ -162,6 +188,10 @@ function islandsConfig(env = process.env) {
     margin: number(env.ISLANDS_MARGIN, DEFAULTS.margin, 0, 100),
     stall: flag(env.ISLANDS_STALL, DEFAULTS.stall),
     builds: flag(env.ISLANDS_BUILDS, DEFAULTS.builds),
+    tie: number(env.ISLANDS_TIE, DEFAULTS.tie, 0, 6),
+    tieEps: number(env.ISLANDS_TIE_EPS, DEFAULTS.tieEps, 0, 0.9),
+    tieSeat: seatOf(env.ISLANDS_TIE_SEAT, DEFAULTS.tieSeat),
+    tieTurn: number(env.ISLANDS_TIE_TURN, DEFAULTS.tieTurn, 0, 1000),
   };
 }
 
@@ -206,6 +236,78 @@ function plainDistance(b) {
 
 function isFogRoom(b) {
   return Boolean(b.fogMode ?? b.fog?.includes(1));
+}
+
+// Steps from every passable cell to our nearest crown. Only the geometry
+// tie-breaks (3/4) read it, so it is built on demand.
+function crownDistance(b) {
+  const { size, neighbors, grid_type: tile, me } = b;
+  const dist = new Int32Array(size).fill(INF);
+  const queue = [];
+  for (let i = 0; i < size; i++) {
+    if (crown(tile[i]) && ownerOf(tile[i]) === me) {
+      dist[i] = 0;
+      queue.push(i);
+    }
+  }
+  for (let head = 0; head < queue.length; head++) {
+    const i = queue[head];
+    for (const j of neighbors[i]) {
+      if (dist[j] !== INF || tile[j] === MOUNTAIN) continue;
+      dist[j] = dist[i] + 1;
+      queue.push(j);
+    }
+  }
+  return dist;
+}
+
+/**
+ * Near-tie rule for the burst (`ISLANDS_TIE`, `ISLANDS_TIE_EPS`,
+ * `ISLANDS_TIE_SEAT`, `ISLANDS_TIE_TURN`).
+ *
+ * The burst layer prices every unclaimed plain with the same `51 - turn` plus
+ * the stack term, so the real decision between two adjacent plains is a tie and
+ * the leaf order (`from` ascending, then neighbour ascending) picks the cell.
+ * That order is an artefact, not a decision: on the mirrored archipelago boards
+ * it systematically favours one seat's corner. This rule resolves only those
+ * ties - or a near-tie a sub-point epsilon can reach - and never changes the
+ * scoring base:
+ *
+ *   1  equal score: lower target index (row-major)
+ *   2  equal score: higher target index (row-major, the mirror of 1)
+ *   3  equal score: target nearest our own nearest crown (consolidation)
+ *   4  equal score: target farthest from our own nearest crown (outreach)
+ *   5  `tieEps` on plain captures, so a plain wins a near-tie against a swamp
+ *      hop of the same real score
+ *   6  `tieEps` on the feed walk, so a walk that is within the epsilon of the
+ *      best capture takes the tick instead of the capture
+ *
+ * Off by default and gate on the archipelago shape below, so the Mediterranean
+ * clear/fog cells, random, maze and team rooms stay byte-identical.
+ */
+function tieActive(b, turn, leaderboard, multi, config) {
+  if (!(config.tie > 0)) return false;
+  if (multi) return false;
+  if (leaderboard.length !== 2) return false;
+  if (!isFogRoom(b)) return false;
+  if (isMazeBoard(b)) return false;
+  if (!(knownSwampShare(b) >= ISLAND_SWAMP)) return false;
+  if (config.tieTurn > 0 && !(turn >= config.tieTurn)) return false;
+  return config.tieSeat === 'both' || config.tieSeat === b.me - 1;
+}
+
+// Does the challenger `next` take the tick from the incumbent `best` when their
+// real scores are equal? `crownDist` is only built for variants 3/4.
+function tieBeats(variant, crownDist, best, next) {
+  if (variant === 1) return next.to !== best.to ? next.to < best.to : next.from < best.from;
+  if (variant === 2) return next.to !== best.to ? next.to > best.to : next.from > best.from;
+  if (variant === 3 || variant === 4) {
+    const diff = crownDist[next.to] - crownDist[best.to];
+    if (diff !== 0) return variant === 3 ? diff < 0 : diff > 0;
+    if (next.to !== best.to) return next.to < best.to;
+    return next.from < best.from;
+  }
+  return false;
 }
 
 // Chebyshev distance between the rival and our territory (`frontier`) or our
@@ -345,9 +447,13 @@ function isActive(b, turn, leaderboard, multi, config) {
 
 // The best unclaimed cell this tick can take, with the owned stack that takes
 // it. Only captures are priced; a move that claims nothing buys no income.
-function bestCapture(b, turn, config, plainDist) {
+// `tie` is the variant (0 when the near-tie rule is off), in which case equal
+// scores are resolved by `tieBeats` instead of the iteration order.
+function bestCapture(b, turn, config, plainDist, tie) {
   const { size, neighbors, grid_type: tile, army_cnt: army, isolated, me } = b;
   const plainValue = turn <= 50 ? 51 - turn : config.tail;
+  const tieEps = tie && config.tie === 5 ? config.tieEps : 0;
+  const crownDist = tie && (config.tie === 3 || config.tie === 4) ? crownDistance(b) : null;
   let best = null;
   for (let from = 0; from < size; from++) {
     if (ownerOf(tile[from]) !== me || isolated[from]) continue;
@@ -361,11 +467,13 @@ function bestCapture(b, turn, config, plainDist) {
       // decides the next claim with exact terrain and only the *shape* of the
       // map beyond the frontier is unknown.
       let score;
-      if (code === PLAIN) score = plainValue;
+      if (code === PLAIN) score = plainValue + tieEps;
       else if (plainDist[to] < plainDist[from]) score = config.water - plainDist[to];
       else continue;
       score += Math.min(8, stock) * config.stock;
       if (!best || score > best.score) best = { from, to, score };
+      else if (tie && score === best.score && tieBeats(config.tie, crownDist, best, { from, to }))
+        best = { from, to, score };
     }
   }
   return best;
@@ -420,10 +528,20 @@ function islandsOrders(b, turn, leaderboard, multi, orders, config = islandsConf
   }
   const inherited = orders?.[0] ?? null;
   if (inherited?.build && !config.builds) return orders;
+  const tie = tieActive(b, turn, leaderboard, multi, config) ? config.tie : 0;
   const plainDist = plainDistance(b);
-  const best = bestCapture(b, turn, config, plainDist);
+  const best = bestCapture(b, turn, config, plainDist, tie);
   const debug = process.env.ISLANDS_DEBUG === '1';
   if (config.mode === 'own') {
+    // Variant 6: a feed walk within `tieEps` of the best capture takes the tick.
+    // Only turns where the two scores are that close can move at all.
+    if (tie === 6) {
+      const feed = feedOrder(b, turn, plainDist);
+      if (feed && (!best || feed.score + config.tieEps > best.score)) {
+        if (debug) console.error(`t${turn} islands feed ${feed.from}->${feed.to} (tie 6)`);
+        return [{ from: feed.from, to: feed.to, mode: 2 }];
+      }
+    }
     if (best) {
       if (debug) console.error(`t${turn} islands claim ${best.from}->${best.to} score=${best.score.toFixed(2)}`);
       return [{ from: best.from, to: best.to, mode: 2 }];
@@ -495,5 +613,7 @@ module.exports = {
   isActive,
   knownSwampShare,
   plainDistance,
+  tieActive,
   DEFAULTS,
+  ISLAND_SWAMP,
 };

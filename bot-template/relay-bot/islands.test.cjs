@@ -11,6 +11,7 @@ const {
   isActive,
   knownSwampShare,
   plainDistance,
+  tieActive,
 } = require('./islands');
 
 const players = [
@@ -233,4 +234,178 @@ test('the merge policy replaces the planner merge by default and can keep it exp
   // A build stays the planner's frame under both policies.
   const build = [{ from: 0, to: 0, build: 'c' }];
   assert.equal(islandsTailOrders(b, 50, players, false, build, tailOn({ ISLANDS_TAIL_MERGE: '1' })), build);
+});
+
+// --- burst near-tie rule (`ISLANDS_TIE`) ---------------------------------
+
+const tieOn = (variant, env = {}) =>
+  islandsConfig({ ISLANDS_TIE: String(variant), ...env }, {});
+const claim = (b, turn, env) => islandsOrders(b, turn, players, false, null, islandsConfig(env, {}));
+
+// Fog island room: 22 of the 24 passable cells are swamp (share 0.917), so the
+// burst layer and the near-tie rule both arm on it.
+function tieRoom(setup) {
+  const b = createBoard(5, 5, 1);
+  b.grid_type.fill(204);
+  b.grid_type[0] = 101;
+  b.fogMode = true;
+  setup(b);
+  return b;
+}
+
+test('the near-tie rule is off by default and never leaves the archipelago fog shape', () => {
+  const b = tieRoom((board) => {
+    board.grid_type[1] = 200;
+    board.grid_type[5] = 200;
+    board.army_cnt[0] = 5;
+  });
+  const planned = [{ from: 0, to: 1, mode: 2 }];
+  assert.equal(DEFAULTS.tie, 0);
+  assert.equal(DEFAULTS.tieEps, 0.1);
+  assert.equal(tieActive(b, 10, players, false, islandsConfig({}, {})), false);
+  // The default-off path is the shipped burst order, byte for byte.
+  assert.deepEqual(claim(b, 10, {}), planned);
+  // Variants only ever move the single expansion order, not the frame shape.
+  for (const variant of [1, 2, 3, 4, 5, 6]) {
+    const [order] = claim(b, 10, { ISLANDS_TIE: String(variant) });
+    assert.equal(order.mode, 2);
+    assert.equal(order.from, 0);
+  }
+  // Clear rooms are inert: the Mediterranean clear cell keeps its order.
+  b.fogMode = false;
+  for (const variant of [1, 2, 3, 4, 5, 6]) {
+    assert.equal(tieActive(b, 10, players, false, tieOn(variant)), false);
+    assert.deepEqual(claim(b, 10, { ISLANDS_TIE: String(variant) }), planned);
+  }
+  // A fogged room below the 0.5 known swamp share is the Mediterranean shape.
+  const med = createBoard(5, 5, 1);
+  med.grid_type.fill(200);
+  med.grid_type[0] = 101;
+  for (let i = 1; i <= 11; i++) med.grid_type[i] = 204;
+  med.army_cnt[0] = 5;
+  med.fogMode = true;
+  assert.ok(knownSwampShare(med) < 0.5);
+  for (const variant of [1, 2, 3, 4, 5, 6]) {
+    assert.equal(tieActive(med, 10, players, false, tieOn(variant)), false);
+    assert.deepEqual(
+      islandsOrders(med, 10, players, false, null, tieOn(variant)),
+      islandsOrders(med, 10, players, false, null, islandsConfig({}, {})),
+    );
+  }
+});
+
+test('the near-tie rule stands down on corridors, team rooms and multi-line rooms', () => {
+  const b = tieRoom((board) => {
+    board.grid_type[1] = 200;
+    board.grid_type[5] = 200;
+    board.army_cnt[0] = 5;
+  });
+  assert.equal(tieActive(b, 10, players, false, tieOn(2)), true);
+  const corridor = tieRoom((board) => {
+    board.grid_type[1] = 200;
+    board.grid_type[5] = 200;
+    board.army_cnt[0] = 5;
+    for (const i of [3, 4, 9, 14, 19, 24, 18, 13, 8, 7]) board.grid_type[i] = 201;
+  });
+  assert.equal(tieActive(corridor, 10, players, false, tieOn(2)), false);
+  assert.equal(tieActive(b, 10, [...players, { id: 3, team: 3, land: 1 }], false, tieOn(2)), false);
+  assert.equal(tieActive(b, 10, players, true, tieOn(2)), false);
+});
+
+test('variants 1 and 2 resolve an equal score by lower and higher target index', () => {
+  // Two equally-paid plains. The leaf order finds (2 -> 7) first; variant 1 is
+  // the lowest target (3 -> 4) and variant 2 is the highest (2 -> 7).
+  const b = tieRoom((board) => {
+    board.grid_type[2] = 1;
+    board.grid_type[3] = 1;
+    board.grid_type[1] = 201;
+    board.grid_type[8] = 201;
+    board.grid_type[7] = 200;
+    board.grid_type[4] = 200;
+    board.army_cnt[2] = 5;
+    board.army_cnt[3] = 5;
+  });
+  assert.deepEqual(claim(b, 10, {}), [{ from: 2, to: 7, mode: 2 }]);
+  assert.deepEqual(claim(b, 10, { ISLANDS_TIE: '1' }), [{ from: 3, to: 4, mode: 2 }]);
+  assert.deepEqual(claim(b, 10, { ISLANDS_TIE: '2' }), [{ from: 2, to: 7, mode: 2 }]);
+});
+
+test('variants 3 and 4 resolve an equal score by crown distance', () => {
+  // (1 -> 2) is two steps from our crown, (6 -> 7) is three.
+  const b = tieRoom((board) => {
+    board.grid_type[1] = 1;
+    board.grid_type[6] = 1;
+    board.grid_type[2] = 200;
+    board.grid_type[7] = 200;
+    board.army_cnt[0] = 1;
+    board.army_cnt[1] = 5;
+    board.army_cnt[6] = 5;
+  });
+  assert.deepEqual(claim(b, 10, {}), [{ from: 1, to: 2, mode: 2 }]);
+  assert.deepEqual(claim(b, 10, { ISLANDS_TIE: '3' }), [{ from: 1, to: 2, mode: 2 }]);
+  assert.deepEqual(claim(b, 10, { ISLANDS_TIE: '4' }), [{ from: 6, to: 7, mode: 2 }]);
+});
+
+test('variant 5 gives a plain the near-tie against a swamp hop', () => {
+  // At t45 a plain from a 2-stack pays 6.6 and a one-step hop from a 6-stack
+  // pays 6.8. Epsilon 0.5 flips that pair; 0.1 keeps the hop (a real gap of 0.2
+  // is not a near-tie at the finer epsilon).
+  const b = tieRoom((board) => {
+    board.grid_type[1] = 200;
+    board.grid_type[5] = 1;
+    board.army_cnt[0] = 2;
+    board.army_cnt[5] = 6;
+  });
+  assert.deepEqual(claim(b, 45, {}), [{ from: 5, to: 6, mode: 2 }]);
+  assert.deepEqual(claim(b, 45, { ISLANDS_TIE: '5', ISLANDS_TIE_EPS: '0.5' }), [
+    { from: 0, to: 1, mode: 2 },
+  ]);
+  assert.deepEqual(claim(b, 45, { ISLANDS_TIE: '5', ISLANDS_TIE_EPS: '0.1' }), [
+    { from: 5, to: 6, mode: 2 },
+  ]);
+  // The epsilon never crosses a whole point: with the plain a full point ahead
+  // the hop cannot win, and with the hop a full point ahead the plain cannot.
+  const hop = tieRoom((board) => {
+    board.grid_type[1] = 200;
+    board.grid_type[5] = 1;
+    board.army_cnt[0] = 2;
+    board.army_cnt[5] = 2;
+  });
+  assert.deepEqual(claim(hop, 45, { ISLANDS_TIE: '5', ISLANDS_TIE_EPS: '0.5' }), [
+    { from: 0, to: 1, mode: 2 },
+  ]);
+});
+
+test('variant 6 lets a feed walk within the epsilon take the tick', () => {
+  // Capture: the 6-stack claims plain 1 for 7.8. Feed: the 9-stack walks toward
+  // the same plain for 8.98. The 0.1 epsilon puts the walk just ahead.
+  const b = tieRoom((board) => {
+    board.grid_type[1] = 200;
+    board.grid_type[6] = 1;
+    board.grid_type[12] = 1;
+    board.army_cnt[0] = 1;
+    board.army_cnt[6] = 6;
+    board.army_cnt[12] = 9;
+  });
+  assert.deepEqual(claim(b, 45, {}), [{ from: 6, to: 1, mode: 2 }]);
+  assert.deepEqual(claim(b, 45, { ISLANDS_TIE: '6', ISLANDS_TIE_EPS: '0.1' }), [
+    { from: 12, to: 7, mode: 2 },
+  ]);
+});
+
+test('the seat and turn knobs narrow the near-tie rule', () => {
+  const b = tieRoom((board) => {
+    board.grid_type[1] = 200;
+    board.grid_type[5] = 200;
+    board.army_cnt[0] = 5;
+  });
+  assert.equal(tieActive(b, 10, players, false, tieOn(2, { ISLANDS_TIE_SEAT: '0' })), true);
+  assert.equal(tieActive(b, 10, players, false, tieOn(2, { ISLANDS_TIE_SEAT: '1' })), false);
+  assert.equal(tieActive(b, 10, players, false, tieOn(2, { ISLANDS_TIE_TURN: '30' })), false);
+  assert.equal(tieActive(b, 30, players, false, tieOn(2, { ISLANDS_TIE_TURN: '30' })), true);
+  // The seat reads `me - 1`, so the second seat sees the opposite knob.
+  b.me = 2;
+  b.grid_type[0] = 102;
+  assert.equal(tieActive(b, 10, players, false, tieOn(2, { ISLANDS_TIE_SEAT: '1' })), true);
+  assert.equal(tieActive(b, 10, players, false, tieOn(2, { ISLANDS_TIE_SEAT: '0' })), false);
 });
