@@ -1,6 +1,12 @@
 'use strict';
 
-// Shadow model using the frozen Relay planner under baseline/.
+// Shadow model replaying the frozen Relay control under ../frozen.
+//
+// `../frozen/` is the byte-for-byte copy of the `relay` opponent used by the
+// acceptance matrices (see `../frozen/README.md`). Replaying the actual control
+// is what makes the prediction exact; the four-file `./baseline/` snapshot it
+// used to read matched only 79% of relay's emitted orders in a clear room. The
+// old snapshot stays as the fallback when the frozen tree is absent.
 //
 // Relay is fully deterministic and a clear 1v1 frame carries the whole grid
 // plus the leaderboard, so replaying its `chooseOrders` on the same frames
@@ -54,18 +60,28 @@ const MIRROR_ARMY = 8;
 // streak is 25) while a legitimate relay game can have diverged by more than 8
 // army when the streak completes, which cost 2 maze wins. See SHADOW.md.
 const mirrorOn = () => process.env.BOT3_SHADOW_MIRROR === '1';
+// A single unexplained frame suspends the layer instead of killing it when
+// `BOT3_SHADOW_REARM` is not `0`. The suspension still resets the streak, so the
+// arming gate (`ARM_STRICT` consecutive exact frames) is unchanged.
+const rearmOn = () => process.env.BOT3_SHADOW_REARM !== '0';
 const BUILD_COST = 50;
 
 let relay = null;
 let relayOpening = null;
 let unavailable = null;
 try {
-  // Read-only dependency on the reference bot. When the path is missing (a
-  // package is incomplete) the layer degrades to a no-op.
-  relay = require('./baseline/planner');
-  relayOpening = require('./baseline/opening');
+  // The rival in the acceptance matrices is the frozen control, so replay that
+  // tree. A package without `frozen/` falls back to the historical snapshot and
+  // degrades to the old behaviour.
+  relay = require('./frozen/planner');
+  relayOpening = require('./frozen/opening');
 } catch (error) {
-  unavailable = error;
+  try {
+    relay = require('./baseline/planner');
+    relayOpening = require('./baseline/opening');
+  } catch (fallback) {
+    unavailable = fallback;
+  }
 }
 
 const debugStates = new Set();
@@ -138,6 +154,7 @@ function createState() {
       matched: 0,
       unverified: 0,
       drift: 0,
+      suspended: 0,
       gaps: 0,
       calls: 0,
       hits: 0,
@@ -211,11 +228,25 @@ function prune(st, b, turn) {
 }
 
 // Check the previous prediction against the frame that just resolved. Frames
-// where our own order touched the predicted cells are unobservable and skipped.
+// where our own order touched a cell the prediction reads are unobservable and
+// skipped.
+//
+// The engine prices a serial push on the board *after* the seats that resolve
+// earlier have moved (src/game-engine.ts advanceTick). So when we resolve first
+// our own move changes `computePush` for relay's order through the defence ring
+// of its source cell: capturing (or emptying) a neighbour of `pred.from` other
+// than the target changes the push, and can even drop the order to zero.
+// Replaying the frame's board statically would read that as an unexplained
+// delta. The ring is therefore part of the unobservable set on our-first ticks.
 function verify(st, b, turn) {
   const pred = st.prevPred;
   if (!pred || !st.prev) return;
+  const reversed = turn % 2 === 1;
+  const mySeat = b.me - 1;
+  const relaySeat = st.relayMe - 1;
+  const weFirst = reversed ? mySeat >= relaySeat : mySeat <= relaySeat;
   const cells = new Set([pred.from, pred.to]);
+  if (weFirst && !pred.build) for (const k of b.neighbors[pred.from]) if (k !== pred.to) cells.add(k);
   for (const own of st.prevOrders ?? []) {
     if (cells.has(own.from) || cells.has(own.to)) {
       st.stats.unverified++;
@@ -241,11 +272,25 @@ function verify(st, b, turn) {
         code: grid[pred.from],
       });
   };
-  if (ownerOf(grid[pred.from]) !== st.relayMe) {
-    // The cell left relay's hands. Only a build or move of ours can do that,
-    // and those frames are skipped above, so this is unexplained.
+  // An unexplained frame is not evidence that this is the bot being replayed,
+  // so it suspends the layer: the streak resets, `armed` drops and 28 fresh
+  // exact frames are needed again. It used to disable the layer for the rest of
+  // the game, which cost the whole late game whenever relay's own build/move
+  // choice diverged from the replayed opponent tree for one tick (measured
+  // on the clear mirror: 9 of 12 games suspended, 35% of all ticks unsearched).
+  const unexplained = (why) => {
+    log(why);
+    st.streak = 0;
+    st.armed = false;
+    if (rearmOn()) {
+      st.stats.suspended++;
+      return;
+    }
     st.stats.drift++;
-    log('owner');
+  };
+  if (ownerOf(grid[pred.from]) !== st.relayMe) {
+    // The cell left relay's hands without a queued build or move of relay's.
+    unexplained('owner');
     return;
   }
   // Executed: the cost (`push`, or BUILD_COST for a build) left the cell.
@@ -257,8 +302,7 @@ function verify(st, b, turn) {
   const executed = Math.abs(delta - (growth - spent)) <= 1;
   const dropped = Math.abs(delta - growth) <= 1;
   if (!executed && !dropped) {
-    st.stats.drift++;
-    log('army');
+    unexplained('army');
     return;
   }
   st.stats.matched++;
@@ -346,9 +390,11 @@ function predict(b, turn, leaderboard, multi) {
   }
   if (st.prevPred) {
     verify(st, b, turn);
-    // Strict: the first unexplained frame is proof that this is not the bot
-    // being replayed, so the layer steps aside for the rest of the game.
-    if (st.stats.drift > 0) {
+    // Strict: an unexplained frame is proof that this is not the bot being
+    // replayed. Without `BOT3_SHADOW_REARM` that disables the layer for the rest
+    // of the game (the round-21 behaviour); with it the frame only suspends the
+    // layer until the arming streak is rebuilt.
+    if (!rearmOn() && st.stats.drift > 0) {
       st.ok = false;
       st.armed = false;
       st.pred = null;

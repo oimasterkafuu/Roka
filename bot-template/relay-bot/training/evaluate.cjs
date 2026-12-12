@@ -21,14 +21,17 @@ const CHECKPOINTS = String(process.env.CHECKPOINTS || '24,25,50,100,250')
   .map((part) => Number(part.trim()))
   .filter((tick) => Number.isInteger(tick) && tick > 0);
 
-// `relay` is this template as it was on `main` before the round-1..3 work, kept
-// byte for byte in `../frozen` (see `../frozen/README.md`). The live tree is now
-// the candidate, so the control has to be frozen: comparing against a moving
-// checkout would silently re-baseline every run.
+// `relay` is this template as it was on `main` when the matrix started, kept
+// byte for byte in `../frozen` (see `../frozen/README.md`). The live tree is the
+// candidate, so the control has to be frozen: comparing against a moving
+// checkout would silently re-baseline every run. `anti` and `apex` are loaded
+// from the live tree so they always follow the current `main` release (v3.20.0
+// for the Mediterranean/island baseline; only relay-bot changes this PR);
+// only `v2` stays a historical snapshot.
 const entries = {
   simple: () => require('../../simple-strategy-bot/strategy'),
   anti: () => require('../../anti-human-bot/server-bot'),
-  apex: () => loadHistorical('apex'),
+  apex: () => require('../../apex-bot/strategy'),
   relay: () => require('../frozen/strategy'),
   v2: () => loadHistorical('v2'),
 };

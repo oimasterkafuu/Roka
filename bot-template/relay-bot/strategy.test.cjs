@@ -730,9 +730,10 @@ test('default the fog belief, spread, crown and raid experiments off', () => {
   assert.equal(d.raid, false);
   assert.equal(d.belief, false);
   assert.equal(d.spread, 0);
-  // ENDGAME.md: the crown ceiling and the 100-army rear crown are on by default.
+  // ENDGAME.md round 4: the raised crown ceiling is the win; the 100-army rear
+  // crown is measured off once the ceiling applies on its own.
   assert.equal(d.homes, 8);
-  assert.equal(d.invest, true);
+  assert.equal(d.invest, false);
   assert.equal(d.maze, true);
   assert.equal(d.aimLead, DEFAULT_AIM_LEAD);
   assert.equal(d.aimLeadSwamp, DEFAULT_SWAMP_LEAD);
@@ -1399,7 +1400,8 @@ function applyPrediction(b, pred) {
 
 function withShadow(run) {
   const saved = {};
-  for (const key of ['BOT3_SHADOW', 'BOT3_SHADOW_ARM', 'BOT3_SHADOW_MIRROR']) saved[key] = process.env[key];
+  for (const key of ['BOT3_SHADOW', 'BOT3_SHADOW_ARM', 'BOT3_SHADOW_MIRROR', 'BOT3_SHADOW_REARM'])
+    saved[key] = process.env[key];
   try {
     return run();
   } finally {
@@ -1516,10 +1518,11 @@ test('shadow stays unarmed when the two economies are not mirrors', () =>
     assert.ok(b.shadow.streak >= 6, 'the streak itself still completes');
   }));
 
-test('shadow disables itself on the first unexplained frame', () =>
+test('shadow suspends on an unexplained frame and re-arms from a fresh streak', () =>
   withShadow(() => {
     process.env.BOT3_SHADOW = '1';
-    process.env.BOT3_SHADOW_ARM = '6';
+    process.env.BOT3_SHADOW_ARM = '3';
+    delete process.env.BOT3_SHADOW_REARM;
     const b = shadowBoard();
     let armed = -1;
     for (let turn = 0; turn < 40 && armed < 0; turn++) {
@@ -1531,7 +1534,51 @@ test('shadow disables itself on the first unexplained frame', () =>
     }
     assert.ok(armed > 0);
     // One frame whose army change matches neither "executed" nor "dropped"
-    // proves the shadow is out of sync: the layer is gone for good.
+    // proves the shadow is out of sync: the layer suspends, it does not die.
+    let turn = armed + 1;
+    let inject = -1;
+    while (turn < armed + 10 && b.shadow.armed) {
+      const pred = predictShadow(b, turn, shadowPlayers, false);
+      recordShadow(b, turn, []);
+      if (inject >= 0) {
+        b.army_cnt[inject] += 7;
+        inject = -1;
+      }
+      if (pred && b.shadow.armed) inject = pred.from;
+      turn++;
+    }
+    assert.equal(b.shadow.ok, true, 'the layer stays readable');
+    assert.equal(b.shadow.armed, false);
+    assert.equal(b.shadow.stats.suspended, 1);
+    assert.equal(b.shadow.stats.drift, 0);
+    assert.equal(b.shadow.streak, 0);
+    // The arming gate is unchanged: 3 fresh exact frames are needed again.
+    let rearmed = -1;
+    for (let t = turn; t < turn + 12 && rearmed < 0; t++) {
+      const pred = predictShadow(b, t, shadowPlayers, false);
+      recordShadow(b, t, []);
+      if (!pred) continue;
+      if (pred.armed) rearmed = t;
+      else applyPrediction(b, pred);
+    }
+    assert.ok(rearmed > turn, 'the layer re-arms after a fresh streak');
+  }));
+
+test('shadow still dies on the first unexplained frame with BOT3_SHADOW_REARM=0', () =>
+  withShadow(() => {
+    process.env.BOT3_SHADOW = '1';
+    process.env.BOT3_SHADOW_ARM = '6';
+    process.env.BOT3_SHADOW_REARM = '0';
+    const b = shadowBoard();
+    let armed = -1;
+    for (let turn = 0; turn < 40 && armed < 0; turn++) {
+      const pred = predictShadow(b, turn, shadowPlayers, false);
+      recordShadow(b, turn, []);
+      if (!pred) continue;
+      if (pred.armed) armed = turn;
+      else applyPrediction(b, pred);
+    }
+    assert.ok(armed > 0);
     let turn = armed + 1;
     let inject = -1;
     let disabled = false;
@@ -1549,6 +1596,44 @@ test('shadow disables itself on the first unexplained frame', () =>
     assert.equal(disabled, true);
     assert.equal(b.shadow.stats.drift, 1);
     assert.equal(b.shadow.armed, false);
+  }));
+
+test('shadow skips the defence ring of the predicted source when we resolve first', () =>
+  withShadow(() => {
+    process.env.BOT3_SHADOW = '1';
+    process.env.BOT3_SHADOW_ARM = '6';
+    delete process.env.BOT3_SHADOW_REARM;
+    const b = shadowBoard();
+    let armed = -1;
+    for (let turn = 0; turn < 40 && armed < 0; turn++) {
+      const pred = predictShadow(b, turn, shadowPlayers, false);
+      recordShadow(b, turn, []);
+      if (!pred) continue;
+      if (pred.armed) armed = turn;
+      else applyPrediction(b, pred);
+    }
+    assert.ok(armed > 0);
+    // Even ticks resolve seats in index order, so our seat (1) moves before
+    // relay's (2): an order of ours next to relay's source changes its push.
+    let turn = armed + (armed % 2 === 1 ? 0 : 1);
+    let checked = false;
+    for (let step = 0; step < 8 && !checked; step++, turn++) {
+      const pred = predictShadow(b, turn, shadowPlayers, false);
+      if (!pred) continue;
+      const ring = b.neighbors[pred.from].find((k) => k !== pred.to);
+      if (ring === undefined) continue;
+      const before = b.shadow.stats.unverified;
+      const streak = b.shadow.streak;
+      applyPrediction(b, pred);
+      recordShadow(b, turn, [{ from: ring, to: ring }]);
+      predictShadow(b, turn + 1, shadowPlayers, false);
+      assert.equal(b.shadow.stats.unverified, before + 1, 'the frame is unobservable');
+      assert.equal(b.shadow.stats.suspended, 0, 'it is not a mismatch');
+      assert.equal(b.shadow.streak, streak, 'the streak is untouched');
+      assert.equal(b.shadow.armed, true);
+      checked = true;
+    }
+    assert.equal(checked, true, 'a defence-ring frame was exercised');
   }));
 
 // Two visible own crowns, so `ours` reads 2 without any fog trickery.

@@ -8,7 +8,17 @@ const {
   siegeValue,
 } = require('./single-front');
 const { openingOrder, END_TICK } = require('./opening');
-const { isMazeBoard, laneBlocked, recordLane, LANE, SINGLE_FROM } = require('./maze');
+const {
+  isMazeBoard,
+  laneBlocked,
+  recordLane,
+  LANE,
+  SINGLE_FROM,
+  mazeCrown,
+  mazeStrike,
+  mazeSever,
+  mazeDuel,
+} = require('./maze');
 const { closingUpdate, closingConfig } = require('./closing');
 const { advanceLayer } = require('./advance');
 const {
@@ -33,6 +43,7 @@ const {
   fogMazePaintCap,
   fogMazeEconomy,
   fogMazeEconGate,
+  fogMazeStrike,
 } = require('./fog-maze');
 const {
   fogOracleConfig,
@@ -462,21 +473,9 @@ function chooseOrders(b, turn, leaderboard, multi) {
   enemyDist ??= distances(b, enemies).dist;
   const scouting = distances(b, scouts).dist;
   const maze = isMazeBoard(b) && process.env.BOT3_MAZE !== '0';
-  // A corridor is won by painting neutral cells and by one concentrated
-  // column. The open-map front planner concentrates on a rival crown instead
-  // and stops expanding, which is exactly the wrong shape on a maze board, so
-  // it only takes the frame late (see maze.js for the measured thresholds).
-  const single = clearSerial && turn >= (maze ? SINGLE_FROM : 28);
   const self = leaderboard.find((p) => p.id === me);
-  const borderDistance = single ? distances(b, borders).dist : null;
-  const rival = single
-    ? assessOpponents(b, leaderboard, targets, borderDistance, teams, myTeam, units, self)
-    : null;
-  // Without a remembered enemy crown there is no objective at all: fog vision
-  // is radius 1, so the crowns only appear once our land touches their
-  // neighbour. Aim at the visible front until then (see ./fog), but only when
-  // the leaderboard army says we are close enough to afford the attrition:
-  // chasing a front from far behind is what costs the anti/archipelago cell.
+  // The leaderboard scan of the rival is read before the front planner decision
+  // below, because the corridor strike prices itself against the land race.
   let enemyArmy = 0,
     enemyLand = 0,
     enemyRow = null;
@@ -486,6 +485,20 @@ function chooseOrders(b, turn, leaderboard, multi) {
       enemyArmy = Math.max(enemyArmy, Number(p.army) || 0);
       enemyLand = Math.max(enemyLand, Number(p.land) || 0);
     }
+  // A corridor is won by painting neutral cells and by one concentrated
+  // column. The open-map front planner concentrates on a rival crown instead
+  // and stops expanding, which is exactly the wrong shape on a maze board, so
+  // it only takes the frame late (see maze.js for the measured thresholds).
+  const single = clearSerial && turn >= (maze ? SINGLE_FROM : 28);
+  const borderDistance = single ? distances(b, borders).dist : null;
+  const rival = single
+    ? assessOpponents(b, leaderboard, targets, borderDistance, teams, myTeam, units, self)
+    : null;
+  // Without a remembered enemy crown there is no objective at all: fog vision
+  // is radius 1, so the crowns only appear once our land touches their
+  // neighbour. Aim at the visible front until then (see ./fog), but only when
+  // the leaderboard army says we are close enough to afford the attrition:
+  // chasing a front from far behind is what costs the anti/archipelago cell.
   // Expansion-shape layer (see ./mshape). Multi-line rooms have no burst and
   // land is the only recurring income, so the tick after each growth pulse is
   // worth more than any serial objective: the layer prices the frontier (a
@@ -664,11 +677,23 @@ function chooseOrders(b, turn, leaderboard, multi) {
   // the game is already won: on the weak-opponent corridor cells the layer's
   // expansion converts fast wins into 1000-tick timeouts, and those are not
   // wins. The layer is for the even and losing corridor games.
+  // The `known` stand-down is measured information plus material: hand the frame
+  // back once a rival crown is remembered *and* we are not behind on the
+  // leaderboard army (see ./fog-maze `KNOWN_LEAD`). Stand down unconditionally
+  // while `knownLead` is 0, and in a *clear* room, where the front planner and
+  // `./serial` own the phase and this layer's corridor pricing is only a
+  // residue: the material gate is a fog-room rule and leaving it on in the clear
+  // room costs the clear mirror 14 wins.
+  const knownMaterial =
+    fogMazeCfg.knownLead <= 0 || clearSerial || enemyArmy <= 0
+      ? true
+      : self.army * 100 >= enemyArmy * fogMazeCfg.knownLead;
+  const knownStandDown = fogMazeCfg.known && targets.length > 0 && knownMaterial;
   const mazeFogBase =
     mazeFogRoom &&
     fogMazeOpen(b, { multi, size, turn }, fogMazeCfg) &&
     !(fogMazeCfg.endTurn > 0 && turn >= fogMazeCfg.endTurn) &&
-    !(fogMazeCfg.known && targets.length) &&
+    !knownStandDown &&
     !(fogMazeCfg.landCap > 0 && enemyLand > 0 && self.land * 100 > enemyLand * fogMazeCfg.landCap) &&
     !(
       fogMazeCfg.leadCap > 0 &&
@@ -716,6 +741,10 @@ function chooseOrders(b, turn, leaderboard, multi) {
     mazeFogOpen && fogMazeCfg.paint > 0
       ? fogMazePaintCap(fogMazeCfg, neutralBorder(b, me))
       : Infinity;
+  // Hold the contact lane while a rival cell is visible (see ./fog-maze
+  // `DEFAULT_AIM`): a corridor tick that paints a dead-end branch is worth less
+  // than the lane the rival stack is standing in.
+  const mazeFogAim = mazeFogOpen && fogMazeCfg.aim && enemies.length > 0;
   // Land-first layer (see ./land). Structurally swamp-heavy clear serial rooms
   // spend the serial tick on army concentration instead of land, and the exact
   // leaderboard land race says when that is the losing trade. Every field is
@@ -753,9 +782,12 @@ function chooseOrders(b, turn, leaderboard, multi) {
   // Objective on a fogged corridor board: remembered crowns first (they are the
   // win condition), then the visible rival frontier plus the far anchors of the
   // passable tree (see ./fog-maze). Without it `goal` stays infinite and every
-  // advance rule is dead.
+  // advance rule is dead. The layer itself stands down late (`endTurn`) and once
+  // a rival crown is remembered, but the field has to stay: on a corridor there
+  // is no `single` front planner to take over, so dropping it hands the endgame
+  // back to own-merges.
   const mazeFogTargets =
-    mazeFogOpen && !targets.length
+    mazeFogRoom && !clearSerial && !targets.length
       ? fogMazeObjective(b, { homes, enemies }, fogMazeCfg).targets
       : null;
   // Multi-line corridor rooms: the sixteen orders have to walk *different*
@@ -797,7 +829,10 @@ function chooseOrders(b, turn, leaderboard, multi) {
   const { threat, immediate } = incomingStrength(b, enemies, units, teams, myTeam);
   const pressure = constructionPressure(b, units, teams, myTeam, enemyDist);
   const danger = homes.filter((i) => threat[i] > units[i]);
-  const exposedHome = turn >= 38 && homes.length <= 2 ? homes.find((i) => pressure(i) > units[i]) : undefined;
+  const exposedHome =
+    turn >= 38 && (homes.length <= 2 || (fogMazeCfg.defend && mazeFogRoom && !clearSerial && !multi))
+      ? homes.find((i) => pressure(i) > units[i])
+      : undefined;
   const defense = distances(b, danger, (j) => teams[j] === myTeam && !b.isolated[j]).dist;
   const fog =
     fogOpen || mazeFogOpen
@@ -805,7 +840,9 @@ function chooseOrders(b, turn, leaderboard, multi) {
       : { active: false };
   const fogColumn = fog.active === true && (mazeFogOpen ? fogMazeCfg.column : fogCfg.column);
   const fogStrike = fogOpen && fogCfg.strike > 0 && turn >= fogCfg.strikeTurn ? fogCfg : null;
-  const fogGuess = mazeFogOpen ? fogMazeCfg.guess : fogCfg.guess;
+  // One corridor reserve, whichever layer owns the frame: on a maze the
+  // reserve is the only thing pricing the steps the fog hides (./fog-maze).
+  const fogGuess = fogMaze ? fogMazeCfg.guess : fogCfg.guess;
   const fogReserve =
     fogColumn && (fogGuess || oracle)
       ? fogRequired(required, goal, fogOracleReserve(fogGuess, oracle, oracleCfg))
@@ -1009,6 +1046,11 @@ function chooseOrders(b, turn, leaderboard, multi) {
       ? Math.max(productiveTarget, homes.length + 1)
       : Math.max(2, 1 + Math.floor(mobileArmy / 140))
     : Math.max(2, Math.min(longFront ? 12 : 32, 1 + Math.floor(mobileArmy / 185)));
+  // Corridor crown ceiling (see ./maze `mazeCrown`): a maze has no productive
+  // land beyond its corridor, so the mobile-army ceiling starves the only
+  // income that compounds. Multi-line corridor rooms keep their own economy
+  // (`./multi`, `./mazerush`) and are left untouched.
+  if (maze && !multi) limit = Math.max(limit, mazeCrown(!clearSerial));
   // Fog crown economy (see ./fog `homes`/`invest` and ENDGAME.md). A fogged
   // serial room has no `single` front planner, so the stock ceiling falls back
   // to one crown per ~185 mobile army and the rival's crown sprawl out-earns us
@@ -1038,7 +1080,33 @@ function chooseOrders(b, turn, leaderboard, multi) {
     turn >= fogCfg.econTurn &&
     targets.length >= fogCfg.econCrowns &&
     (fogCfg.econLand <= 0 || (enemyLand > 0 && fogLandLead >= fogCfg.econLand));
-  if (fogEconomy && fogCfg.homes) limit = Math.max(limit, fogCfg.homes);
+  // Corridor crown economy (see ./fog-maze). The maze layer stands down at
+  // `endTurn` and its objective field is the only thing a fogged corridor keeps
+  // after that, so the stock crown ceiling (one per ~185 mobile army, i.e. three
+  // or four for a whole game) is what a corridor mirror stalls on: both seats sit
+  // on three crowns and spend the tick merging. The open-map economy gate above
+  // is priced off the land ratio, which a corridor mirror keeps at 1.0, so it
+  // never opens there. This one is a room classification instead: an even land
+  // race with no known crown on a corridor board is a duel, and a duel is where
+  // income decides.
+  const mazeEcon =
+    mazeFogRoom &&
+    !clearSerial &&
+    turn >= fogMazeCfg.crownTurn &&
+    !(!fogMazeCfg.crownKnown && targets.length) &&
+    enemyLand > 0 &&
+    Math.abs(self.land - enemyLand) * 100 <= enemyLand * fogMazeCfg.crownLand;
+  // Corridor fog-economy ceiling (see ./fog-maze `DEFAULT_FOG_HOMES`): the open
+  // fog economy is the gate a corridor opens while it is winning the land race,
+  // and its 8-crown ceiling is what a crown sprawler out-compounds from a
+  // smaller base. Multi-line corridors and every open room keep the open-room
+  // ceiling, so only the fogged single-line corridor cell moves.
+  if (fogEconomy && fogCfg.homes)
+    limit = Math.max(
+      limit,
+      mazeFogRoom && !clearSerial && !multi ? fogMazeCfg.fogHomes || fogCfg.homes : fogCfg.homes,
+    );
+  if (mazeEcon && fogMazeCfg.crownHomes) limit = Math.max(limit, fogMazeCfg.crownHomes);
   // Island crowns (see ./land): a crown on a rear island is safe income on a
   // swamp-heavy archipelago room, and the stock ceiling is priced by mobile
   // army, not by what the map can support. Inert at 0.
@@ -1143,9 +1211,9 @@ function chooseOrders(b, turn, leaderboard, multi) {
       // every build and leave the empire on two crowns for 1000 ticks. A fog
       // crown only needs to be out of the current line of contact.
       const fogBuild =
-        fogEconomy &&
+        (fogEconomy || mazeEcon) &&
         fogCfg.invest &&
-        units[i] >= 100 &&
+        units[i] >= (mazeEcon ? fogMazeCfg.crownMass : 100) &&
         immediate[i] < units[i] &&
         homes.length < limit;
       if (
@@ -1339,7 +1407,7 @@ function chooseOrders(b, turn, leaderboard, multi) {
         !own &&
         !hostile &&
         !strike &&
-        (fogMazeCfg.deep || goal[j] < goal[i])
+        ((fogMazeCfg.deep && !mazeFogAim) || goal[j] < goal[i])
       )
         score = Math.max(
           score,
@@ -1506,9 +1574,17 @@ function chooseOrders(b, turn, leaderboard, multi) {
   }
   if (front) searchCampaign(front, candidates);
   // Cut economics layer (see ./cut): windfall timing, articulation pricing and
-  // fortifying our own chokepoints. Off by default; one hook, no state.
+  // fortifying our own chokepoints. Off by default; one hook, no state. The one
+  // exception is the clear corridor, where `./mazeSever` turns on the
+  // articulation valuation (`cutValue`): the whole board is visible and the
+  // empire is a tree, so a takeable rival cell is a subtree that halves and then
+  // decays, while `./mazeStrike` lifts every takeable cell to the same price and
+  // cannot choose between them.
+  const severCfg = maze && !multi && clearSerial ? mazeSever() : null;
+  const cutCfg = cutConfig();
+  if (severCfg) cutCfg.value = { ...cutCfg.value, ...severCfg };
   cutApply(
-    cutUpdate({ b, size, turn, multi, teams, units, cut, myTeam }, cutConfig()),
+    cutUpdate({ b, size, turn, multi, teams, units, cut, myTeam }, cutCfg),
     {
       b,
       size,
@@ -1632,6 +1708,61 @@ function chooseOrders(b, turn, leaderboard, multi) {
       },
       candidates,
     );
+  // Corridor strike pricing (see ./maze `mazeStrike`). A clear corridor has no
+  // `./serial` (it stands down on a maze) and no front planner before
+  // `SINGLE_FROM`, so the inherited generic path is the only thing pricing the
+  // serial tick, and there an own merge (60-250 through the march term) outbids
+  // the ~60-150 capture band: the stack walks past a cell it provably takes and
+  // spends the tick merging. The whole board is visible on this cell, so
+  // `send > units[j]` is an exact "the stack takes this cell", and that trade
+  // is worth more than any merge: it is land for us, the rival's lost garrison
+  // and one fewer cell producing for it. Measured in BOT3_MAZE.md; 0 = off.
+  const mazeStrikeScore =
+    maze && !multi
+      ? clearSerial
+        ? mazeStrike(self.land, enemyLand)
+        : fogMazeOpen && turn >= fogMazeCfg.strikeTurn
+          ? fogMazeStrike(self.land, enemyLand, fogMazeCfg)
+          : 0
+      : 0;
+  if (mazeStrikeScore > 0 && !single) {
+    for (const op of candidates) {
+      if (op.build) continue;
+      const j = op.to;
+      if (teams[j] === 0 || teams[j] === myTeam) continue;
+      const send = op.send ?? units[op.from] - 1;
+      if (send <= units[j]) continue;
+      const score =
+        mazeStrikeScore + Math.min(60, Math.sqrt(send) * 6) + Math.min(40, (send - units[j]) * 2);
+      if (op.score < score) op.score = score;
+    }
+  }
+  // Corridor duel (see ./maze `mazeDuel`): with our column provably heavier
+  // than the rival's heaviest stack, walk it onto that stack instead of into
+  // another empty branch. Every step of the approach is priced, because the
+  // exchange only happens once the two columns meet and the engine only awards
+  // the cell to a strictly stronger push. The range gate is what keeps it a
+  // midgame trade instead of a cross-board chase.
+  const duelCfg = maze && !multi && clearSerial && !single ? mazeDuel() : null;
+  const duel = duelCfg && !(duelCfg.until > 0 && turn >= duelCfg.until) ? duelCfg : null;
+  if (duel) {
+    let foe = -1;
+    for (const i of enemies) if (foe < 0 || units[i] > units[foe]) foe = i;
+    if (foe >= 0) {
+      const foeDist = distances(b, [foe]).dist;
+      const need = units[foe] * duel.margin;
+      for (const op of candidates) {
+        if (op.build) continue;
+        if (foeDist[op.from] > duel.near) continue;
+        const send = op.send ?? units[op.from] - 1;
+        if (send < need) continue;
+        if (teams[op.to] !== 0 && teams[op.to] !== myTeam && send <= units[op.to]) continue;
+        if (!(foeDist[op.to] < foeDist[op.from])) continue;
+        const score = duel.score + Math.min(60, Math.sqrt(send) * 6);
+        if (op.score < score) op.score = score;
+      }
+    }
+  }
   candidates.sort((a, c) => c.score - a.score);
   // Candidate dump for endgame diagnosis (see CLEAR.md): `BOT3_TRACE_CAND=<tick>`
   // (any non-numeric value = every tick) prints the phase state and the

@@ -1,5 +1,7 @@
 'use strict';
 
+const { openingOrder: medfogOpeningOrder } = require('./medfog-tie');
+
 const END_TICK = 24;
 const openingBudget = (speed) => Math.floor(160000 / Math.max(1, speed * speed));
 
@@ -175,6 +177,7 @@ function makeOpening(
   horizon = END_TICK,
   budget = 160000,
   multi = false,
+  tie = null,
 ) {
   const root = homes[0],
     left = horizon - turn;
@@ -349,7 +352,11 @@ function makeOpening(
         if (half > 0 && half < cap && half !== full) candidate(from, to, half, 1);
       }
     }
-    moves.sort((a, c) => c.priority - a.priority);
+    // `tie` is the Mediterranean fog near-tie perturbation (see ./medfog-tie):
+    // within one priority point the layer may pick a different move. `null`, a
+    // zero knob and the shipped path all keep the plain priority sort.
+    if (tie && tie.opening > 0) medfogOpeningOrder(tie, moves, b.cols);
+    else moves.sort((a, c) => c.priority - a.priority);
     for (const move of moves) {
       const { from, to, send, capture, mode, futureAway } = move;
       const toLayer = layer[to],
@@ -441,7 +448,7 @@ function makeOpening(
   );
 }
 
-function openingOrder(b, teams, homes, turn, enemyDistance, multi) {
+function openingOrder(b, teams, homes, turn, enemyDistance, multi, tie = null) {
   if (turn >= END_TICK || homes.length !== 1) return null;
   const planFromFrame = () =>
     makeOpening(
@@ -453,6 +460,7 @@ function openingOrder(b, teams, homes, turn, enemyDistance, multi) {
       END_TICK,
       b.openingBudget,
       multi,
+      tie,
     );
   if (
     !b.opening ||

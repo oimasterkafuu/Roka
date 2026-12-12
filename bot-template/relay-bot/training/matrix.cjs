@@ -13,7 +13,8 @@ const BOT_DIR = path.resolve(__dirname, '..');
 const BOT_ID = path.relative(ROOT, BOT_DIR).split(path.sep).join('/');
 // The `relay` opponent is the frozen copy of this template from `main` (see
 // `../frozen/README.md`), hashed separately so a run records exactly which
-// control was played.
+// control was played. Bump this together with the frozen tree.
+const RELAY_CONTROL_COMMIT = '2bee7327dca50258596de4e12a0d47bacdeeb1a3';
 const RELAY_OPPONENT_DIR = path.join(BOT_DIR, 'frozen');
 
 function treeHash(directory) {
@@ -23,8 +24,8 @@ function treeHash(directory) {
   const files = fs
     .readdirSync(directory)
     .filter((file) => file.endsWith('.js') && file !== 'index.js');
-  // `baseline/` holds an older in-tree snapshot; keep it in the hash when it is
-  // there (the frozen control directory has none).
+  // `baseline/` holds an older in-tree snapshot; keep it in the hash so the
+  // candidate and the frozen control cover exactly the same files.
   if (fs.existsSync(path.join(directory, 'baseline')))
     files.push(
       ...fs
@@ -174,10 +175,15 @@ function summarize(rows, options) {
     sourceSha256: sourceHash(),
     settings: {
       bot: BOT_ID,
-      historicalControlsCommit: BASELINE_COMMIT,
+      v2ControlsCommit: BASELINE_COMMIT,
       relayOpponent: {
         entry: 'bot-template/relay-bot/frozen/strategy.js',
+        commit: RELAY_CONTROL_COMMIT,
         sourceSha256: relayOpponentSourceHash(),
+      },
+      liveOpponents: {
+        anti: 'bot-template/anti-human-bot/server-bot.js',
+        apex: 'bot-template/apex-bot/strategy.js',
       },
       mapSize: 'standard 1v1 (normal, ratio 0.34)',
       large: false,
@@ -225,6 +231,7 @@ function printTable(summary) {
 
 module.exports = {
   modeOf,
+  RELAY_CONTROL_COMMIT,
   ROOT,
   BOT_DIR,
   BOT_ID,
