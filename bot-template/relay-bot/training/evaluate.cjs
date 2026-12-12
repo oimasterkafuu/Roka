@@ -25,8 +25,9 @@ const CHECKPOINTS = String(process.env.CHECKPOINTS || '24,25,50,100,250')
 // byte for byte in `../frozen` (see `../frozen/README.md`). The live tree is the
 // candidate, so the control has to be frozen: comparing against a moving
 // checkout would silently re-baseline every run. `anti` and `apex` are loaded
-// from the live tree so they always follow the current `main` release (v3.19.0
-// for the Mediterranean/island baseline); only `v2` stays a historical snapshot.
+// from the live tree so they always follow the current `main` release (v3.19.1
+// for the Mediterranean/island baseline; only dependency patches over v3.19.0);
+// only `v2` stays a historical snapshot.
 const entries = {
   simple: () => require('../../simple-strategy-bot/strategy'),
   anti: () => require('../../anti-human-bot/server-bot'),
