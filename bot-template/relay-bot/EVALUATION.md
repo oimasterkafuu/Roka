@@ -84,6 +84,7 @@
 | `medit-islands-retune-*` | 群岛明牌 `defend=1` 后（1326/156/54，86.3%） |
 | `medit-islands-tail-*` | 群岛迷雾已知平原尾巴默认开启后（1333/151/52，86.8%） |
 | `medit-islands-final-*` | 地中海迷雾门控近等价 + 群岛尾巴同时开启（1335/148/53，86.9%） |
+| `medit-islands-bursttie-*` | 群岛爆发窗近等价 + 迷雾沼泽 0.48（1341/145/50，87.3%） |
 
 （这些 JSON 是当时的运行记录，`settings.bot` 字段里保留着历史上的模板路径；注意与仓库根目录 `relay-bot/baseline-results.jsonl` 区分——后者是本模板更早一支 2048 局历史基线，见 [BASELINE.md](BASELINE.md)。）
 
@@ -276,24 +277,26 @@ WORKERS=12 OUT=bot-template/relay-bot/results/medit-islands-baseline-results.jso
 | relay | mediterranean | 关 | 59/59/10 | 106/11/11 | **82.8%** | +36.7pp |
 | relay | mediterranean | 开 | 62/62/4 | 97/31/0 | **75.8%** | +27.3pp |
 | relay | archipelago | 关 | 62/62/4 | 103/25/0 | **80.5%** | +32.0pp |
-| relay | archipelago | 开 | 62/62/4 | 88/37/3 | **68.8%** | +20.3pp |
+| relay | archipelago | 开 | 62/62/4 | 90/35/3 | **70.3%** | +21.8pp |
 | anti | mediterranean | 关 | 119/0/9 | 119/0/9 | 93.0% | 0.0pp |
 | anti | mediterranean | 开 | 85/2/41 | 119/0/9 | **93.0%** | +26.6pp |
 | anti | archipelago | 关 | 104/14/10 | 115/8/5 | **89.8%** | +8.5pp |
-| anti | archipelago | 开 | 82/36/10 | 108/12/8 | **84.4%** | +20.4pp |
+| anti | archipelago | 开 | 82/36/10 | 111/11/6 | **86.7%** | +22.7pp |
 | apex | mediterranean | 关 | 99/29/0 | 110/18/0 | **85.9%** | +8.6pp |
 | apex | mediterranean | 开 | 99/3/26 | 123/0/5 | **96.1%** | +18.8pp |
 | apex | archipelago | 关 | 115/13/0 | 125/3/0 | **97.7%** | +7.8pp |
-| apex | archipelago | 开 | 111/6/11 | 122/3/3 | **95.3%** | +8.6pp |
-| **合计** | | | **1059/348/129** | **1335/148/53** | **86.9%** | **+18.0pp** |
+| apex | archipelago | 开 | 111/6/11 | 123/3/2 | **96.1%** | +9.4pp |
+| **合计** | | | **1059/348/129** | **1341/145/50** | **87.3%** | **+18.4pp** |
 
-按对手：`relay` 394/104/14（77.0%）、`anti` 461/20/31（90.0%）、`apex` 480/24/8（93.8%）。`relay` 迷雾地中海已达到 75.8%，群岛要塞为 68.8%，是唯一未达标格。
+按对手：`relay` 396/102/14（77.3%）、`anti` 464/19/29（90.6%）、`apex` 481/24/7（93.9%）。`relay` 迷雾地中海已达到 75.8%，群岛要塞为 70.3%，是唯一未达标格。
 
 `exp/it1-islands` 把群岛明牌那一格从 93/35/0 再调到 **103/25/0（80.5%）**：`islands.js` 的明牌交还门 `defend` 从 2 降到 1（对手贴脸才交还），多跑约 6 个爆发 Tick；全量 1536 局 **1326/156/54（86.3%）**，`compare.cjs` 对合并基线判 `PASS（12/12 格）`，翻转 负->胜 21、胜->负 6。同一轮的迷雾扫描（窗口/门/守卫距离/沼泽门槛/过路价/堆叠价/own-patch/起步 Tick 与两种落点机制）全部非正，迷雾格稳定在 84/128。数据 `results/medit-islands-retune-*`，逐项臂表见 [MEDIT-ISLANDS.md](MEDIT-ISLANDS.md)。
 
 `exp/it5-tail` 再给群岛迷雾加一条默认开启的已知平原尾巴（t45–60，只吃当前可见的相邻平原，`TAIL_LAND=5`、替换 merge）：该格 **84 -> 88**，`anti/archipelago/fog` 105 -> 108，全量 **1333/151/52（86.8%）**，12 格零退化，两个半区都非负。它仍不足以单独达到 75%（88/128 = 68.8%），作为中间基线保留。数据 `results/medit-islands-tail-*`。
 
 `exp/it6-tiegate` 在地中海迷雾上加入门控近等价扰动（默认开：复合变体 `strike 0.5 + merge 0.1`、仅座位 1、已探索 ≥0.35、已知沼泽 0.25–0.5）：94 → **97/31/0（75.8%）**，两半 52/12 与 45/19；`anti/mediterranean/fog` 120 → 119（1 局胜变超时，在允许的 −3 内），其余 9 格逐局不变。随机图 384 局 308/54/22 与迷宫 384 局 299/65/20 均逐局 0 翻转。两轮合计全量 **1335/148/53（86.9%）**，数据 `results/medit-islands-final-*`。
+
+`exp/it9-bursttie` 再给群岛迷雾加默认开启的爆发窗近等价（`ISLANDS_TIE=1`，严格同分取更小下标）并把迷雾沼泽门槛从 0.50 降到 0.48（明牌仍 0.55）：`relay/archipelago/fog` 88 → **90/35/3（70.3%）**，`anti` 108 → 111，`apex` 122 → 123，其余格逐局不变；全量 **1341/145/50（87.3%）**，数据 `results/medit-islands-bursttie-*`。
 
 非目标地图用同一套重冻对照复跑：`random` 384 局 308/54/22（80.2%），`maze` 384 局 299/65/20（77.9%）；迷宫的 `anti`/`apex` 格与 v3.19 归档的 118/0/10、114/12/2 完全相同，`relay` 格是镜像标定。
 
@@ -332,7 +335,8 @@ node bot-template/relay-bot/training/compare.cjs \
 | `islands.js` | `until` / `fogUntil` | 45 / 45 | 爆发期圈地接管到的 Tick |
 | `islands.js` | `gate` / `defend` | frontier / 1 | 明牌圈地交还判据（对手贴脸才交还；实测 103/128，`2` 为 93/128） |
 | `islands.js` | `fogGate` / `fogDefend` | frontier / 2 | 迷雾圈地交还判据（该门在迷雾里从未触发，1/2/3 逐局相同） |
-| `islands.js` | `minSwamp` / `minSwampClear` | 0.5 / 0.55 | 烟雾房与明牌房的沼泽占比门槛（明牌排除地中海） |
+| `islands.js` | `minSwamp` / `minSwampClear` | 0.48 / 0.55 | 迷雾房与明牌房的沼泽占比门槛（明牌排除地中海） |
+| `islands.js` | `tie` | 1 | 群岛迷雾爆发窗严格同分取更小下标 |
 | `islands.js` | `fogTail` / `tailUntil` | 开 / 60 | 群岛迷雾 t45–60 只吃当前可见的相邻平原 |
 | `islands.js` | `tailLand` / `tailMerge` | 5 / 开 | 只在 `self.land <= enemyLand + 5` 时跑；允许用平原捕获替换规划器的 merge |
 | `medfog-tie.js` | `variant` / `strike` / `merge` | 10 / 0.5 / 0.1 | 地中海迷雾近等价排序偏置；仅座位 1 |

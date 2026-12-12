@@ -41,9 +41,9 @@ test('measure the swamp share over the cells the team has seen', () => {
   assert.equal(knownSwampShare(b), 1);
 });
 
-test('keep the clear gate above the Mediterranean share and the fog gate at 0.5', () => {
+test('keep the clear gate above the Mediterranean share and the fog gate at 0.48', () => {
   const config = islandsConfig({}, {});
-  assert.equal(DEFAULTS.minSwamp, 0.5);
+  assert.equal(DEFAULTS.minSwamp, 0.48);
   assert.equal(DEFAULTS.minSwampClear, 0.55);
   const clear = room(13); // 0.52: a Mediterranean-like clear board
   assert.equal(isActive(clear, 10, players, false, config), false);
@@ -253,18 +253,19 @@ function tieRoom(setup) {
   return b;
 }
 
-test('the near-tie rule is off by default and never leaves the archipelago fog shape', () => {
+test('the near-tie rule is on by default and never leaves the archipelago fog shape', () => {
   const b = tieRoom((board) => {
     board.grid_type[1] = 200;
     board.grid_type[5] = 200;
     board.army_cnt[0] = 5;
   });
   const planned = [{ from: 0, to: 1, mode: 2 }];
-  assert.equal(DEFAULTS.tie, 0);
+  assert.equal(DEFAULTS.tie, 1);
   assert.equal(DEFAULTS.tieEps, 0.1);
-  assert.equal(tieActive(b, 10, players, false, islandsConfig({}, {})), false);
-  // The default-off path is the shipped burst order, byte for byte.
+  assert.equal(tieActive(b, 10, players, false, islandsConfig({}, {})), true);
+  // The default path resolves equal targets by the lowest index (variant 1).
   assert.deepEqual(claim(b, 10, {}), planned);
+  assert.deepEqual(claim(b, 10, { ISLANDS_TIE: '0' }), planned);
   // Variants only ever move the single expansion order, not the frame shape.
   for (const variant of [1, 2, 3, 4, 5, 6]) {
     const [order] = claim(b, 10, { ISLANDS_TIE: String(variant) });
@@ -325,7 +326,8 @@ test('variants 1 and 2 resolve an equal score by lower and higher target index',
     board.army_cnt[2] = 5;
     board.army_cnt[3] = 5;
   });
-  assert.deepEqual(claim(b, 10, {}), [{ from: 2, to: 7, mode: 2 }]);
+  assert.deepEqual(claim(b, 10, { ISLANDS_TIE: '0' }), [{ from: 2, to: 7, mode: 2 }]);
+  assert.deepEqual(claim(b, 10, {}), [{ from: 3, to: 4, mode: 2 }]);
   assert.deepEqual(claim(b, 10, { ISLANDS_TIE: '1' }), [{ from: 3, to: 4, mode: 2 }]);
   assert.deepEqual(claim(b, 10, { ISLANDS_TIE: '2' }), [{ from: 2, to: 7, mode: 2 }]);
 });

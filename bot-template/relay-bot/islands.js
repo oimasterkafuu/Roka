@@ -89,7 +89,7 @@ const DEFAULTS = Object.freeze({
   // gate delays the race by a few ticks. The clear room reads the whole board
   // and raises it to 0.55: the Mediterranean tops out around 0.51 there, and
   // arming on those maps cost the anti clear cell one timeout.
-  minSwamp: 0.5,
+  minSwamp: 0.48,
   minSwampClear: 0.55,
   // In fog the layer may only arm from this tick; the unknown terrain needs a
   // few frames of vision before the share reads true.
@@ -136,7 +136,7 @@ const DEFAULTS = Object.freeze({
   // then lowest neighbour). That order is arbitrary, and on the mirrored
   // archipelago boards it leans to one seat. `0` keeps the shipped ordering
   // byte for byte; see the variant list above `tieActive`.
-  tie: 0,
+  tie: 1,
   // Epsilon of variants 5/6. Below 1 by construction, so a whole point of real
   // score still beats the bias.
   tieEps: 0.1,
