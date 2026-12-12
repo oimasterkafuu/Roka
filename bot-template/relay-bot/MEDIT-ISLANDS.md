@@ -36,7 +36,7 @@
 
 ## 最终基线
 
-固定矩阵与 [EVALUATION.md](EVALUATION.md) 的「地中海 / 群岛要塞基线矩阵」完全一致：3 对手 × 2 地图 × 标准尺寸 × 单线 × 迷雾关/开 × 64 种子换边 = 1536 局，1000 Tick 上限。对照为 `frozen/` 的 v3.19.0 逐字节副本，`anti` / `apex` 动态加载工作树 v3.19.1（策略同 v3.19.0，仅依赖补丁）。
+固定矩阵与 [EVALUATION.md](EVALUATION.md) 的「地中海 / 群岛要塞基线矩阵」完全一致：3 对手 × 2 地图 × 标准尺寸 × 单线 × 迷雾关/开 × 64 种子换边 = 1536 局，1000 Tick 上限。对照为 `frozen/` 的 v3.19.0 逐字节副本，`anti` / `apex` 动态加载工作树 v3.20.0（策略同 v3.19.0；本 PR 只改 relay-bot）。
 
 数据：`results/medit-islands-merged-results.jsonl` / `results/medit-islands-merged-summary.json`。种子 1–8 的 192 局独立复跑与全量逐局相同。
 

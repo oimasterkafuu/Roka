@@ -6,7 +6,7 @@
 - `maze` 迷宫地图（迷宫基线矩阵，32 种子 = 384 局，`pnpm run eval:relay:maze`）；
 - `mediterranean,archipelago` 岛岸地图（地中海/群岛要塞专项，64 种子 = 1536 局，`pnpm run eval:relay:medit-islands`）。
 
-对手里的 `relay` 是冻结在 `main` 最后一个版本的自己（[frozen/](frozen/README.md)，`feat/relay-medit-islands` 起点已重新冻结到 `2bee732`，v3.19.0）；`anti`（Anti-Human）与 `apex` 从工作树动态加载，与 `relay` 对照策略同为 v3.19.0；工作树版本为 v3.19.1（仅依赖补丁）。`v2` 仍是固定提交 `33fdac9` 的历史快照，只用于旧矩阵。
+对手里的 `relay` 是冻结在 `main` 最后一个版本的自己（[frozen/](frozen/README.md)，`feat/relay-medit-islands` 起点已重新冻结到 `2bee732`，v3.19.0）；`anti`（Anti-Human）与 `apex` 从工作树动态加载，与 `relay` 对照策略同为 v3.19.0；工作树版本为 v3.20.0（本 PR 的 relay-bot 策略更新；`anti`/`apex` 自身未改）。`v2` 仍是固定提交 `33fdac9` 的历史快照，只用于旧矩阵。
 
 固定条件：
 
@@ -229,7 +229,7 @@ WORKERS=12 pnpm run eval:relay:maze     # 默认即 384 局；SEED_TO / WORKERS 
 - 地图：`MAPS=mediterranean,archipelago`，标准大小（`large=false`，1v1 比例 0.34，`map_size=normal`）。
 - 队列与视野：单线（`multi=false`）；迷雾关是 `visible`（明牌），迷雾开是 `normal`（隐藏迷雾中的地形）。`explored`（保留已探索地形）不在范围内。
 - 种子：`medit-baseline-1..64`，每个种子交换出生位打两局。前缀是棋盘标识（`map_token`），与地中海早期矩阵共用；换前缀就是换棋盘，历史逐局对照会失效。
-- 对手：`relay` 为 `main` `2bee732`（v3.19.0）的逐字节冻结对照；`anti` 与 `apex` 从工作树动态接入，策略同为 v3.19.0；工作树版本 v3.19.1（仅依赖补丁）。
+- 对手：`relay` 为 `main` `2bee732`（v3.19.0）的逐字节冻结对照；`anti` 与 `apex` 从工作树动态接入，策略同为 v3.19.0；工作树版本 v3.20.0（本 PR 的 relay-bot 策略更新；`anti`/`apex` 自身未改）。
 - 规模：64 × 2 × 3 × 2 = **1536 局**，每格（对手 × 地图 × 视野）128 局；超时计入胜率分母。
 
 ```sh
