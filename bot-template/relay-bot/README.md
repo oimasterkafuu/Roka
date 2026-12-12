@@ -270,7 +270,7 @@ node bot-template/relay-bot/training/summarize.cjs /tmp/bot3-1.jsonl /tmp/bot3-2
 pnpm run eval:relay:compare /tmp/bot3-1.jsonl
 ```
 
-`training/compare.cjs` 按 `(对手, 地图, 迷雾, 多线, 种子, 座位)` 与基线配对，可传入完整结果或两种子快速筛查；对原版 Relay 每格要求 65%，其余每格要求 50% 且不低于配对基线，未达标时退出码为 1（`NO_GATE=1` 仅报告）。新输出默认写入 `data/scratch/`，不会覆盖随包提交的原始基线。对手标签 `relay` 指 `frozen/` 里 `main` `2bee732`（v3.19.0）的逐字节副本；`anti`、`apex` 从工作树动态加载（同为 v3.19.0），`v2` 从固定提交 `33fdac9` 加载（需 Git 历史与 `tar`）。
+`training/compare.cjs` 按 `(对手, 地图, 迷雾, 多线, 种子, 座位)` 与基线配对，可传入完整结果或两种子快速筛查；对原版 Relay 每格要求 65%，其余每格要求 50% 且不低于配对基线，未达标时退出码为 1（`NO_GATE=1` 仅报告）。新输出默认写入 `data/scratch/`，不会覆盖随包提交的原始基线。对手标签 `relay` 指 `frozen/` 里 `main` `2bee732`（v3.19.0）的逐字节副本；`anti`、`apex` 从工作树动态加载（策略同为 v3.19.0；工作树 v3.19.1，仅依赖补丁），`v2` 从固定提交 `33fdac9` 加载（需 Git 历史与 `tar`）。
 
 岛岸地图专项基线：`WORKERS=12 pnpm run eval:relay:medit-islands`，默认 `MAPS=mediterranean,archipelago` × 标准尺寸 × 单线 × 迷雾关/开 × 种子 `medit-baseline-1..64` 换边 = 1536 局。合并历史工作前为 `results/medit-islands-baseline-*`（1059/348/129，68.9%），合并后为 `results/medit-islands-merged-*`（1312/171/53，85.4%），当前为 `results/medit-islands-bursttie-*`（1341/145/50，87.3%）；逐层记录见 [MEDIT-ISLANDS.md](MEDIT-ISLANDS.md) 与 [EVALUATION.md](EVALUATION.md)。
 
