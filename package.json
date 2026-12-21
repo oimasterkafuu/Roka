@@ -118,7 +118,7 @@
     "@fastify/rate-limit": "^11.3.0",
     "@fastify/static": "^11.0.0",
     "@napi-rs/canvas": "^1.2.1",
-    "fastify": "^5.12.8",
+    "fastify": "^5.12.10",
     "jsonwebtoken": "^9.0.3",
     "katex": "^0.19.1",
     "marked": "^18.4.1",
